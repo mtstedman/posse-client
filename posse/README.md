@@ -1767,10 +1767,16 @@ files, aliases, and broad-change rules live in `test/test-domains.json`.
 Discovery covers `test` and `scripts/tests`; validation rejects unreachable
 suites and unknown domain labels. Run `npm run test:catalog:check` after adding
 or moving tests. Domain ownership is explicit metadata. Transitive static
-imports additionally include consumers of affected code. Runtime-selected
-consumers must be represented in domain assignments; test helpers, fixtures,
-shared code, dependencies, and unknown or deleted paths conservatively require
-the full suite.
+imports additionally include consumers of affected code, and a test that names
+a JavaScript file by path (for example an entry point it spawns) counts as a
+consumer of that file. Other runtime-selected consumers must be represented in
+domain assignments; test helpers, fixtures, shared code, dependencies, and
+unknown or deleted paths conservatively require the full suite, as does an
+import graph that cannot be built. A catalog change that only registers new
+tests selects those tests instead of the full suite; removing or reclassifying
+an entry still requires it. Per-file import references are cached by content
+under `node_modules/.cache/posse-test-impact/`; set
+`POSSE_TEST_IMPACT_CACHE=0` to bypass the cache.
 
 On Linux/macOS the concurrent pool defaults to at most eight processes and
 the resource-heavy pool to four, with both pools overlapping. Windows keeps
@@ -1804,10 +1810,12 @@ The central publisher defaults to the two `ci_portable` shards, each with
 strict skip checks on the same committed candidate. Its aggregate receipt
 verifies that the shards cover that partition exactly once. Static, contract,
 and catalog checks also run. Explicit `--affected-tests` mode compares against
-the last successfully published source commit and can fall back to the full
+the last published source commit validated by a full, shadow, or affected run
+(portable shard publications do not move it) and can fall back to the full
 suite for missing/divergent baselines, broad changes, or full validation older
 than seven days. `--full-tests` requires full validation; `--shadow-tests`
-records the affected selection and runs everything. The publication baseline
+records the affected selection, runs everything, and reports any failing file
+that selection would have missed. The publication baseline
 advances only after source push and public-client synchronization succeed.
 `--no-tests` never advances that tested baseline. Coordinated multi-repository
 sweeps run full Node validation because native and Remote dependencies change
