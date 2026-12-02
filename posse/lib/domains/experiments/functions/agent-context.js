@@ -213,6 +213,26 @@ export function coordinatorActions(previous, reads, inventory, overview) {
   return context;
 }
 
+// Apply exact replacements in order. A failure names every edit that did not
+// match once, so the writer can correct it without rediscovering the source.
+export function applyPatchEdits(working, edits) {
+  const changes = {}, failed = [];
+  for (const [index, edit] of edits.entries()) {
+    const source = changes[edit.path] ?? working[edit.path];
+    if (edit.before === "" && source === "") { changes[edit.path] = edit.after; continue; }
+    const matches = typeof source !== "string" || edit.before === "" ? 0 : source.split(edit.before).length - 1;
+    if (matches === 1) { changes[edit.path] = source.replace(edit.before, () => edit.after); continue; }
+    const squeeze = text => text.replace(/\s+/g, " ").trim();
+    failed.push({ edit: index, path: edit.path, before: edit.before.slice(0, 400), problem: typeof source !== "string" ? "The file is not in the declared payload."
+      : edit.before === "" ? "An empty before string only fills an empty file."
+      : matches > 1 ? `The before string matches ${matches} places; include more surrounding lines.`
+      : squeeze(edit.before) && squeeze(source).includes(squeeze(edit.before)) ? "The before string differs from the source only in whitespace or line breaks."
+      : "The before string does not occur in the edit-base file." });
+  }
+  if (failed.length) throw Object.assign(new Error("Patch must match the edit-base file exactly once."), { patch: failed });
+  return changes;
+}
+
 export function validateEditTargets(plan, files, targets = []) {
   if (targets.length && !targets.some(target => plan.files.some(file => file.path === target.path && file.mode !== "read")))
     throw new Error("Source targets must include a declared editable file; read-only dependencies may accompany it.");
@@ -311,6 +331,15 @@ export function rememberSourceRead(history, entry) {
   }
 }
 
+// Put source retained from an earlier session on the same snapshot behind the
+// new prefetch, so overlaps appear once and the prefetch stays the freshest.
+export function carrySource(history, carried) {
+  const fresh = history.entries;
+  history.entries = carried.map(({ pinned: _pinned, prefetched: _prefetched, source_reuse: _reuse, ...entry }) => entry);
+  for (const entry of fresh) rememberSourceRead(history, entry);
+  return history;
+}
+
 export function sourcePacket(history, extra = {}, maxBytes = L.contextBytes) {
   if (history.reuse) extra = { ...extra, source_reuse: history.reuse };
   if (history.pinned?.length) {
@@ -345,7 +374,7 @@ export function sourcePacket(history, extra = {}, maxBytes = L.contextBytes) {
     return { tool: entry.tool, request: { version: entry.request?.version }, request_omitted: true, batch_index: entry.batch_index,
       truncated: true, error: "Result metadata exceeds the shared allowance; request this item individually." };
   };
-  const wrap = entries => ({ ...extra, requested_source: entries, omitted_source_reads: history.omitted });
+  const wrap = entries => ({ requested_source: entries, omitted_source_reads: history.omitted, ...extra });
   let packet;
   const freshCount = Math.min(history.fresh || 0, history.entries.length);
   if (freshCount && freshCount < history.entries.length && Buffer.byteLength(JSON.stringify(wrap(history.entries))) > maxBytes) {

@@ -16,6 +16,8 @@ import { IntegrationWorkspace } from '../classes/IntegrationWorkspace.js';
 import { validateExperimentSetup } from './setup.js';
 import { validateNumericEvaluation } from './evaluation.js';
 import { experimentDigest, fileDigest } from './snapshots.js';
+import { EXPERIMENT_CORPUS_EVALUATION_SCHEMA } from '../../../catalog/experiment-corpus.js';
+import { EXPERIMENT_LATENCY_METRIC } from '../../../catalog/experiment-measurement.js';
 import { integrationRelativePath } from './integration-config.js';
 import { validExperimentWorkPath } from './plan.js';
 
@@ -57,6 +59,23 @@ async function runtimeSource(request, repo) {
   return { schema: EXPERIMENT_RUNTIME_SCHEMA, images: {}, evaluations: {} };
 }
 
+// Policy a new workspace gets when setup.plan leaves it out.
+export function applyInitPolicyDefaults(plan, partial, evaluation) {
+  const corpus = evaluation.schema === EXPERIMENT_CORPUS_EVALUATION_SCHEMA;
+  // Keep a share of a large enough corpus away from the roles that write and review.
+  if (partial.holdout === undefined && corpus && evaluation.cases.length >= D.holdout.min_cases) plan.holdout = { fraction: D.holdout.fraction };
+  if (partial.holdout === null) delete plan.holdout; // An explicit null opts out.
+  if (!partial.acceptance) {
+    const primary = plan.metrics.find(m => m.role === 'goal');
+    // One case's worth of a mean score: a smaller gain cannot be told from fitting a single case.
+    const scored = corpus && primary?.aggregation === 'mean' && primary.direction === 'higher' && primary.id !== EXPERIMENT_LATENCY_METRIC;
+    const timed = plan.metrics.filter(m => m.role === 'goal' && m.id === EXPERIMENT_LATENCY_METRIC && m.id !== primary?.id);
+    plan.acceptance = { mode: 'automatic', primary_metric: primary?.id, min_improvement: scored ? 1 / evaluation.cases.length : 0,
+      ...(timed.length ? { regression_tolerance: timed.map(m => ({ id: m.id, relative: D.latency_tolerance })) } : {}) };
+  }
+  return plan;
+}
+
 export async function initializeExperiment(request, { cwd = process.cwd(), git = gitExecAsync,
   budgetDefaults = experimentBudget, sandbox = images => new ExperimentSandbox({ images }), ignore = ensurePosseGitInfoExcludeAsync,
   stateRoot = path.join(os.homedir(), '.local', 'state', 'posse', 'experiment-owners') } = {}) {
@@ -73,9 +92,13 @@ export async function initializeExperiment(request, { cwd = process.cwd(), git =
     if (Object.hasOwn(request, 'corpus') && experimentDigest(request.corpus) !== experimentDigest(artifact.template.corpus)) throw new Error('Setup artifact binds a different corpus revision. Prepare a compatible artifact.');
     if (Object.hasOwn(request, 'evaluation') || Object.hasOwn(request, 'runtime_path')) throw new Error('Artifact initialization uses its verified corpus and runtime.');
     const overrides = request.setup || {};
-    if (Object.keys(overrides).some(k => !['budget', 'models', 'prompt', 'guidelines', 'plan', 'skills'].includes(k)) || Object.keys(overrides.plan || {}).some(k => !['max_iterations', 'acceptance'].includes(k))) throw new Error('Artifact setup overrides are limited to run budget/models/instructions, role-scoped skills and iteration/acceptance policy.');
+    if (Object.keys(overrides).some(k => !['budget', 'models', 'prompt', 'guidelines', 'plan', 'skills'].includes(k)) || Object.keys(overrides.plan || {}).some(k => !['max_iterations', 'acceptance', 'holdout'].includes(k))) throw new Error('Artifact setup overrides are limited to run budget/models/instructions, role-scoped skills and iteration/acceptance/holdout policy.');
     if (['mapping', 'checks', 'prepare'].some(k => Object.hasOwn(request, k)) || (Object.hasOwn(request, 'image') && request.image !== artifact.template.image)) throw new Error('Prepare a new artifact to change adapter bindings, checks or runtime.');
     request = { ...artifact.template, ...request, setup: { ...artifact.template.setup, ...overrides, plan: { ...artifact.template.setup.plan, ...overrides.plan } } };
+    // Artifacts saved before setup stopped pinning its placeholder policy carry
+    // exactly that placeholder; it is not a decision, so init defaults apply.
+    const pinned = request.setup.plan.acceptance, goal = request.setup.plan.metrics?.find(m => m.role === 'goal')?.id;
+    if (!overrides.plan?.acceptance && pinned && experimentDigest(pinned) === experimentDigest({ mode: 'automatic', primary_metric: goal, min_improvement: 0 })) delete request.setup.plan.acceptance;
   }
   const directory = path.join(repo, '.posse', 'experiments', request.name);
   try { await fs.lstat(directory); throw new Error('Experiment directory already exists; use its launch/status commands or choose a new name.'); }
@@ -87,7 +110,6 @@ export async function initializeExperiment(request, { cwd = process.cwd(), git =
   const partial = supplied.plan || {};
   if (!partial.objective || !partial.entrypoint || !partial.files?.length || !partial.metrics?.length) throw new Error('Supply setup.plan.objective, entrypoint, files and metrics.');
   const plan = { ...defaults, ...partial, runtime: partial.runtime || { profile: /\.py$/.test(partial.entrypoint) ? 'python' : 'node', dependencies: [] } };
-  plan.acceptance = partial.acceptance || { mode: 'automatic', primary_metric: plan.metrics.find(m => m.role === 'goal')?.id, min_improvement: 0 };
   const mapping = request.mapping || plan.files.filter(f => f.mode !== 'read').map(f => ({ source: f.path, target: f.path.slice(5) }));
   const files = { ...supplied.files };
   const scope = [];
@@ -124,6 +146,7 @@ export async function initializeExperiment(request, { cwd = process.cwd(), git =
   const evaluationDigest = experimentDigest(evaluation);
   if (partial.evaluation?.digest && partial.evaluation.digest !== evaluationDigest) throw new Error('Declared evaluation digest changed.');
   plan.evaluation = { ref: partial.evaluation?.ref || request.name, digest: evaluationDigest };
+  applyInitPolicyDefaults(plan, partial, evaluation);
   validateNumericEvaluation(plan, evaluation);
   const identity = experimentDigest([repo, request.name]).slice(0, 20);
   const owner = path.join(path.resolve(stateRoot), identity);
@@ -154,7 +177,11 @@ export async function initializeExperiment(request, { cwd = process.cwd(), git =
   await ignore(repo);
   await privateDirectory(path.dirname(directory));
   await privateDirectory(path.dirname(owner));
-  await fs.mkdir(owner, { mode: 0o700 }); // Exclusive: never replace another run's runtime.
+  try { await fs.mkdir(owner, { mode: 0o700 }); } // Exclusive: never replace another run's runtime.
+  catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    throw new Error(`Owner state for an earlier experiment named "${request.name}" still exists at ${owner}. Stop that owner and remove the directory, or choose a new name.`);
+  }
   let created = false;
   try {
     await fs.mkdir(directory, { mode: 0o700 }); created = true;

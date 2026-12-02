@@ -74,9 +74,14 @@ export function inspectCorpusJson(bytes, args) {
 
 export async function corpusDownloadHistory(directory, corpusID, args) {
   const files = (await fs.readdir(directory, { withFileTypes: true })).filter(entry => entry.isDirectory() && /^[a-f0-9-]{36}$/.test(entry.name));
-  if (files.length > L.reports) throw new Error('Preparation history exceeds its report limit.');
+  // Run directories are random IDs; keep the newest ones when there are too many.
+  let recent = files;
+  if (files.length > L.reports) {
+    const dated = await Promise.all(files.map(async entry => ({ entry, time: (await fs.lstat(path.join(directory, entry.name))).mtimeMs })));
+    recent = dated.sort((a, b) => b.time - a.time).slice(0, L.reports).map(item => item.entry);
+  }
   const records = [];
-  for (const entry of files) {
+  for (const entry of recent) {
     const filename = path.join(directory, entry.name, 'report.json');
     let info; try { info = await fs.lstat(filename); } catch (error) { if (error.code === 'ENOENT') continue; throw error; }
     if (!info.isFile() || info.isSymbolicLink() || info.size > EXPERIMENT_CORPUS_LIMITS.jsonBytes || await fs.realpath(filename) !== filename) throw new Error('Invalid preparation history file.');

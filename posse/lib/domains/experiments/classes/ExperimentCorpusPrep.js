@@ -65,7 +65,10 @@ export class ExperimentCorpusPrep {
     this.signal?.throwIfAborted(); this.assertOwner();
     const result = await this.store.import({ ...this.identity, expected_revision: this.revision, items: copy }, { trustedAnswers: !!manifestPath, promoteDrafts: !!manifestPath, inputRoot: this.paths.inputs });
     this.revision = result.revision;
-    return result;
+    // The cases and keys are in immutable storage; echoing them back would
+    // resend every answer on each following turn.
+    return { id: result.id, revision: result.revision, total_cases: result.total_cases,
+      imported: result.imported.map(item => ({ case_id: item.resource.case_id, label: item.resource.label, answer_id: item.answer_key.answer_id, status: item.answer_key.status })) };
   }
   async execute(call, signal) {
     signal.throwIfAborted(); this.assertOwner();
@@ -223,7 +226,11 @@ export class ExperimentCorpusPrep {
         await this.save();
       }
       this.record.state = 'complete'; this.record.corpus = this.revision ? await this.store.inspect(this.identity) : { id: snapshot.id, ready: false, entries: [], missing_contract: true };
-    } catch (error) { this.record.state = 'failed'; this.record.error = error.message; }
+    } catch (error) {
+      this.record.state = 'failed'; this.record.error = error.message;
+      // Imports published before the failure are real; report them.
+      if (this.revision) { try { this.record.corpus = await this.store.inspect(this.identity); } catch { /* the failure above is the report */ } }
+    }
     finally {
       process.removeListener('SIGINT', interrupt); process.removeListener('SIGTERM', interrupt);
       await fs.rm(this.staging, { recursive: true, force: true });

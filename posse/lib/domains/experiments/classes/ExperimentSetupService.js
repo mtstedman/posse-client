@@ -56,6 +56,10 @@ export class ExperimentSetupService {
     const digest = experimentDigest(args), previous = this.store.list(K).find(r => r.request_key === args.idempotency_key);
     if (previous) { if (previous.digest !== digest) throw new Error('Setup idempotency conflict.'); return this.status(previous.id); }
     this.guard();
+    await this.retryCleanup();
+    const again = this.store.list(K).find(r => r.request_key === args.idempotency_key);
+    if (again) { if (again.digest !== digest) throw new Error('Setup idempotency conflict.'); return this.status(again.id); }
+    this.guard();
     const record = { id: randomUUID(), repo: corpus.repo, objective: args.objective, request_key: args.idempotency_key, digest, state: S.RUNNING,
       config: { ...D, ...args.budget, model: args.model || D.model, reasoning_effort: args.reasoning_effort || D.reasoning_effort },
       skills: validateExperimentSkills(args.skills || {}), skills_explicit: args.skills !== undefined, usage: { model_calls: 0, tokens: 0, spend_usd: 0 }, pending_call: false, validation_attempts: 0 };
@@ -75,8 +79,9 @@ export class ExperimentSetupService {
         }
       }
       catch (error) {
-        record.state = controller.signal.aborted ? (controller.signal.reason?.code === 'setup_budget' ? S.BUDGET : S.CANCELLED) : S.BLOCKED;
-        record.error = String(error.message).slice(0, 2000);
+        const code = controller.signal.aborted ? controller.signal.reason?.code : null;
+        record.state = code === 'setup_budget' ? S.BUDGET : code === 'owner_shutdown' ? S.INTERRUPTED : controller.signal.aborted ? S.CANCELLED : S.BLOCKED;
+        record.error = code === 'owner_shutdown' ? 'Owner stopped during setup; no automatic setup replay.' : String(error.message).slice(0, 2000);
       } finally {
         clearTimeout(timer);
         try { this.save(record); } catch { /* Replacement owner reconciles interruption; never replay paid work. */ }
@@ -130,10 +135,32 @@ export class ExperimentSetupService {
     if (!compatible.length) return false;
     compatible.sort((a, b) => b.rank - a.rank);
     const chosen = compatible[0];
-    await this.reuse(record, chosen.artifact.artifact, chosen.selected, source, signal, 'Existing validated setup matches the objective, corpus interface and runtime.', request.image, environment?.recipe);
+    try { await this.reuse(record, chosen.artifact.artifact, chosen.selected, source, signal, 'Existing validated setup matches the objective, corpus interface and runtime.', request.image, environment?.recipe); }
+    catch (error) {
+      // The stored adapter no longer fits this source. Without this the same
+      // artifact would be chosen, and fail, on every later preparation.
+      // A missing operator-pinned runtime is the operator's to restore, not the agent's.
+      if (signal?.aborted || this.installActive || this.smokeActive || error.code === 'runtime_unavailable') throw error;
+      record.validation_attempts = 0;
+      record.reuse_failure = { artifact: chosen.artifact.artifact, error: String(error.message).slice(0, 400) };
+      this.save(record);
+      return false;
+    }
     return true;
   }
-  async reuse(record, artifactId, selected, source, signal, reason, pinnedImage, environmentRecipe) {
+  // A reuse that fails leaves no trace of the artifact it tried on the record:
+  // a later freshly authored artifact must not claim to have reused it.
+  async reuse(record, ...args) {
+    const before = { reuse: record.reuse, selection: record.selection, runtime: record.runtime, skills: record.skills };
+    const installed = { done: false };
+    try { return await this.reuseArtifact(record, installed, ...args); }
+    catch (error) {
+      for (const key of ['reuse', 'selection', 'skills', ...(installed.done ? [] : ['runtime'])]) { if (before[key] === undefined) delete record[key]; else record[key] = before[key]; }
+      try { this.save(record); } catch { /* A replaced owner reconciles the record. */ }
+      throw error;
+    }
+  }
+  async reuseArtifact(record, installed, artifactId, selected, source, signal, reason, pinnedImage, environmentRecipe) {
     this.guard(signal);
     const artifacts = this.artifacts(record.repo), artifact = await artifacts.get(artifactId), corpus = await this.service.corpora.open(record.repo);
     const prior = await corpus.load(artifact.template.corpus), current = await corpus.load(selected);
@@ -142,9 +169,9 @@ export class ExperimentSetupService {
     const targetRecipe = mergeEnvironmentRecipe(runtime?.recipe, environmentRecipe || {});
     if (runtime || environmentRecipe) {
       if (!runtime || experimentDigest(targetRecipe) !== experimentDigest(runtime.recipe) || !await runtimeSourcesMatch(runtime, source) || !await this.runtimeInstaller().isAvailable(runtime)) {
-        if (pinnedImage) throw new Error('The explicitly pinned runtime is unavailable or has changed dependency bindings. Restore that exact image, or omit request.image in a new preparation to rebuild dependencies.');
+        if (pinnedImage) throw Object.assign(new Error('The explicitly pinned runtime is unavailable or has changed dependency bindings. Restore that exact image, or omit request.image in a new preparation to rebuild dependencies.'), { code: 'runtime_unavailable' });
         record.runtime = runtime;
-        runtime = await this.installDeps(record, targetRecipe, source, signal);
+        runtime = await this.installDeps(record, targetRecipe, source, signal); installed.done = true;
       } else {
         record.runtime = { ...runtime, reused: true };
         if (record.environment) record.environment.state = 'reused';
@@ -153,7 +180,15 @@ export class ExperimentSetupService {
     const skills = validateExperimentSkills(record.skills_explicit ? record.skills : artifact.template.setup.skills || {});
     record.skills = skills;
     const skillsChanged = experimentDigest(skills) !== experimentDigest(artifact.template.setup.skills || {});
-    const runtimeChanged = Boolean(runtime && (runtime.image !== artifact.validation.image || runtime.recipe_digest !== artifact.runtime?.recipe_digest));
+    // An artifact without installed dependencies pins a stock image by ID. If
+    // that image was pruned, validate again on its tag rather than report ready.
+    let imageMissing = false;
+    if (!runtime) {
+      try { await this.sandbox({}).command('/usr/bin/docker', ['image', 'inspect', '--format', '{{.Id}}', artifact.validation.image]); }
+      catch (error) { imageMissing = /no such (?:image|object)/i.test(`${error?.stderr || ''} ${error?.message || ''}`); }
+      if (imageMissing && (pinnedImage || !artifact.validation.requested_image || /^sha256:/.test(artifact.validation.requested_image))) throw Object.assign(new Error('The validated runtime image is no longer present and has no tag to restore it from. Restore that image, or prepare a new setup.'), { code: 'runtime_unavailable' });
+    }
+    const runtimeChanged = imageMissing || Boolean(runtime && (runtime.image !== artifact.validation.image || runtime.recipe_digest !== artifact.runtime?.recipe_digest));
     const files = await setupTemplateFiles(artifact.template, source), sourceChanged = experimentDigest(files) !== artifact.validation.source_digest;
     const corpusChanged = selected.revision !== artifact.template.corpus.revision;
     record.selection = { corpus: selected, reason };
@@ -172,6 +207,7 @@ export class ExperimentSetupService {
     const template = structuredClone(artifact.template); delete template.corpus;
     template.setup.skills = skills;
     if (runtime) template.image = runtime.image;
+    else if (imageMissing) delete template.image;
     const materialized = await materializeSetupTemplate(template, { source, corpus, selected, objective: record.objective });
     const oldCases = new Set(prior.entries.map(e => e.case_id));
     const newCases = materialized.evaluation.cases.filter(c => !oldCases.has(c.id));
@@ -179,7 +215,7 @@ export class ExperimentSetupService {
     let validation;
     if (sourceChanged || runtimeChanged || newCases.length) {
       record.validation_attempts++; this.save(record);
-      validation = await this.smoke(record, materialized, signal, runtime?.image || artifact.validation.image);
+      validation = await this.smoke(record, materialized, signal, runtime?.image || (imageMissing ? artifact.validation.requested_image : artifact.validation.image));
     } else validation = { ...artifact.validation, kind: 'validated_receipt_reused', cases: 0, case_ids: [] };
     this.guard(signal);
     const saved = await artifacts.save({ template: materialized.template, ...(runtime ? { runtime } : {}), ...(record.environment ? { environment: record.environment } : {}), validation: { ...validation, requested_image: runtime?.image || artifact.validation.requested_image, base_commit: source.base, source_digest: experimentDigest(files),
@@ -253,6 +289,21 @@ export class ExperimentSetupService {
         record.smoke = null; this.smokeActive = null; this.save(record);
       } });
   }
+  // A cleanup that could not be confirmed keeps its reservation so nothing
+  // shares the sandbox with a possibly live container. Try again before the
+  // next preparation instead of waiting for an owner restart.
+  async retryCleanup() {
+    for (const [slot, key] of [['installActive', 'install'], ['smokeActive', 'smoke']]) {
+      const id = this[slot]; if (!id || this.active.has(id)) continue;
+      const record = this.store.get(K, id);
+      if (!record?.[key]?.cleanup_unconfirmed) continue;
+      try {
+        if (key === 'install') await this.runtimeInstaller().cleanup(record.install.id); else await this.sandbox(record.smoke.images).cleanup(record.smoke.id);
+        if (this[slot] !== id) continue;
+        record[key] = null; this[slot] = null; this.save(record);
+      } catch { /* Still unconfirmed; the reservation stays. */ }
+    }
+  }
   async recover() {
     for (const record of this.store.list(K)) {
       if (record.install) {
@@ -271,5 +322,5 @@ export class ExperimentSetupService {
       this.save(record);
     }
   }
-  async shutdown() { for (const task of this.active.values()) task.controller.abort(); await Promise.all([...this.active.values()].map(t => t.promise)); }
+  async shutdown() { for (const task of this.active.values()) task.controller.abort(Object.assign(new Error('Experiment owner is stopping.'), { code: 'owner_shutdown' })); await Promise.all([...this.active.values()].map(t => t.promise)); }
 }

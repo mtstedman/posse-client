@@ -17,6 +17,9 @@ export class ExperimentSetupSource {
   async open() {
     this.base = String(await this.git(['rev-parse', 'HEAD'], this.repo)).trim();
     const tree = String(await this.git(['ls-tree', '-rz', '--long', this.base], this.repo, { trim: false }));
+    // Every tracked path, including oversized and secret-named files that the
+    // readable inventory leaves out: generated files must never replace one.
+    this.tracked = new Set(tree.split('\0').flatMap(row => { const tab = row.indexOf('\t'); return tab < 0 ? [] : [`work/${row.slice(tab + 1)}`]; }));
     const entries = tree.split('\0').flatMap(row => {
       const match = /^(100644|100755) blob [a-f0-9]+\s+(\d+)\t(.+)$/.exec(row);
       return match && safeSetupSource(match[3]) ? [{ path: `work/${match[3]}`, bytes: Number(match[2]) }] : [];

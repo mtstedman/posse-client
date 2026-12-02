@@ -72,7 +72,9 @@ export class ExperimentCorpora {
     const all = await this.list(), rows = [];
     for (const entry of all.slice(offset, offset + 50)) {
       const [experiment, corpus] = entry.id.split('/');
-      const snapshot = await this.inspect({ experiment, corpus });
+      // A corpus directory removed by hand stays listed; report it, keep the rest usable.
+      let snapshot; try { snapshot = await this.inspect({ experiment, corpus }); }
+      catch (error) { rows.push([entry.id, 0, 0, 0, [], [`unavailable: ${String(error.message).slice(0, 80)}`], null]); continue; }
       const verified = snapshot.entries.filter(item => item.status === 'verified').length;
       rows.push([entry.id, snapshot.entries.length, verified, snapshot.entries.length - verified,
         snapshot.contract.fields.map(field => field.id), snapshot.entries.slice(0, 3).map(item => item.label.slice(0, 96)), snapshot.revision]);
@@ -129,6 +131,17 @@ export class ExperimentCorpora {
       return this.publish(p, snapshot.contract, snapshot.entries);
     });
   }
+  // Manifest and label only: no inflate or checksum pass over the archive.
+  async resourceInfo(id) {
+    if (!digest(id)) throw new Error('Invalid resource ID.');
+    const filename = path.join(this.root, '.resources', `${id}.zip`);
+    const manifest = await readJson(path.join(this.root, '.resources', `${id}.json`));
+    if (manifest.resource_id !== id) throw new Error('Resource binding changed.');
+    const info = await fs.lstat(filename);
+    if (!info.isFile() || info.isSymbolicLink()) throw new Error('Invalid corpus archive file.');
+    let labels = []; try { labels = await readJson(path.join(this.root, '.resources', `${id}.labels.json`)); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    return { id, filename, manifest, label: labels[0] || 'Unlabeled resource', labels };
+  }
   async resource(id) {
     if (!digest(id)) throw new Error('Invalid resource ID.');
     const filename = path.join(this.root, '.resources', `${id}.zip`);
@@ -178,7 +191,7 @@ export class ExperimentCorpora {
         if (typeof entry.label !== 'string' || !entry.label.trim() || entry.label.length > 240) throw new Error('Referenced cases require a human-readable label.');
         const tags = entry.tags || [], resourceLabels = {};
         if (!Array.isArray(tags) || tags.length > 32 || tags.some(tag => typeof tag !== 'string' || tag.length > 128)) throw new Error('Invalid case tags.');
-        for (const [alias, binding] of Object.entries(item.resources)) resourceLabels[alias] = (await this.resource(binding.resource_id)).label;
+        for (const [alias, binding] of Object.entries(item.resources)) resourceLabels[alias] = (await this.resourceInfo(binding.resource_id)).label;
         const previous = entries.get(entry.case_id);
         if (previous && previous.answer_id !== entry.answer_id) throw new Error('Use update to replace an existing answer reference.');
         entries.set(entry.case_id, { case_id: entry.case_id, answer_id: entry.answer_id, label: entry.label, tags, resource_labels: resourceLabels });
@@ -240,18 +253,19 @@ export class ExperimentCorpora {
       const resources = {}, resourceLabels = {}, blobs = [];
       for (const [role, resource] of Object.entries(item.resources)) {
         if (!/^[a-z][a-z0-9_]{0,63}$/.test(role) || !resource || (!!resource.path === !!resource.id)) throw new Error('Each named resource must supply either path or ID.');
-        let bytes, id;
+        let bytes, id, existingLabel;
         if (resource.path) {
           const filename = path.resolve(p.root, resource.path);
           if (inputRoot && !filename.startsWith(path.resolve(inputRoot) + path.sep)) throw new Error('Prep imports must come from the inputs directory.');
           bytes = await regular(filename, L.resourceBytes); id = hash(bytes);
-        } else ({ bytes, id } = await this.resource(resource.id));
+        } else ({ bytes, id, label: existingLabel } = await this.resource(resource.id));
         if (resource.sha256 !== undefined && resource.sha256 !== id) throw new Error('Resource checksum changed.');
         if (!resourceCache.has(id)) { resourceCache.set(id, bytes); importedBytes += bytes.length; }
         bytes = resourceCache.get(id); if (importedBytes > L.importBytes) throw new Error('Batch resource budget exceeded.');
         const inputName = resource.name || `${role}${resource.path ? path.extname(resource.path) || '.bin' : '.bin'}`;
         if (!validCorpusFilename(inputName)) throw new Error('Input alias filename must be a basename.');
-        const label = resource.label || (resource.path ? path.basename(resource.path) : item.label || role);
+        // A resource referenced by ID keeps the label it was archived with.
+        const label = resource.label || (resource.path ? path.basename(resource.path) : existingLabel || item.label || role);
         if (typeof label !== 'string' || !label.trim() || label.length > 240) throw new Error('Resource labels must be 1–240 characters.');
         resourceLabels[role] = label;
         resources[role] = { resource_id: id, file_id: 'payload', name: inputName }; blobs.push({ id, bytes, label });
@@ -295,7 +309,7 @@ export class ExperimentCorpora {
   async evaluation(args, metrics) {
     const snapshot = await this.load(args), p = this.paths(args.experiment, args.corpus);
     if (!snapshot.entries.length) throw new Error('Corpus has no test cases.');
-    const cases = [], resources = {}, scorers = Object.fromEntries(metrics.map(metric => [metric.id, metric.id]));
+    const cases = [], resources = {}, scorers = Object.fromEntries(metrics.map(metric => [metric.id, metric.id])); let inputBytes = 0;
     validateCorpusMeasurements(snapshot.contract, metrics);
     const known = new Set(['score', LATENCY, ...snapshot.contract.fields.map(field => field.id)]);
     if (metrics.some(metric => !known.has(metric.id))) throw new Error('Corpus metric IDs must be score, latency_ms or a declared scoring field.');
@@ -306,8 +320,11 @@ export class ExperimentCorpora {
       if (metrics.some(metric => metric.id !== 'score' && metric.id !== LATENCY && !Object.hasOwn(scored.values, metric.id))) throw new Error('Every selected field metric needs answer coverage in every case; use a narrower corpus or the composite score.');
       for (const binding of Object.values(item.resources)) {
         if (resources[binding.resource_id]) continue;
-        const resource = await this.resource(binding.resource_id);
+        // Staging verifies every archive before each run; binding needs only the manifest.
+        const resource = await this.resourceInfo(binding.resource_id);
         resources[resource.id] = { archive_path: resource.filename, manifest: resource.manifest };
+        inputBytes += resource.manifest.files?.[0]?.bytes || 0;
+        if (inputBytes > L.importBytes) throw new Error(`Corpus inputs exceed the ${L.importBytes / 1048576} MiB one-run staging budget; bind a smaller corpus.`);
       }
       cases.push({ id: entry.case_id, label: entry.label, tags: entry.tags, resource_labels: entry.resource_labels, input: item.input, resources: item.resources, profile: item.profile, expected: key.expected });
     }

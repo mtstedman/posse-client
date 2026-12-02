@@ -10,10 +10,25 @@ export function validResourceBinding(binding) {
   return binding && /^[a-f0-9]{64}$/.test(binding.resource_id || '') && binding.file_id === 'payload' && validCorpusFilename(binding.name);
 }
 
+// Verified payloads, most recent last. Inflating and checksumming an archive is
+// synchronous work on the owner's event loop, and inspection pages, image
+// operations and every run all ask for the same few resources.
+const verified = new Map(); let verifiedBytes = 0;
+const CACHE_BYTES = L.resourceBytes * 2;
+
 export async function readCorpusResource(resource) {
   const info = await fs.lstat(resource.archive_path);
   if (!info.isFile() || info.isSymbolicLink() || info.size > L.resourceBytes + 1048576 || await fs.realpath(resource.archive_path) !== resource.archive_path) throw new Error('Invalid corpus archive file.');
-  return unpackCorpusResource(await fs.readFile(resource.archive_path), resource.manifest);
+  // Any change to the archive file or its manifest misses and is verified again.
+  const key = `${resource.archive_path}\0${info.ino}\0${info.size}\0${info.mtimeMs}\0${JSON.stringify(resource.manifest)}`;
+  const hit = verified.get(key);
+  if (hit) { verified.delete(key); verified.set(key, hit); return hit; }
+  const bytes = await unpackCorpusResource(await fs.readFile(resource.archive_path), resource.manifest);
+  if (bytes.length <= CACHE_BYTES / 4) {
+    verified.set(key, bytes); verifiedBytes += bytes.length;
+    for (const [old, value] of verified) { if (verifiedBytes <= CACHE_BYTES) break; verified.delete(old); verifiedBytes -= value.length; }
+  }
+  return bytes;
 }
 
 // Called inside the sandbox's temporary run directory. Only public resource

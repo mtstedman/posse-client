@@ -3,12 +3,20 @@ import { EXPERIMENT_RUNNER_ROLES, EXPERIMENT_NUMERIC_SCHEMA } from './experiment
 
 export const EXPERIMENT_WORKSPACE_SCHEMA = 'posse.experiment.workspace.v1';
 export const EXPERIMENT_INIT_FIELDS = ['name', 'artifact', 'setup', 'evaluation', 'corpus', 'image', 'runtime_path', 'trunk_branch', 'mapping', 'checks', 'prepare'];
-export const EXPERIMENT_WORKSPACE_ACTIONS = ['launch', 'status', 'progress', 'stop', 'case-results'];
+export const EXPERIMENT_WORKSPACE_ACTIONS = ['launch', 'status', 'progress', 'stop', 'case-results', 'integrate'];
+// A workspace owner with nothing in flight for this long stops; any later
+// workspace command starts it again.
+export const EXPERIMENT_OWNER_IDLE_EXIT_SECONDS = 1800;
 export const EXPERIMENT_INIT_DEFAULTS = {
   images: { node: 'node:22-bookworm-slim', python: 'python:3.12-slim' },
   models: Object.fromEntries(EXPERIMENT_RUNNER_ROLES.map(role => [role, { model: 'standard', reasoning_effort: 'medium' }])),
   budget: EXPERIMENT_BUDGET_DEFAULTS,
   integration_budget: { model_calls: 0, tokens: 0, spend_usd: 0, wall_seconds: 600 },
+  // Applied to a registered corpus when setup.plan does not say otherwise;
+  // setup.plan.holdout: null opts out.
+  holdout: { fraction: 0.3, min_cases: 20 },
+  // Identical runs of the same snapshot measured 6-9% apart.
+  latency_tolerance: 0.1,
 };
 export function experimentInitContract() {
   return { fields: EXPERIMENT_INIT_FIELDS, defaults: EXPERIMENT_INIT_DEFAULTS,

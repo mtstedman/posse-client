@@ -150,7 +150,7 @@ export class ExperimentRuntimeInstaller {
     if (info.OSType !== 'linux' || info.CgroupVersion !== '2' || !info.MemoryLimit || !info.SwapLimit || !info.PidsLimit || !info.CpuCfsQuota || !info.SecurityOptions?.some(item => item.startsWith('name=seccomp'))) throw new Error('Required runtime provisioning isolation is unavailable.');
     await this.command('/usr/bin/systemctl', ['--user', 'show-environment'], { signal }); check();
     const id = `posse-runtime-${randomUUID()}`, staging = await fs.mkdtemp(path.join(os.tmpdir(), 'posse-runtime-inputs-'));
-    let reserved = false, cleanupUnconfirmed = false, result, error;
+    let reserved = false, cleanupUnconfirmed = false, result, error, committed = null;
     try {
       for (const kind of ['npm', 'pip', 'composer']) {
         const projects = runtimeProjects(installRecipe[kind]);
@@ -175,12 +175,14 @@ export class ExperimentRuntimeInstaller {
       const image = String(await this.command(docker, ['commit', '--change', `LABEL posse.experiment.runtime.recipe=${recipeDigest}`,
         '--change', `LABEL ${EXPERIMENT_RUNTIME_NODE_MODULES_LABEL}=${JSON.stringify(JSON.stringify(paths.node_modules_by_root || {}))}`,
         '--change', 'USER 65534:65534', '--change', 'ENTRYPOINT []', '--change', `CMD ["${recipe.profile === 'node' ? 'node' : 'python3'}"]`, id], { signal, timeout: 120000 })).trim();
-      check();
+      committed = image; check();
       const body = { schema: SCHEMA, recipe_digest: recipeDigest, recipe, profile: recipe.profile, base_image: base.Id, requested_base_image: requestedBase,
         image, files: prepared.files, paths, ...(addedPackages ? { extended_from: previous.receipt_digest, build_base_image: buildBase, installed_system_packages: addedPackages } : {}), created_at: this.now() };
       result = { ...body, receipt_digest: experimentDigest(body) };
       if (!await this.isAvailable(result, { signal })) throw new Error('Committed runtime image identity could not be verified.');
-    } catch (caught) { error = caught; }
+      // An untagged image is dangling: `docker image prune` would delete the runtime.
+      await this.command(docker, ['tag', image, `posse-experiment-runtime:${recipeDigest.slice(0, 32)}`], { signal });
+    } catch (caught) { error = caught; if (committed) await this.command(docker, ['rmi', committed]).catch(() => {}); }
     finally {
       if (reserved) {
         try { await this.cleanup(id); } catch (caught) { cleanupUnconfirmed = true; error = caught; }

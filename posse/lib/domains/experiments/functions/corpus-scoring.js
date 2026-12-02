@@ -104,7 +104,9 @@ function scoreFields(fields, expected, prediction, allowUnknownAttributes = fals
     }
     const received = read(prediction, field.path);
     const scored = fieldScore(field, answer, received);
-    values[field.id] = field.depends_on?.some(id => values[id] !== 1) ? 0 : scored;
+    // A dependency without an answer key in this case cannot be judged, so it
+    // does not gate the fields that depend on it.
+    values[field.id] = field.depends_on?.some(id => Object.hasOwn(values, id) && values[id] !== 1) ? 0 : scored;
     diagnostics[field.id] = values[field.id] === 1 ? 'correct'
       : received === undefined || received === null || received === '' ? 'missing'
       : values[field.id] > 0 ? 'partial' : 'incorrect';

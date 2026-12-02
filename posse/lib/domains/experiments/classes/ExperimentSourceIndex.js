@@ -56,7 +56,8 @@ export class ExperimentSourceIndex {
   }
   async overview(plan, files, signal) {
     const sorted = [...plan.files].sort((a, b) => Number(a.mode === "read") - Number(b.mode === "read"));
-    const selected = sorted.slice(0, L.targets);
+    // Every declared file is listed; the byte cap below trims anchors first.
+    const selected = sorted;
     const result = { columns: ["anchor", "kind", "start_line", "line_count", "end_line"], files: [], omitted_files: sorted.length - selected.length };
     for (const file of selected) {
       signal?.throwIfAborted();

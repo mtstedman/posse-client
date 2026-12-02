@@ -13,6 +13,13 @@ import { corpusInspectionCases, inspectCorpusResource } from '../functions/corpu
 import { experimentDigest } from '../functions/snapshots.js';
 import { materializeSetupTemplate } from '../functions/setup-agent.js';
 import { runtimeSourcesMatch } from '../functions/runtime-install.js';
+import { EXPERIMENT_INIT_DEFAULTS as INIT } from '../../../catalog/experiment-workspace.js';
+
+// Case labels often name the expected answer; the adapter author never needs them.
+const withoutExamples = corpora => {
+  const index = corpora.columns.indexOf('examples');
+  return index < 0 ? corpora : { ...corpora, columns: corpora.columns.filter((_, i) => i !== index), rows: corpora.rows.map(row => row.filter((_, i) => i !== index)) };
+};
 
 export class ExperimentSetupAgent {
   constructor(jobs, { dispatch = dispatchAgentTurn } = {}) { this.jobs = jobs; this.dispatch = dispatch; }
@@ -75,7 +82,7 @@ export class ExperimentSetupAgent {
       for (const item of batch.items) rememberSourceRead(this.reads, { tool: item.action, request: item.request, batch_index: item.index, ...(item.error ? { error: item.error } : item.result) });
       return { source_result_in_window: true };
     }
-    if (call.name === 'setup.corpora') return (await this.corpora.choices(args)).corpora;
+    if (call.name === 'setup.corpora') return withoutExamples((await this.corpora.choices(args)).corpora);
     if (call.name === 'setup.contract') {
       const snapshot = await this.corpora.load(args.corpus);
       return { id: snapshot.id, revision: snapshot.revision, contract: snapshot.contract };
@@ -114,9 +121,13 @@ export class ExperimentSetupAgent {
       template.setup.skills = validateExperimentSkills({ ...(template.setup.skills || {}), ...(this.record.skills || {}) });
       this.record.skills = template.setup.skills;
       if (!this.skillSession) this.skillSession = experimentSkillSession(this.record.skills, this.evaluation, 'setup');
-      this.record.validation_attempts++; this.jobs.save(this.record);
+      // The agent reads untrusted source, so it cannot name an image to pull:
+      // only the operator's, the installed runtime's, or a stock profile image.
+      if (template.image !== undefined && ![this.record.runtime?.image, this.request.image, ...Object.values(INIT.images)].includes(template.image)) throw new Error('template.image must be omitted, or be the installed runtime, the operator-requested image, or a default profile image.');
       const materialized = await materializeSetupTemplate(template, { source: this.source, corpus: this.corpora, selected: this.selected, objective: this.request.objective });
       this.jobs.guard(signal);
+      // Only a well-formed template spends one of the validation attempts.
+      this.record.validation_attempts++; this.jobs.save(this.record);
       if (this.record.runtime && materialized.setup.plan.runtime.profile !== this.record.runtime.profile) throw new Error('Adapter runtime profile must match the installed dependencies.');
       if (this.record.runtime && template.image && template.image !== this.record.runtime.image) throw new Error('Use the image returned by setup.install_deps, or omit template.image to select it automatically.');
       const validation = await this.jobs.smoke(this.record, materialized, signal, this.record.runtime?.image || this.request.image || template.image);
@@ -138,7 +149,7 @@ export class ExperimentSetupAgent {
     record.base_commit = this.source.base;
     const prefetched = await this.source.prefetch(request.objective, signal); this.reads = prefetched.reads;
     const inventory = this.source.inventoryPage(), artifacts = await this.artifacts.list();
-    const options = (await this.corpora.choices()).corpora;
+    const options = withoutExamples((await this.corpora.choices()).corpora);
     let previous = request.corpus ? await this.select(request.corpus, 'Explicitly supplied by the operator.') : null;
     this.jobs.save(record);
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'posse-setup-agent-'));

@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { EXPERIMENT_WORKSPACE_SCHEMA, EXPERIMENT_WORKSPACE_ACTIONS } from '../../../catalog/experiment-workspace.js';
+import { EXPERIMENT_WORKSPACE_SCHEMA, EXPERIMENT_WORKSPACE_ACTIONS, EXPERIMENT_OWNER_IDLE_EXIT_SECONDS } from '../../../catalog/experiment-workspace.js';
 import { privateJson } from './workspace-init.js';
 import { experimentDigest } from './snapshots.js';
 import { validateExperimentSetup } from './setup.js';
@@ -32,6 +32,7 @@ export async function workspaceExperimentCommand(action, directory, { request = 
     try { receipt = await privateJson(path.join(directory, 'launch-receipt.json')); }
     catch (error) { if (error.code === 'ENOENT') throw new Error('Launch this workspace first. Replaying launch safely recovers a missing receipt.'); throw error; }
     args = { id: receipt.id, ...(action === 'case-results' ? { which: 'latest' } : {}) };
+    if (action === 'integrate') args = await integrationRequest(directory, manifest, launch, receipt.id, request);
   }
   const result = await request(manifest.owner, `experiment.${action === 'status' ? 'report' : action.replaceAll('-', '_')}`, args);
   if (action === 'launch') await save(path.join(directory, 'launch-receipt.json'), result);
@@ -40,14 +41,40 @@ export async function workspaceExperimentCommand(action, directory, { request = 
   return result;
 }
 
+// Integrate the accepted candidate of a stopped run. The first request is the
+// one the runner itself makes, so it also replays an automatic integration
+// that is in flight, merged, or blocked at the trunk merge. An attempt that
+// ended before committing keeps its worktree for inspection, so a retry uses
+// a fresh worktree and branch beside it.
+async function integrationRequest(directory, manifest, launch, id, request) {
+  const config = launch.setup.integration;
+  if (!config) throw new Error('This experiment declares no integration.');
+  const report = await request(manifest.owner, 'experiment.report', { id });
+  const filename = path.join(directory, 'integration-request.json');
+  let prior = null;
+  try { prior = await privateJson(filename); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  const state = report.integration?.state;
+  if (!['error', 'interrupted', 'cancelled', 'budget_exhausted'].includes(state)) {
+    if (state && prior?.id === id) return prior;
+    return { id, snapshot_digest: report.integration?.snapshot_digest || report.current_baseline_snapshot, integration: config, idempotency_key: 'automatic_integration' };
+  }
+  const suffix = `retry-${Date.now().toString(36)}`;
+  const args = { id, snapshot_digest: report.current_baseline_snapshot, idempotency_key: `workspace-${suffix}`,
+    integration: { ...config, worktree_path: `${config.worktree_path}-${suffix}`, branch: `${config.branch}-${suffix}` } };
+  await save(filename, args);
+  return args;
+}
+
 async function isolatedOwnerRequest(owner, operation, args) {
   // CLI process only. Do not redirect a long-lived service or share this scope
   // with parallel requests: each prepared workspace owns its own daemon.
-  const keys = ['POSSE_AUTOMATION_DATA_DIR', 'POSSE_AUTOMATION_DB_PATH', 'POSSE_AUTOMATION_SOCKET', 'POSSE_REGISTERED_AGENT_SOCKET'];
+  const keys = ['POSSE_AUTOMATION_DATA_DIR', 'POSSE_AUTOMATION_DB_PATH', 'POSSE_AUTOMATION_SOCKET', 'POSSE_REGISTERED_AGENT_SOCKET', 'POSSE_AUTOMATION_IDLE_EXIT_SECONDS'];
   const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
   try {
     for (const key of keys) delete process.env[key];
     process.env.POSSE_AUTOMATION_DATA_DIR = owner;
+    // This owner serves one workspace; it stops once that workspace is idle.
+    process.env.POSSE_AUTOMATION_IDLE_EXIT_SECONDS = String(EXPERIMENT_OWNER_IDLE_EXIT_SECONDS);
     const { AutomationOwnerClient, ensureAutomationOwner } = await import('../../automation/classes/AutomationOwnerClient.js');
     await ensureAutomationOwner({ timeoutMs: 15000 });
     return await new AutomationOwnerClient({ operator: true, timeoutMs: 60000 }).request(operation, args);

@@ -24,7 +24,7 @@ The runner uses the existing caller-owned agent dispatch framework. The
 coordinator manages the loop; a writer produces scoped candidate edits and an
 assessor reviews them before staging. The optional proctor reads
 compact findings and has no mutation authority. All roles default to `standard` with medium reasoning; the approved setup can
-change them. Defaults allow 100 calls, 1,000,000 tokens, $25 and one hour.
+change them. Defaults allow 125 calls, 1,500,000 tokens, $25 and one hour.
 Baseline and reviewed-candidate execution run directly from campaign state,
 without coordinator calls. An ordinary iteration needs three model calls:
 choose an improvement, write it, assess it. Repairs, extra source reads and
@@ -57,6 +57,24 @@ goal targets still apply. Reports retain each metric's contribution and cap chec
 For example, quality with weight 1 and an absolute 0.01 loss cap, plus latency
 with weight 0.05 and a relative 0.10 loss cap, requires more than 20% faster
 execution to compensate for one percentage point of quality loss.
+
+Without a tradeoff, a measurement that varies between identical runs can be
+given `regression_tolerance:[{id,relative}]`. That secondary goal may then be
+worse by up to that share of its starting value, both against the accepted
+baseline and in total from the start. `init` applies 10% to `latency_ms` when
+it is a secondary goal and no acceptance policy is supplied.
+
+**Holdout.** `plan.holdout:{fraction}` (at most 0.5) sets aside a fixed share of
+the evaluation cases. Every case is still measured and counts toward the
+metrics, but the idea, writer and assessor roles cannot list or view held-out
+cases, and the field feedback they receive covers only the remaining cases.
+Automatic acceptance also rejects a candidate whose primary metric falls on
+the held-out cases (`holdout_regressed`), except for owner-timed `latency_ms`.
+Reports show each side of the split for the baseline and every iteration, and
+`case-results` marks held-out rows. `init` holds out 30% of a registered
+corpus of 20 or more cases; `setup.plan.holdout: null` opts out. With no
+acceptance policy supplied, `init` also requires a gain of at least one case's
+worth of a mean score (`1 / cases`) instead of any positive change.
 
 The owner captures a baseline once and reserves each iteration durably before
 execution. A staged or failed candidate consumes its iteration. Accepted goals
@@ -118,7 +136,9 @@ validate redirects and public destinations, and purge temporary raw files.
 }
 ```
 
-Resource and case labels lead inspection and per-case reports; hashes identify
+Resource and case labels lead per-case reports for people. Agents that write or
+review candidates see only case positions and resource aliases, because a label
+can name the expected answer. Hashes identify
 immutable bytes and bindings internally. Changing labels or tags creates a new
 corpus revision without duplicating resources, cases or answer keys. Storage is:
 
@@ -212,7 +232,7 @@ with an explicit omitted count; use stable aliases across cases. Interface text
 is limited to 8 KiB and the complete contract to 16 KiB.
 
 Corpus-backed writers and assessors also receive `test.corpus_cases` and
-`test.inspect_resource`. They can list ten labeled cases at a time and inspect
+`test.inspect_resource`. They can list ten cases at a time by position and resource alias, without labels, and inspect
 one resource by case index and alias: PNG/JPEG/WebP/GIF pixels, UTF-8 text, or hex
 bytes for ROMs and other binaries. Inspection resolves only the frozen corpus's
 resource bindings, verifies archive integrity and never returns answer keys.
@@ -319,7 +339,18 @@ posse experiment launch /path/to/repo/.posse/experiments/algorithm-v1
 posse experiment progress /path/to/repo/.posse/experiments/algorithm-v1
 posse experiment status /path/to/repo/.posse/experiments/algorithm-v1
 posse experiment stop /path/to/repo/.posse/experiments/algorithm-v1
+posse experiment integrate /path/to/repo/.posse/experiments/algorithm-v1
 ```
+
+`integrate` integrates the accepted candidate of a run that has stopped for any
+reason, including one you stopped or one interrupted by an owner restart. It
+replays an integration that is in flight or blocked at the trunk merge. After
+an attempt that ended before committing, it starts a new attempt in a fresh
+worktree and branch beside the preserved one. `status` lists the outcome and
+reason of recent preparations under `runner.preparations`.
+
+Each prepared workspace has its own owner process. It stops after 30 minutes
+with nothing in flight, and the next workspace command starts it again.
 
 `init` resolves the checked-out `main` or `master` destination, pins its commit,
 reads declared source from Git, fills source/evaluation digests, and prepares

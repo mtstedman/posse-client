@@ -96,7 +96,8 @@ export class ExperimentSandbox {
       const stop = reason => { error ||= reason; child.kill('SIGTERM'); void this.cleanup(runId).catch(() => {}); };
       const abort = () => stop(new Error('Cancelled.'));
       signal.addEventListener('abort', abort, { once: true });
-      const timer = setTimeout(() => stop(new Error('Sandbox deadline exceeded.')), (plan.resources.wall_seconds + 10) * 1000);
+      const timer = setTimeout(() => stop(Object.assign(new Error('Sandbox deadline exceeded.'), { kind: 'timeout' })), (plan.resources.wall_seconds + 10) * 1000);
+      const started = process.hrtime.bigint();
       const input = item => JSON.stringify({ case_id: item.id, input: item.input, ...(corpus ? { files: corpus.cases.get(item.id) } : {}) }) + '\n';
       const admit = () => {
         advance = null;
@@ -134,7 +135,7 @@ export class ExperimentSandbox {
         const received = receivedAt = process.hrtime.bigint();
         bytes += Buffer.byteLength(chunk); buffer += chunk;
         try {
-          if (bytes > plan.resources.max_output_bytes || buffer.length > 65536) throw new Error('Output limit exceeded.');
+          if (bytes > plan.resources.max_output_bytes || buffer.length > 65536) throw Object.assign(new Error('Output limit exceeded.'), { kind: 'output' });
           let newline;
           while (!error && (newline = buffer.indexOf('\n')) >= 0) {
             const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1);
@@ -149,7 +150,7 @@ export class ExperimentSandbox {
       });
       child.stderr.on('data', chunk => {
         bytes += chunk.length;
-        if (bytes > plan.resources.max_output_bytes) stop(new Error('Output limit exceeded.'));
+        if (bytes > plan.resources.max_output_bytes) stop(Object.assign(new Error('Output limit exceeded.'), { kind: 'output' }));
         else if (onDiagnostic) { try { onDiagnostic(chunk); } catch (error) { stop(error); } }
       });
       child.stdin.on('error', err => stop(err));
@@ -157,7 +158,9 @@ export class ExperimentSandbox {
       child.on('close', code => {
         closed = true; clearTimeout(timer); if (advance) clearImmediate(advance); signal.removeEventListener('abort', abort);
         try { if (!error && buffer) consume(buffer, receivedAt); } catch (err) { error = err; }
-        if (error || code !== 0 || messages.length !== evaluation.cases.length) reject(error || new Error('Incomplete or failed test execution.'));
+        // The unit's RuntimeMaxSec ends an overrunning payload before the owner timer.
+        const overran = Number(process.hrtime.bigint() - started) / 1e9 >= plan.resources.wall_seconds;
+        if (error || code !== 0 || messages.length !== evaluation.cases.length) reject(error || Object.assign(new Error('Incomplete or failed test execution.'), overran ? { kind: 'timeout' } : {}));
         else resolve({ messages, observations });
       });
       if (signal.aborted) abort();

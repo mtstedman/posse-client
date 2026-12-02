@@ -9,8 +9,9 @@ import { asMcpContentResult } from '../../../shared/tools/functions/mcp-content-
 export function corpusInspectionCases(evaluation, { offset = 0 }) {
   if (!Number.isInteger(offset) || offset < 0 || offset > evaluation.cases.length) throw new Error('Invalid corpus page.');
   const selected = evaluation.cases.slice(offset, offset + L.page);
-  return { columns: ['case_index', 'label', 'resources'], rows: selected.map((item, index) => [offset + index,
-    String(item.label || 'Unlabeled case').slice(0, 120), Object.keys(item.resources)]),
+  // Labels are written for people and often name the expected answer, so the
+  // roles that write and review candidates see positions and aliases only.
+  return { columns: ['case_index', 'resources'], rows: selected.map((item, index) => [offset + index, Object.keys(item.resources)]),
   total: evaluation.cases.length, next_offset: offset + selected.length < evaluation.cases.length ? offset + selected.length : null };
 }
 
@@ -29,7 +30,7 @@ export async function inspectCorpusResource(evaluation, args, { signal, viewImag
   try { bytes = await readCorpusResource(resource); } catch { throw new Error('Corpus resource is unavailable or failed integrity checks.'); }
   signal?.throwIfAborted();
   if (offset > bytes.length || (format === 'image' && offset !== 0)) throw new Error('Invalid resource offset.');
-  const result = { case_index: index, alias, label: String(item.resource_labels?.[alias] || item.label || alias).slice(0, 120), bytes: bytes.length };
+  const result = { case_index: index, alias, bytes: bytes.length };
   if (format !== 'image') {
     const end = Math.min(bytes.length, offset + (format === 'hex' ? L.hexBytes : L.textBytes));
     return { result: { ...result, format, offset, content: bytes.subarray(offset, end).toString(format === 'hex' ? 'hex' : 'utf8'), next_offset: end < bytes.length ? end : null }, images: [] };

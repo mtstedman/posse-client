@@ -47,6 +47,12 @@ export function validateExperimentPlan(plan) {
     if (!plan.metrics.some(metric => metric.role === "goal")) add("/metrics", I.MISSING_GOAL, "At least one required goal is needed.");
     if (plan.acceptance?.mode === "automatic" && (!plan.metrics.some(metric => metric.id === plan.acceptance.primary_metric && metric.role === "goal") || !Number.isFinite(plan.acceptance.min_improvement))) add("/acceptance", I.METRIC_TARGET, "Automatic acceptance requires a primary goal metric and finite minimum improvement.");
     if (plan.acceptance?.mode === "human" && Object.keys(plan.acceptance).length !== 1) add("/acceptance", I.SCHEMA, "Human acceptance only declares its mode.");
+    if (plan.acceptance?.regression_tolerance) {
+      const allowed = new Set(plan.metrics.filter(metric => metric.role === "goal" && metric.id !== plan.acceptance.primary_metric).map(metric => metric.id));
+      const ids = plan.acceptance.regression_tolerance.map(entry => entry.id);
+      if (plan.acceptance.mode !== "automatic" || plan.acceptance.tradeoff || new Set(ids).size !== ids.length || ids.some(id => !allowed.has(id)))
+        add("/acceptance/regression_tolerance", I.METRIC_TARGET, "Regression tolerance names unique secondary goal metrics under automatic acceptance without a tradeoff.");
+    }
     if (plan.acceptance?.tradeoff) {
       const tradeoff = plan.acceptance.tradeoff;
       const goals = new Set(plan.metrics.filter(metric => metric.role === "goal").map(metric => metric.id));

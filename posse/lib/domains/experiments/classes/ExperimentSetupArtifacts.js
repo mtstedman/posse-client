@@ -41,14 +41,21 @@ export class ExperimentSetupArtifacts {
     let names;
     try { names = await fs.readdir(this.root); } catch (error) { if (error.code === 'ENOENT') return { artifacts: [], total: 0, next_offset: null }; throw error; }
     if (await fs.realpath(this.root) !== this.root) throw new Error('Setup artifact path contains a symlink.');
-    const results = [];
+    const results = [], invalid = [];
     const all = names.filter(n => /^[a-f0-9]{64}\.json$/.test(n)).sort();
-    for (const name of all.slice(offset, offset + 10)) {
-      const a = await this.get(name.slice(0, -5));
+    const window = all.slice(offset, offset + 10);
+    for (const name of window) {
+      // One unreadable, moved or edited artifact must not block every other.
+      let a; try { a = await this.get(name.slice(0, -5)); } catch (error) { invalid.push({ artifact: name.slice(0, -5), error: String(error.message).slice(0, 160) }); continue; }
       results.push({ artifact: a.artifact, objective: a.template.setup.plan.objective.slice(0, 240), corpus: a.template.corpus, base_commit: a.validation.base_commit });
     }
-    const packet = () => ({ artifacts: results, total: all.length, next_offset: offset + results.length < all.length ? offset + results.length : null });
-    while (Buffer.byteLength(JSON.stringify(packet())) > 8192 && results.length) results.pop();
+    let consumed = window.length;
+    const packet = () => ({ artifacts: results, total: all.length, next_offset: offset + consumed < all.length ? offset + consumed : null, ...(invalid.length ? { invalid } : {}) });
+    while (Buffer.byteLength(JSON.stringify(packet())) > 8192 && results.length) {
+      const dropped = results.pop();
+      consumed = window.indexOf(`${dropped.artifact}.json`);
+      while (invalid.length && window.indexOf(`${invalid.at(-1).artifact}.json`) >= consumed) invalid.pop();
+    }
     return packet();
   }
 }

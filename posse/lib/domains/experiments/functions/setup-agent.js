@@ -25,13 +25,14 @@ export async function materializeSetupTemplate(template, { source, corpus, selec
     || !template.setup || Object.keys(template.setup).some(k => !['plan', 'files', 'prompt', 'guidelines', 'skills', 'candidate_checks'].includes(k))) throw new Error('Submit an init template with setup, mapping, checks and optional prepare/image only.');
   if (!template.setup.plan?.files?.length || !template.setup.plan.entrypoint || !template.setup.plan.metrics?.length) throw new Error('Template requires plan.files, entrypoint, metrics and integration checks.');
   const copy = structuredClone(template);
+  const suppliedAcceptance = Boolean(copy.setup.plan.acceptance);
   const plan = { ...experimentPlanExample(), ...copy.setup.plan, objective };
   if (copy.setup.plan.evaluation || plan.files.some(f => f.source)) throw new Error('Reusable templates must omit evaluation and source bindings; initialization pins fresh sources.');
   if (plan.files.some(f => !validExperimentWorkPath(f.path) || f.mode === 'create')) throw new Error('Use valid work/ paths and read/modify modes; setup does not create production implementations.');
   if (!plan.files.some(f => f.mode === 'modify')) throw new Error('Declare at least one existing production file with mode:"modify" for later optimization. This is future optimizer scope, not a source edit during setup. Keep the generated JSONL adapter mode:"read".');
   if (copy.mapping !== undefined && (!Array.isArray(copy.mapping) || !copy.mapping.length)) throw new Error('Integration mapping must cover the production files declared mode:"modify" for later optimization. Omit mapping to derive it from work/ paths, or supply nonempty {source:"work/path",target:"path"} entries. Setup does not edit these files.');
   const generated = copy.setup.files || {}, files = {};
-  if (Object.keys(generated).some(name => !plan.files.some(f => f.path === name && f.mode === 'read') || source.inventory.some(f => f.path === name))) throw new Error('Generated content is limited to new declared read-only adapters/support files, never repository source.');
+  if (Object.keys(generated).some(name => !plan.files.some(f => f.path === name && f.mode === 'read') || (source.tracked ? source.tracked.has(name) : source.inventory.some(f => f.path === name)))) throw new Error('Generated content is limited to new declared read-only adapters/support files, never repository source.');
   const mapping = copy.mapping || plan.files.filter(f => f.mode === 'modify').map(f => ({ source: f.path, target: f.path.slice(5) }));
   for (const file of plan.files) {
     const target = mapping.find(item => item.source === file.path)?.target || file.path.slice(5);
@@ -56,6 +57,9 @@ export async function materializeSetupTemplate(template, { source, corpus, selec
   // Keep no stale implementation bytes, hashes, evaluation binding, or run IDs.
   copy.setup.plan = { ...plan, files: plan.files.map(({ source: _source, ...file }) => file) };
   delete copy.setup.plan.evaluation;
+  // A policy setup only defaulted is not the template's to pin: init applies
+  // its own defaults (noise floor, latency tolerance) when none is declared.
+  if (!suppliedAcceptance) delete copy.setup.plan.acceptance;
   copy.setup.files = generated; copy.mapping = mapping; copy.corpus = selected;
   return { template: copy, setup, evaluation };
 }

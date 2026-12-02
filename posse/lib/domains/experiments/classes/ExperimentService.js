@@ -4,7 +4,8 @@ import { SETUP_AGENT_OPERATIONS } from '../../../catalog/experiment-setup-agent.
 import { EXPERIMENT_CORPUS_OPERATIONS } from '../../../catalog/experiment-corpus.js';
 import { CORPUS_RESULT_SELECTORS } from '../../../catalog/experiment-corpus-prep.js';
 import { EXPERIMENT_CORPUS_EVALUATION_SCHEMA } from '../../../catalog/experiment-corpus.js';
-import { corpusCaseReport, corpusCaseSummary } from '../functions/corpus-report.js';
+import { corpusCaseReport, corpusCaseSummary, corpusFieldSummary } from '../functions/corpus-report.js';
+import { holdoutCaseIds, splitMetrics } from '../functions/holdout.js';
 import { EXPERIMENT_OPERATIONS as O, EXPERIMENT_OBJECTS as K, EXPERIMENT_STATES as S } from "../../../catalog/experiments.js";
 import { ExperimentCampaigns } from "./ExperimentCampaigns.js";
 import { ExperimentProgress } from "./ExperimentProgress.js";
@@ -98,13 +99,19 @@ export class ExperimentService {
         this.assertOwner();
         const snapshot = progress.snapshot();
         if (snapshot.completed !== evaluation.cases.length) throw new Error("incomplete_evidence");
-        const caseReport = evaluation.schema === EXPERIMENT_CORPUS_EVALUATION_SCHEMA ? corpusCaseReport(evaluation, observations, { campaignID: c.id, runID: run.id }) : null;
+        const held = holdoutCaseIds(c.plan, evaluation), split = splitMetrics(c.plan, held, observations);
+        const caseReport = evaluation.schema === EXPERIMENT_CORPUS_EVALUATION_SCHEMA ? corpusCaseReport(evaluation, observations, { campaignID: c.id, runID: run.id, held }) : null;
         if (caseReport) this.campaigns.store.put(K.CASE_RESULTS, run.id, caseReport);
-        this.campaigns.complete(c.id, run.id, { metrics: Object.fromEntries(snapshot.metrics.map(m => [m.id, m.current])), evidence_digest: result.evidence_digest, field_summary: caseReport?.field_summary });
+        // The campaign's field summary feeds the agents, so it covers only the
+        // cases they may study. The stored case report keeps every case.
+        const fieldSummary = caseReport && held.size ? corpusFieldSummary(evaluation.contract, observations.filter(row => !held.has(row.case_id))) : caseReport?.field_summary;
+        this.campaigns.complete(c.id, run.id, { metrics: Object.fromEntries(snapshot.metrics.map(m => [m.id, m.current])), evidence_digest: result.evidence_digest, field_summary: fieldSummary, split });
       } catch (error) {
         // Guest diagnostics must not leak private host paths or become policy.
         if (!error.cleanupUnconfirmed) {
-          try { this.assertOwner(); this.campaigns.fail(c.id, run.id, controller.signal.aborted ? "cancelled" : "execution_failed", controller.signal.aborted); }
+          // Only a fixed owner-chosen reason reaches the campaign and its agents.
+          const reason = error.kind === "timeout" ? "execution_timeout" : error.kind === "output" ? "output_limit_exceeded" : "execution_failed";
+          try { this.assertOwner(); this.campaigns.fail(c.id, run.id, controller.signal.aborted ? "cancelled" : reason, controller.signal.aborted); }
           catch { /* A replacement owner reconciles the durable reservation. */ }
         }
       } finally { progress.stop(); this.active.delete(c.id); }

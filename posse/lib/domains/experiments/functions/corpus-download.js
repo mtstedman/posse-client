@@ -14,11 +14,20 @@ function publicUrl(value) {
 }
 const discard = response => { response?.body?.destroy?.(); void response?.body?.cancel?.().catch(() => {}); };
 
-export async function downloadCorpusInput(url, directory, { fetch = createPinnedHttpsFetch(), signal, budget = { bytes: 0 } } = {}) {
-  const timeout = AbortSignal.timeout(60000), combined = signal ? AbortSignal.any([timeout, signal]) : timeout;
+export async function downloadCorpusInput(url, directory, { fetch = createPinnedHttpsFetch(), signal, budget = { bytes: 0 }, idleMs = 60000 } = {}) {
+  // Stall detection, not a transfer deadline: a slow but moving 64 MiB download
+  // completes; ten minutes bounds the whole request.
+  const stall = new AbortController(), expired = () => stall.abort(new Error('Resource download stalled.'));
+  let idle = setTimeout(expired, idleMs);
+  const progress = () => { clearTimeout(idle); idle = setTimeout(expired, idleMs); };
+  const timeout = AbortSignal.any([stall.signal, AbortSignal.timeout(600000)]), combined = signal ? AbortSignal.any([timeout, signal]) : timeout;
+  try { return await transfer(url, directory, { fetch, combined, budget, progress }); } finally { clearTimeout(idle); }
+}
+
+async function transfer(url, directory, { fetch, combined, budget, progress }) {
   let current = publicUrl(url);
   for (let hop = 0; hop <= 5; hop++) {
-    combined.throwIfAborted();
+    combined.throwIfAborted(); progress();
     const response = await fetch(current.href, { signal: combined, headers: { accept: '*/*', 'accept-encoding': 'identity', 'user-agent': 'Posse-Corpus/1' } });
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get('location'); discard(response);
@@ -31,7 +40,7 @@ export async function downloadCorpusInput(url, directory, { fetch = createPinned
     const chunks = []; let bytes = 0;
     try {
       for await (const chunk of response.body) {
-        combined.throwIfAborted(); const data = Buffer.from(chunk); bytes += data.length; budget.bytes += data.length;
+        combined.throwIfAborted(); progress(); const data = Buffer.from(chunk); bytes += data.length; budget.bytes += data.length;
         if (bytes > L.resourceBytes || budget.bytes > L.importBytes) throw new Error('Download byte budget exceeded.');
         chunks.push(data);
       }
