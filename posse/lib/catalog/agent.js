@@ -1,6 +1,7 @@
 import { REASONING_EFFORTS } from "./model.js";
 
 export const AGENT_DEFINITION_SCHEMA = "bossy.agent.v1";
+export const AGENT_NO_TOOLS_PROFILE = "agent_no_tools";
 export const AGENT_TURN_PROTOCOL = "bossy.agent_turn.v1";
 // Caller-owned chats share provider dispatch without inheriting agent tools.
 export const AGENT_DISPATCH_PROTOCOL = "posse.agent_dispatch.v1";

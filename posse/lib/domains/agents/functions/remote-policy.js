@@ -1,8 +1,10 @@
+import { AGENT_NO_TOOLS_PROFILE } from "../../../catalog/agent.js";
 import { getDefaultRemoteComposer } from "../../remote/classes/RemoteComposer.js";
 
-export async function compileAgentPolicy({ definition, message, provider, cwd = process.cwd(), composer = null }) {
+export async function compileAgentPolicy({ definition, message, provider, tools = null, cwd = process.cwd(), composer = null }) {
   const packet = {
     recipient: "agent",
+    ...(tools?.length === 0 ? { prompt_profile: AGENT_NO_TOOLS_PROFILE } : {}),
     job_type: "agent",
     title: definition.description,
     cwd,
