@@ -5,6 +5,7 @@ import { EXPERIMENT_WORKSPACE_SCHEMA, EXPERIMENT_WORKSPACE_ACTIONS, EXPERIMENT_O
 import { privateJson } from './workspace-init.js';
 import { experimentDigest } from './snapshots.js';
 import { validateExperimentSetup } from './setup.js';
+import { CORPUS_RESULT_SELECTORS } from '../../../catalog/experiment-corpus-prep.js';
 
 async function save(filename, value) {
   const temporary = `${filename}.${randomUUID()}.tmp`;
@@ -14,8 +15,10 @@ async function save(filename, value) {
   } finally { await fs.rm(temporary, { force: true }); }
 }
 
-export async function workspaceExperimentCommand(action, directory, { request = isolatedOwnerRequest } = {}) {
+// case-results takes which run: latest (default), accepted or baseline.
+export async function workspaceExperimentCommand(action, directory, { request = isolatedOwnerRequest, which = 'latest' } = {}) {
   if (!EXPERIMENT_WORKSPACE_ACTIONS.includes(action)) throw new Error('Unsupported workspace command.');
+  if (!CORPUS_RESULT_SELECTORS.includes(which) || (which !== 'latest' && action !== 'case-results')) throw new Error('Select latest, accepted, or baseline case results.');
   directory = path.resolve(directory);
   if (await fs.realpath(directory) !== directory) throw new Error('Workspace must not contain symlinks.');
   const manifest = await privateJson(path.join(directory, 'workspace.json'));
@@ -31,12 +34,12 @@ export async function workspaceExperimentCommand(action, directory, { request = 
     let receipt;
     try { receipt = await privateJson(path.join(directory, 'launch-receipt.json')); }
     catch (error) { if (error.code === 'ENOENT') throw new Error('Launch this workspace first. Replaying launch safely recovers a missing receipt.'); throw error; }
-    args = { id: receipt.id, ...(action === 'case-results' ? { which: 'latest' } : {}) };
+    args = { id: receipt.id, ...(action === 'case-results' ? { which } : {}) };
     if (action === 'integrate') args = await integrationRequest(directory, manifest, launch, receipt.id, request);
   }
   const result = await request(manifest.owner, `experiment.${action === 'status' ? 'report' : action.replaceAll('-', '_')}`, args);
   if (action === 'launch') await save(path.join(directory, 'launch-receipt.json'), result);
-  if (action === 'case-results') await save(path.join(directory, 'case-results.json'), result);
+  if (action === 'case-results') await save(path.join(directory, which === 'latest' ? 'case-results.json' : `case-results-${which}.json`), result);
   if (action === 'status') await save(path.join(directory, 'report.json'), result);
   return result;
 }

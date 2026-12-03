@@ -6,6 +6,7 @@ import { CORPUS_RESULT_SELECTORS } from '../../../catalog/experiment-corpus-prep
 import { EXPERIMENT_CORPUS_EVALUATION_SCHEMA } from '../../../catalog/experiment-corpus.js';
 import { corpusCaseReport, corpusCaseSummary, corpusFieldSummary } from '../functions/corpus-report.js';
 import { holdoutCaseIds, splitMetrics } from '../functions/holdout.js';
+import { groupMetrics, unchangedCaseScores } from '../functions/case-groups.js';
 import { EXPERIMENT_OPERATIONS as O, EXPERIMENT_OBJECTS as K, EXPERIMENT_STATES as S } from "../../../catalog/experiments.js";
 import { ExperimentCampaigns } from "./ExperimentCampaigns.js";
 import { ExperimentProgress } from "./ExperimentProgress.js";
@@ -50,7 +51,9 @@ export class ExperimentService {
     if (operation === O.CASE_RESULTS) return this.caseResults(args.id, args.which);
     if (operation === O.REPORT) {
       const cases = this.caseResults(args.id, 'latest');
-      return { ...campaignReport(this.campaigns.load(args.id)), runner: this.runner.status(args.id), integration: this.integration.status(args.id), ...(cases ? { case_summary: corpusCaseSummary(cases) } : {}) };
+      // Declined at init: the accepted result waits for an explicit integrate request.
+      const manual = this.runner.load(args.id)?.setup.integration?.automatic === false;
+      return { ...campaignReport(this.campaigns.load(args.id)), runner: this.runner.status(args.id), integration: this.integration.status(args.id), ...(manual ? { integration_mode: 'manual' } : {}), ...(cases ? { case_summary: corpusCaseSummary(cases) } : {}) };
     }
     if (operation === O.PROGRESS) return { ...campaignProgress(this.campaigns.load(args.id)), runner: this.runner.status(args.id), integration: this.integration.status(args.id) };
     if (operation === O.STAGE) return this.campaigns.stage(args);
@@ -102,10 +105,15 @@ export class ExperimentService {
         const held = holdoutCaseIds(c.plan, evaluation), split = splitMetrics(c.plan, held, observations);
         const caseReport = evaluation.schema === EXPERIMENT_CORPUS_EVALUATION_SCHEMA ? corpusCaseReport(evaluation, observations, { campaignID: c.id, runID: run.id, held }) : null;
         if (caseReport) this.campaigns.store.put(K.CASE_RESULTS, run.id, caseReport);
+        const groups = groupMetrics(c.plan, evaluation, observations, held);
+        // Exactly the scores of the version it was compared with: the change
+        // reached no scored output, which triage treats as evidence.
+        const compared = !run.baseline && caseReport && c.current_baseline.run_id ? this.campaigns.store.get(K.CASE_RESULTS, c.current_baseline.run_id) : null;
         // The campaign's field summary feeds the agents, so it covers only the
         // cases they may study. The stored case report keeps every case.
         const fieldSummary = caseReport && held.size ? corpusFieldSummary(evaluation.contract, observations.filter(row => !held.has(row.case_id))) : caseReport?.field_summary;
-        this.campaigns.complete(c.id, run.id, { metrics: Object.fromEntries(snapshot.metrics.map(m => [m.id, m.current])), evidence_digest: result.evidence_digest, field_summary: fieldSummary, split });
+        this.campaigns.complete(c.id, run.id, { metrics: Object.fromEntries(snapshot.metrics.map(m => [m.id, m.current])), evidence_digest: result.evidence_digest, field_summary: fieldSummary, split,
+          groups, unchanged_scores: unchangedCaseScores(compared, caseReport) });
       } catch (error) {
         // Guest diagnostics must not leak private host paths or become policy.
         if (!error.cleanupUnconfirmed) {

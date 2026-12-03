@@ -10,7 +10,12 @@ export class IntegrationTrunk {
   async trunk(args, signal) { return String(await this.workspace.git(args, this.config.repo_path, { signal })).trim(); }
   async cleanTrunk(signal) {
     if (await this.trunk(["branch", "--show-current"], signal) !== this.config.trunk_branch) throw new Error("Main worktree is not on the declared trunk branch.");
-    if (await this.trunk(["status", "--porcelain", "--untracked-files=all"], signal)) throw new Error("Trunk worktree is dirty; preserve its changes and retry after it is clean.");
+    if (await this.trunk(["status", "--porcelain", "--untracked-files=all"], signal)) {
+      // Not ignored: a merge would still refuse to overwrite mode-changed files.
+      const modeOnly = !await this.trunk(["-c", "core.fileMode=false", "status", "--porcelain", "--untracked-files=all"], signal);
+      throw new Error(modeOnly ? "Trunk worktree differs only in file modes, as on a filesystem without Unix permissions such as NTFS. Run git config core.fileMode false in that repository, or restore the modes, and retry."
+        : "Trunk worktree is dirty; preserve its changes and retry after it is clean.");
+    }
     return this.trunk(["rev-parse", "HEAD"], signal);
   }
   async reconcile(record, signal) {

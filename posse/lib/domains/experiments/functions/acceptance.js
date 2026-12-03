@@ -3,16 +3,41 @@ import { EXPERIMENT_LATENCY_METRIC } from '../../../catalog/experiment-measureme
 // Targets end the campaign; improvement determines whether an iteration passes.
 // Only the execution owner may call this with completed, independently scored
 // evidence. Provisional progress never reaches this decision boundary.
-export function assessExperimentImprovement(plan, baseline, current, startingBaseline = baseline, holdout = null) {
-  const result = assess(plan, baseline, current, startingBaseline);
+export function assessExperimentImprovement(plan, baseline, current, startingBaseline = baseline, holdout = null, groups = null) {
+  let result = assess(plan, baseline, current, startingBaseline);
   const primary = plan.metrics.find(metric => metric.id === plan.acceptance?.primary_metric) || plan.metrics.find(metric => metric.role === "goal");
   const before = holdout?.baseline?.[primary.id], after = holdout?.current?.[primary.id];
   // Owner-timed latency varies between identical runs; a subset of it is not evidence.
-  if (!Number.isFinite(before) || !Number.isFinite(after) || primary.id === EXPERIMENT_LATENCY_METRIC) return result;
-  // A gain on the cases the agents could study must not cost the cases they could not.
-  const change = primary.direction === "higher" ? after - before : before - after;
-  return { ...result, holdout: { primary_improvement: change, passed: change >= 0 },
-    ...(result.iteration_passed && change < 0 ? { iteration_passed: false, reason: "holdout_regressed" } : {}) };
+  if (Number.isFinite(before) && Number.isFinite(after) && primary.id !== EXPERIMENT_LATENCY_METRIC) {
+    // A gain on the cases the agents could study must not cost the cases they could not.
+    const change = primary.direction === "higher" ? after - before : before - after;
+    result = { ...result, holdout: { primary_improvement: change, passed: change >= 0 },
+      ...(result.iteration_passed && change < 0 ? { iteration_passed: false, reason: "holdout_regressed" } : {}) };
+  }
+  const guard = groupGuard(plan, primary, groups);
+  // A better mean must not hide one group collapsing.
+  if (guard) result = { ...result, groups: guard, ...(result.iteration_passed && !guard.passed ? { iteration_passed: false, reason: "group_regressed" } : {}) };
+  return result;
+}
+
+// Anchored to the starting baseline, like the tradeoff caps, so small group
+// losses cannot accumulate across accepted iterations.
+function groupGuard(plan, primary, groups) {
+  const policy = plan.acceptance?.groups;
+  if (!policy || !groups?.start || !groups?.current || primary.id === EXPERIMENT_LATENCY_METRIC) return null;
+  const start = new Map(groups.start.rows.map(row => [row[0], row]));
+  const rows = groups.current.rows.map(row => {
+    const first = start.get(row[0]);
+    if (!first || !Number.isFinite(first[3]) || !Number.isFinite(row[3])) return null;
+    // Compare original values so an exact decimal cap is not lost to subtraction rounding.
+    const limit = first[3] + (primary.direction === "higher" ? -1 : 1) * policy.max_regression;
+    const within = primary.direction === "higher" ? row[3] >= limit : row[3] <= limit;
+    return within ? null : { group: row[0], cases: row[1], starting: first[3], current: row[3],
+      regression: primary.direction === "higher" ? first[3] - row[3] : row[3] - first[3] };
+  }).filter(Boolean).sort((a, b) => b.regression - a.regression);
+  const enforced = rows.filter(row => row.cases >= policy.min_cases), small = rows.filter(row => row.cases < policy.min_cases);
+  return { metric: primary.id, max_regression: policy.max_regression, min_cases: policy.min_cases, passed: !enforced.length,
+    regressed: enforced.slice(0, 16), ...(small.length ? { unenforced: small.slice(0, 16) } : {}) };
 }
 
 function assess(plan, baseline, current, startingBaseline) {

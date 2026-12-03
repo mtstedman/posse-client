@@ -1,4 +1,5 @@
 import { decisionTables } from "./agent-context.js";
+import { groupReport } from "./case-groups.js";
 import { EXPERIMENT_CAMPAIGN_REPORT_SCHEMA } from "../../../catalog/experiments.js";
 
 export function campaignReport(c) {
@@ -16,6 +17,7 @@ export function campaignReport(c) {
     ...(c.plan.holdout ? { holdout: { fraction: c.plan.holdout.fraction, note: "Field summaries cover only the cases agents may study; metrics cover every case.",
       starting: c.starting_baseline.split ?? null, accepted: c.current_baseline.split ?? null } } : {}),
     field_baselines: { starting: c.starting_baseline.field_summary ?? null, accepted: c.current_baseline.field_summary ?? null },
+    ...(c.starting_baseline.groups ? { groups: { ...groupReport(c), policy: c.plan.acceptance.groups, note: "Primary metric per declared group over every case, including held-out ones." } } : {}),
     decision_tables: decisionTables(c, c.iterations.length || 1),
     iterations: c.iterations.map(row => {
       const live = c.active_run && !c.active_run.baseline && row.status === "running" ? c.active_run.progress : null;
@@ -23,6 +25,9 @@ export function campaignReport(c) {
         decision: row.decision?.value ?? (row.status === "completed" ? "pending" : "none"), iteration_passed: row.assessment?.iteration_passed ?? null, goal_reached: row.assessment?.goal_reached ?? null,
         ...(row.assessment?.tradeoff ? { acceptance_reason: row.assessment.reason, tradeoff: row.assessment.tradeoff } : {}),
         ...(row.assessment?.holdout ? { acceptance_reason: row.assessment.reason, holdout: row.assessment.holdout } : {}),
+        ...(row.assessment?.groups ? { acceptance_reason: row.assessment.reason, group_guard: row.assessment.groups } : {}),
+        ...(row.unchanged_scores ? { unchanged_scores: true } : {}),
+        ...(row.build ? { build: row.build } : {}),
         percent_complete: live?.percent_complete ?? (row.status === "completed" ? 100 : null),
         values: Object.fromEntries(c.plan.metrics.map(metric => [metric.id, row.metrics?.[metric.id] ?? live?.metrics.find(item => item.id === metric.id)?.current ?? null])) };
     }),
@@ -30,6 +35,10 @@ export function campaignReport(c) {
 }
 
 // Compact polling response: no file contents, history or raw process output.
+// Agents read progress. Group guard details cover every case, held-out ones
+// included, so only the verdict in the assessment's reason reaches them.
+function agentAssessment({ groups: _groups, ...assessment }) { return assessment; }
+
 export function campaignProgress(c) {
   const live = c.active_run?.progress;
   const latest = c.iterations.at(-1);
@@ -38,7 +47,7 @@ export function campaignProgress(c) {
     percent_complete: live?.percent_complete ?? null, measurements_stale: live?.measurements_stale ?? false,
     observed_at: live?.observed_at ?? null, last_decision: latest?.decision?.value ?? null,
     latest_iteration: latest ? { number: latest.number, status: latest.status, hypothesis: latest.hypothesis,
-      assessment: latest.assessment ?? null, decision: latest.decision?.value ?? null, failure_reason: latest.failure_reason ?? null } : null,
+      assessment: latest.assessment ? agentAssessment(latest.assessment) : null, decision: latest.decision?.value ?? null, failure_reason: latest.failure_reason ?? null } : null,
     metrics: c.plan.metrics.map(metric => ({ id: metric.id, direction: metric.direction, target: metric.target ?? null,
       starting_baseline: c.starting_baseline.metrics?.[metric.id] ?? null, current_baseline: c.current_baseline.metrics?.[metric.id] ?? null,
       current: live?.metrics.find(item => item.id === metric.id)?.current ?? (c.active_run ? null : latest?.metrics?.[metric.id] ?? null) })) };

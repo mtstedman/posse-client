@@ -2,6 +2,7 @@ import { EXPERIMENT_OBJECTS as K, EXPERIMENT_STATES as S, EXPERIMENT_RUNNER_STAT
 import { EXPERIMENT_INTEGRATION_STRATEGIES as M, EXPERIMENT_INTEGRATION_STATES as I, EXPERIMENT_INTEGRATION_TOOLS as tools, EXPERIMENT_INTEGRATION_CHECK_STAGES } from "../../../catalog/experiment-integration.js";
 import { AGENT_DISPATCH_PROTOCOL } from "../../../catalog/agent.js";
 import { dispatchAgentTurn } from "../../agents/functions/dispatch-cli.js";
+import { experimentPromptLog } from "../functions/prompt-log.js";
 import { experimentDigest } from "../functions/snapshots.js";
 import { campaignProgress } from "../functions/campaign-report.js";
 import { validateToolArguments } from "../../../shared/tools/functions/schema-validation.js";
@@ -103,6 +104,7 @@ export class ExperimentIntegration {
         findings: campaignProgress(c), decision_tables: decisionTables(c), payload_inventory: fileInventory(c.plan, accepted), accepted_changes: changeSummary(starting, accepted) };
       const sources = [], actions = []; let lastResult = null;
       while (record.state === I.RUNNING) {
+        const promptLog = await experimentPromptLog({ repo: record.config.repo_path, role: "integration", id: record.campaign_id, call: record.usage.model_calls + 1 });
         this.check(record, signal); record.phase = "integrator"; record.usage.model_calls++; this.save(record);
         let result;
         try {
@@ -111,7 +113,7 @@ export class ExperimentIntegration {
             messages: [{ role: "user", content: JSON.stringify({ ...context, recent_actions: actions, requested_source: sources,
               verification: checkSummary(record.verification), last_result: lastResult }) }], tools, allow_tool_batching: false };
           recordContextUsage(record, "integrator", request); this.save(record);
-          result = await this.dispatch(request, { signal });
+          result = await this.dispatch(request, { signal, prompt_log: promptLog });
         } catch (error) { if (error.stats) this.charge(record, error.stats); throw error; }
         this.charge(record, result.stats); signal.throwIfAborted(); this.service.assertOwner();
         const call = result.message?.tool_calls?.length === 1 ? result.message.tool_calls[0] : null;

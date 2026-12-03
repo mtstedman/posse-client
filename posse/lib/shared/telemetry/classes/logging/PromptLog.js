@@ -58,8 +58,9 @@ export class PromptLog extends DatedRotatingLog {
     fileSuffix = ".log",
     persistContent = true,
     onOpenError = null,
+    fileMode = null,
   } = {}) {
-    super({ dir, retentionDays, filePrefix, fileSuffix, onOpenError });
+    super({ dir, retentionDays, filePrefix, fileSuffix, onOpenError, fileMode });
     this.persistContent = persistContent;
   }
 

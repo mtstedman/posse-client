@@ -8,7 +8,9 @@ import { assessExperimentImprovement } from "../functions/acceptance.js";
 // accepted-file pointers and idempotency receipts commit in one transaction.
 export class ExperimentCampaigns {
   constructor(store, { now = Date.now } = {}) { this.store = store; this.now = now; }
-  load(id) { const value = this.store.get(K.CAMPAIGNS, id); if (!value) throw new Error("Unknown experiment campaign."); return value; }
+  // A workspace experiment lives in its own owner, so a raw request sent to the
+  // default owner names the route that reaches it.
+  load(id) { const value = this.store.get(K.CAMPAIGNS, id); if (!value) throw Object.assign(new Error("Unknown experiment campaign on this owner. A workspace experiment runs in its own owner; address it with posse experiment <action> <workspace-directory>."), { code: "experiment_not_found" }); return value; }
   snapshot(digest) { const value = this.store.get(K.SNAPSHOTS, digest); if (!value || experimentDigest(value.files) !== digest) throw new Error("Snapshot integrity failure."); return value; }
   saveSnapshot(snapshot) { if (!this.store.get(K.SNAPSHOTS, snapshot.digest)) this.store.put(K.SNAPSHOTS, snapshot.digest, snapshot); return snapshot.digest; }
   save(campaign) { campaign.revision++; campaign.updated_at = this.now(); this.store.put(K.CAMPAIGNS, campaign.id, campaign); return this.public(campaign); }
@@ -52,8 +54,10 @@ export class ExperimentCampaigns {
       const snapshot = snapshotFiles(c.plan, args.changes, this.snapshot(c.current_baseline.snapshot_digest).files);
       if (snapshot.digest === c.current_baseline.snapshot_digest) throw new Error("Candidate must change the accepted files.");
       this.saveSnapshot(snapshot);
+      // Runner-only provenance: drafted ahead, rebased onto an accepted
+      // iteration, and whether a writer re-implemented it after a conflict.
       c.iterations.push({ number: c.iterations.length + 1, hypothesis: args.hypothesis, snapshot_digest: snapshot.digest,
-        parent_snapshot: c.current_baseline.snapshot_digest, status: S.STAGED, metrics: null, decision: null });
+        parent_snapshot: c.current_baseline.snapshot_digest, status: S.STAGED, metrics: null, decision: null, ...(args.build ? { build: args.build } : {}) });
       c.state = S.STAGED; return this.save(c);
     });
   }
@@ -80,7 +84,7 @@ export class ExperimentCampaigns {
     });
   }
   // Private owner callback: deliberately not exposed as an operator/agent API.
-  complete(id, runID, { metrics, evidence_digest, field_summary, split = null }) {
+  complete(id, runID, { metrics, evidence_digest, field_summary, split = null, groups = null, unchanged_scores = false }) {
     return this.store.transaction(() => {
       const c = this.load(id);
       if (c.state !== S.RUNNING || c.active_run?.id !== runID) throw new Error("Run is no longer active.");
@@ -88,7 +92,7 @@ export class ExperimentCampaigns {
         || c.plan.metrics.some(m => !Object.hasOwn(metrics, m.id) || !Number.isFinite(metrics[m.id]))) throw new Error("Complete owner-scored evidence is required.");
       const run = c.active_run; c.active_run = null;
       if (run.baseline) {
-        c.starting_baseline = { ...c.starting_baseline, metrics, evidence_digest, run_id: runID, ...(field_summary ? { field_summary } : {}), ...(split ? { split } : {}) };
+        c.starting_baseline = { ...c.starting_baseline, metrics, evidence_digest, run_id: runID, ...(field_summary ? { field_summary } : {}), ...(split ? { split } : {}), ...(groups ? { groups } : {}) };
         c.current_baseline = structuredClone(c.starting_baseline);
         const assessment = assessExperimentImprovement(c.plan, metrics, metrics);
         if (assessment.tradeoff?.valid === false) {
@@ -99,9 +103,15 @@ export class ExperimentCampaigns {
         const row = c.iterations.at(-1);
         if (field_summary) row.field_summary = field_summary;
         if (split) row.split = split;
+        if (groups) row.groups = groups;
+        if (unchanged_scores) row.unchanged_scores = true;
         row.status = "completed"; row.metrics = metrics; row.evidence_digest = evidence_digest; row.run_id = runID;
         row.assessment = assessExperimentImprovement(c.plan, c.current_baseline.metrics, metrics, c.starting_baseline.metrics,
-          split && c.current_baseline.split ? { baseline: c.current_baseline.split.holdout, current: split.holdout } : null);
+          split && c.current_baseline.split ? { baseline: c.current_baseline.split.holdout, current: split.holdout } : null,
+          groups && c.starting_baseline.groups ? { start: c.starting_baseline.groups, current: groups } : null);
+        // Not forced to fail: identical scores can still carry a real latency gain.
+        if (unchanged_scores) row.assessment = { ...row.assessment, unchanged_scores: true,
+          ...(row.assessment.reason === "no_sufficient_improvement" ? { reason: "scores_unchanged" } : {}) };
         c.state = S.REVIEW;
         if (c.plan.acceptance?.mode === "automatic") this.applyDecision(c, row.assessment.iteration_passed ? "accept" : "reject", "automatic", row.assessment.reason);
       }
@@ -124,7 +134,7 @@ export class ExperimentCampaigns {
     if (decision === "accept") {
       if (!row.assessment.guardrails_passed) throw new Error("Cannot accept a candidate that violates guardrails.");
       this.snapshot(row.snapshot_digest);
-      c.current_baseline = { snapshot_digest: row.snapshot_digest, metrics: row.metrics, evidence_digest: row.evidence_digest, run_id: row.run_id, iteration: row.number, ...(row.field_summary ? { field_summary: row.field_summary } : {}), ...(row.split ? { split: row.split } : {}) };
+      c.current_baseline = { snapshot_digest: row.snapshot_digest, metrics: row.metrics, evidence_digest: row.evidence_digest, run_id: row.run_id, iteration: row.number, ...(row.field_summary ? { field_summary: row.field_summary } : {}), ...(row.split ? { split: row.split } : {}), ...(row.groups ? { groups: row.groups } : {}) };
     }
     row.decision = { value: decision, actor, reason, at: this.now() };
     c.state = decision === "accept" && row.assessment.goal_reached ? S.GOAL : c.iterations.length >= c.plan.max_iterations ? S.EXHAUSTED : S.READY;

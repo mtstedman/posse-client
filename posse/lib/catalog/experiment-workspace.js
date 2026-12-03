@@ -1,15 +1,16 @@
 import { EXPERIMENT_BUDGET_DEFAULTS } from './experiment-budget.js';
-import { EXPERIMENT_RUNNER_ROLES, EXPERIMENT_NUMERIC_SCHEMA } from './experiments.js';
+import { EXPERIMENT_RUNNER_ROLES, EXPERIMENT_DIAGNOSTIC_ROLE, EXPERIMENT_NUMERIC_SCHEMA } from './experiments.js';
 
 export const EXPERIMENT_WORKSPACE_SCHEMA = 'posse.experiment.workspace.v1';
-export const EXPERIMENT_INIT_FIELDS = ['name', 'artifact', 'setup', 'evaluation', 'corpus', 'image', 'runtime_path', 'trunk_branch', 'mapping', 'checks', 'prepare'];
+export const EXPERIMENT_INIT_FIELDS = ['name', 'artifact', 'setup', 'evaluation', 'corpus', 'image', 'runtime_path', 'trunk_branch', 'mapping', 'checks', 'prepare', 'integrate'];
 export const EXPERIMENT_WORKSPACE_ACTIONS = ['launch', 'status', 'progress', 'stop', 'case-results', 'integrate'];
 // A workspace owner with nothing in flight for this long stops; any later
 // workspace command starts it again.
 export const EXPERIMENT_OWNER_IDLE_EXIT_SECONDS = 1800;
 export const EXPERIMENT_INIT_DEFAULTS = {
   images: { node: 'node:22-bookworm-slim', python: 'python:3.12-slim' },
-  models: Object.fromEntries(EXPERIMENT_RUNNER_ROLES.map(role => [role, { model: 'standard', reasoning_effort: 'medium' }])),
+  // diagnostic is optional in the setup contract; new setups diagnose by default.
+  models: Object.fromEntries([...EXPERIMENT_RUNNER_ROLES, EXPERIMENT_DIAGNOSTIC_ROLE].map(role => [role, { model: 'standard', reasoning_effort: 'medium' }])),
   budget: EXPERIMENT_BUDGET_DEFAULTS,
   integration_budget: { model_calls: 0, tokens: 0, spend_usd: 0, wall_seconds: 600 },
   // Applied to a registered corpus when setup.plan does not say otherwise;
@@ -26,5 +27,5 @@ export function experimentInitContract() {
       metrics: [{ id: 'error', unit: 'units', role: 'goal', direction: 'lower', aggregation: 'mean', target: 0.01 }],
     } }, evaluation: { schema: EXPERIMENT_NUMERIC_SCHEMA, cases: [{ id: 'case-1', input: 1.2, expected: 1 }], scorers: { error: 'absolute_error' } },
     checks: [{ program: 'node', args: ['--test'], cwd: '.', timeout_seconds: 120 }] },
-    note: 'Supply representative evaluation cases, objective, metrics, file scope, and checks. Files default to pinned Git contents at the path after work/. Inline read-only adapters may be supplied in setup.files. Optional setup.skills maps specific roles (setup, idea, writer, assessor) to built-in skill IDs; discover them with experiment skills. Initialization prepares and validates without model calls; launch starts the prepared experiment.' };
+    note: 'Supply representative evaluation cases, objective, metrics, file scope, and checks. Files default to pinned Git contents at the path after work/. Inline read-only adapters may be supplied in setup.files; mapping may also pin read-only files to repository paths, and only writable files are integrated. integrate: "manual" stops at accepted, not integrated; run experiment integrate <workspace-directory> later. Optional setup.skills maps specific roles (setup, idea, writer, assessor) to built-in skill IDs; discover them with experiment skills. Initialization prepares and validates without model calls; launch starts the prepared experiment.' };
 }

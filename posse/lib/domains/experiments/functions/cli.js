@@ -6,6 +6,7 @@ import { initializeExperiment } from "./workspace-init.js";
 import { workspaceExperimentCommand } from "./workspace-cli.js";
 import { EXPERIMENT_LIMITS, EXPERIMENT_OPERATIONS, EXPERIMENT_USAGE } from "../../../catalog/experiments.js";
 import { experimentPlanningRequest } from "./planning-api.js";
+import { CORPUS_RESULT_SELECTORS } from "../../../catalog/experiment-corpus-prep.js";
 import { createExperimentReport } from "./report.js";
 import { experimentSetupContract, validateExperimentSetup } from "./setup.js";
 
@@ -14,8 +15,9 @@ export async function runExperimentCli(argv = [], { input = process.stdin, print
   if (action === "skills" && !rest.length) { print(JSON.stringify({ skills: experimentSkillInventory(), attach: "Role-scoped map: setup.skills:{writer:[image-manipulation]} in init/launch, skills:{setup:[image-manipulation]} in setup-prepare, or setup.attach_skill with an explicit role." })); return 0; }
   if (action === "corpus") return runCorpusCli(rest, { input, print });
   if (rest.length) {
-    if (rest.length !== 1 || !EXPERIMENT_WORKSPACE_ACTIONS.includes(action) || rest[0].startsWith("-")) throw new Error(EXPERIMENT_USAGE);
-    print(JSON.stringify(await workspace(action, rest[0]))); return 0;
+    const selector = action === "case-results" && rest.length === 2 && CORPUS_RESULT_SELECTORS.includes(rest[1]) ? rest[1] : null;
+    if (rest.length !== (selector ? 2 : 1) || !EXPERIMENT_WORKSPACE_ACTIONS.includes(action) || rest[0].startsWith("-")) throw new Error(EXPERIMENT_USAGE);
+    print(JSON.stringify(await (selector ? workspace(action, rest[0], { which: selector }) : workspace(action, rest[0])))); return 0;
   }
   if (["help", "--help", "-h"].includes(action)) { print(EXPERIMENT_USAGE); return 0; }
   let result;

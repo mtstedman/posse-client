@@ -11,6 +11,7 @@ export class DatedRotatingLog {
     fileSuffix = ".log",
     clock = () => new Date(),
     onOpenError = null,
+    fileMode = null,
   } = {}) {
     if (!filePrefix) throw new Error("DatedRotatingLog requires filePrefix");
     this.dir = dir;
@@ -19,6 +20,9 @@ export class DatedRotatingLog {
     this.fileSuffix = fileSuffix;
     this.clock = clock;
     this.onOpenError = onOpenError;
+    // Set for logs that keep content: the file is narrowed to this mode even
+    // when another writer created it first.
+    this.fileMode = fileMode;
     this._fd = null;
     this._currentDate = "";
     this._currentDir = "";
@@ -52,7 +56,8 @@ export class DatedRotatingLog {
     this.close();
     try {
       fs.mkdirSync(logDir, { recursive: true });
-      this._fd = fs.openSync(this._filePath(logDir, today), "a");
+      this._fd = fs.openSync(this._filePath(logDir, today), "a", this.fileMode ?? 0o666);
+      if (this.fileMode !== null) fs.fchmodSync(this._fd, this.fileMode);
       this._currentDate = today;
       this._currentDir = logDir;
       this._initFailedKey = "";

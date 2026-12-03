@@ -76,6 +76,77 @@ corpus of 20 or more cases; `setup.plan.holdout: null` opts out. With no
 acceptance policy supplied, `init` also requires a gain of at least one case's
 worth of a mean score (`1 / cases`) instead of any positive change.
 
+**Groups.** Under automatic acceptance,
+`acceptance.groups:{tag_prefix,max_regression,min_cases}` makes every case tag
+that starts with `tag_prefix` a group (an empty prefix makes every tag one). A
+candidate is rejected (`group_regressed`) when the primary metric of any group
+with at least `min_cases` cases is worse than that group's starting baseline by
+more than `max_regression` metric units, whatever the overall result. Smaller
+groups are reported as `unenforced` but never block. Groups are measured over
+every case; `status` reports them per group for the starting, accepted and
+latest runs. The improvement roles see only declared group tags, scored on the
+cases they may study; other tags stay private because they can name answers.
+When every case scores exactly as the version a candidate was compared with,
+the iteration is marked `unchanged_scores` and a failed improvement reads
+`scores_unchanged`. Latency is ignored for that comparison, so a pure speedup is
+still judged on its metrics.
+
+**Diagnosis.** A setup whose `models` include `diagnostic` (the `init` default)
+diagnoses before the first idea and after every measured result. The diagnostic
+role pages per-case scores on the studied cases (`test.case_scores`: score,
+compared score, per-field scores, declared groups), views case resources and
+reads source, but never sees expected answers, labels or held-out cases. It
+returns failure categories with case counts, evidence and whether the editable
+files can reach each one, plus what the latest candidate changed. The first
+diagnosis stops the run (`scope_unreachable`) only when no finding is
+reachable; an unreachable main finding alone is reported as `scope_warning`.
+Ideas must name the findings they address. The idea queue then survives an
+accepted candidate, with its targets re-stamped to the new snapshot, and each
+diagnosis keeps, reorders, amends or drops queued briefs. A drop must cite a
+measured iteration, or it is ignored. A queued brief keeps the categories of
+the findings it was proposed against, since every diagnosis renumbers its
+findings. Rejected, failed and dropped ideas stay in the idea context as a
+graveyard. New ideas are requested only when the queue is empty or the
+diagnosis reports a failure nothing queued addresses; a full queue makes room
+by displacing its lowest-ranked ideas, which the graveyard shows as displaced,
+never measured. Each
+diagnosis uses at most six lookup turns. Setups approved without a `diagnostic`
+model keep the earlier loop, in which an accepted candidate discards the queue.
+
+**Build-ahead.** Under diagnosis, while a candidate is measured the writer
+drafts the next queued idea, one ahead and never more; with no candidate check
+selected, the assessor reviews it then too. After a rejection the drafted
+candidate goes straight to checks and measurement. Triage still applies: a drop
+discards the code, and an amendment re-drafts from the amended brief. After an
+acceptance the draft is rebased without a model: text files merge by line, JSON
+objects by key; a JSON file is rewritten from its merged keys only when that
+reproduces each side exactly, so no untouched value or layout changes. A clean
+merge keeps the earlier review unless both candidates
+changed the same text file or the same option, and is measured as the accepted
+version plus the change. A conflict gets one fix-it draft from the original
+brief, the earlier change and the new source; a declined fix-it returns the idea
+to the end of the queue without code, held until the next diagnosis triages it.
+Iterations and reports record `build`:
+drafted ahead, rebased onto which iteration, and whether the fix-it ran.
+
+**Prompt log.** Every experiment agent decision (idea, writer, assessor,
+diagnostic, setup, corpus_prep, integration) is recorded in the repository's
+`.posse/logs/prompts-*.log` (three-day retention) with activity
+`experiment <campaign-id>`: `posse prompts --full --role writer` prints what the
+writer was sent, including its system prompt and tool instructions. For now
+the full bodies are kept, secret-scrubbed, in files readable by their owner
+only, while the loop is tuned. As with every prompt log, the owner's run
+telemetry (`runs/<run-id>/prompts.jsonl`) mirrors each record. Before
+production this switches to metadata only, like every other agent call
+(`EXPERIMENT_PROMPT_BODIES` in `lib/domains/experiments/functions/prompt-log.js`).
+A repository without `.posse` is initialized before its first prompt: `.posse`
+is added to Git's `info/exclude`, then `.posse/logs` is created private to its
+owner, so the log never shows as an untracked change. `.posse` and
+`.posse/logs` must be real directories, not links. If initialization fails,
+the decision stops with the reason before it is counted, and a test run ends
+with `prompt_log_unavailable`. Only a setup that declares no repository at all
+logs in its owner's directory.
+
 The owner captures a baseline once and reserves each iteration durably before
 execution. A staged or failed candidate consumes its iteration. Accepted goals
 stop the loop; otherwise the iteration allowance or model budget stops it.
@@ -268,10 +339,14 @@ about physical-device latency. Candidate-supplied timing is not accepted, and
 the corpus cannot define an answer field named `latency_ms`. Timing is retained
 in case results and included in execution evidence.
 
-`posse experiment case-results <prepared-directory>` saves a labeled component
-score table to `case-results.json`. `status` includes the weakest cases and tag
-summaries. Raw `case-results` requests accept `{id,which}` with `latest`, `accepted`
-or `baseline`. `latest` means the most recently completed measurement, including
+`posse experiment case-results <prepared-directory> [latest|accepted|baseline]`
+saves a labeled component score table to `case-results.json` (latest, the
+default) or `case-results-accepted.json` / `case-results-baseline.json`. `status`
+includes the weakest cases and tag summaries. Raw `case-results` requests accept
+`{id,which}` with the same selectors and must reach the owner that holds the
+campaign; a workspace campaign lives in its workspace owner, and another owner
+answers `experiment_not_found` naming the workspace form. `latest` means the
+most recently completed measurement, including
 rejected candidates; staging, running or failing a new attempt does not replace
 that evidence with the original baseline. Live partial metrics remain in
 `progress` and `status.active_run`. Detailed answer keys are never included in
@@ -347,7 +422,10 @@ reason, including one you stopped or one interrupted by an owner restart. It
 replays an integration that is in flight or blocked at the trunk merge. After
 an attempt that ended before committing, it starts a new attempt in a fresh
 worktree and branch beside the preserved one. `status` lists the outcome and
-reason of recent preparations under `runner.preparations`.
+reason of recent preparations under `runner.preparations`. Initialize with
+`integrate: "manual"` to stop at accepted, not integrated: nothing is committed
+or merged when the run ends, `status` reports `integration_mode: "manual"`, and
+`integrate` does it on request.
 
 Each prepared workspace has its own owner process. It stops after 30 minutes
 with nothing in flight, and the next workspace command starts it again.
@@ -356,14 +434,18 @@ with nothing in flight, and the next workspace command starts it again.
 reads declared source from Git, fills source/evaluation digests, and prepares
 an immutable launch request. Specify `trunk_branch` if the destination is
 ambiguous or uses another name. Paths after `work/` map to repository paths by
-default; provide `mapping: [{source, target}]` for different writable paths.
-Inline initial contents, especially a read-only adapter, belong in `setup.files`.
+default; provide `mapping: [{source, target}]` for different paths. A mapping
+may also pin read-only payload files to repository paths, whose contents must
+then equal the pinned file; only writable files are integrated. Inline initial
+contents, especially a read-only adapter, belong in `setup.files`; contents
+that are not the repository file at their path get source reference `inline`.
 Mapped existing source must match the pinned commit; pending edits to those
 files block preparation. Unrelated dirty files are preserved and may block
-final merging until trunk is clean.
+final merging until trunk is clean. A trunk that differs only in file modes, as
+on an NTFS mount, is reported as such; set `core.fileMode false` there.
 
 The input is `{name, setup, evaluation, checks}` with optional `mapping`,
-`prepare`, `trunk_branch`, `image`, and `runtime_path`. `setup.plan` supplies
+`prepare`, `trunk_branch`, `image`, `runtime_path`, and `integrate`. `setup.plan` supplies
 `objective`, `entrypoint`, `files`, and `metrics`; ordinary plan/settings fields
 can be overridden. Defaults are ten iterations, automatic acceptance against
 the first goal metric, **standard / medium for all roles**, and a shared budget

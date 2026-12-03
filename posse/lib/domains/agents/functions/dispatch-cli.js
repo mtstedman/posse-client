@@ -4,6 +4,7 @@ import { agentProviderSuppliesToolProtocol, agentProviderUsesNativeTools, callAg
 import { dispatchTranscript, renderConversation, toolCallId } from "./transcript.js";
 import { parseAgentToolTurn } from "./tool-turn.js";
 import { estimateCallCost } from "../../billing/functions/pricing.js";
+import { PromptLog } from "../../../shared/telemetry/classes/logging/PromptLog.js";
 
 const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
 // A CLI model can fall into repeating one request until its output cap, which
@@ -12,6 +13,19 @@ const MAX_REQUEST_BYTES = 2 * 1024 * 1024;
 const RUNAWAY_LINE_CHARS = 24, RUNAWAY_LINE_REPEATS = 30, RUNAWAY_TOTAL_CHARS = 1024 * 1024;
 function demand(ok, message) {
   if (!ok) throw Object.assign(new Error(message), { code: "invalid_request" });
+}
+
+// Optional local record of exactly what a caller's agent is sent, requested with
+// dependencies.prompt_log = { dir, bodies, role, activity, agent_call_id }. The
+// caller decides whether bodies are kept. Logging never blocks a decision.
+const promptLogs = new Map();
+function recordDispatchPrompt({ dir = null, bodies = false, role = null, activity = null, agent_call_id = null }, sent) {
+  try {
+    const key = `${dir}\0${bodies === true}`;
+    // A log that keeps prompt bodies is readable by its owner only.
+    if (!promptLogs.has(key)) promptLogs.set(key, new PromptLog({ dir, persistContent: bodies === true, ...(bodies === true ? { fileMode: 0o600 } : {}) }));
+    promptLogs.get(key).record({ role, activity, agent_call_id, ...sent });
+  } catch { /* best effort */ }
 }
 
 // One model decision, never tool execution. The caller owns its conversation,
@@ -56,6 +70,8 @@ export async function dispatchAgentTurn(request, dependencies = {}) {
       knownCostUsd: stats.costUsd, longContextInputTokens: stats.longContextInputTokens });
     return { ...stats, costUsd: priced.source === "none" ? null : priced.costUsd };
   };
+  const prompt = renderConversation(request.messages), systemPrompt = [request.system_prompt, toolInstructions].filter(Boolean).join("\n\n");
+  if (dependencies.prompt_log) recordDispatchPrompt(dependencies.prompt_log, { provider: route.provider, model: route.modelName, reasoningEffort: request.reasoning_effort || null, prompt, systemPrompt });
   const stop = new AbortController();
   const stopWithCaller = () => stop.abort(dependencies.signal.reason);
   if (dependencies.signal?.aborted) stopWithCaller();
@@ -64,9 +80,9 @@ export async function dispatchAgentTurn(request, dependencies = {}) {
   let streamed = 0, runaway = false;
   let generated;
   try {
-    generated = await (dependencies.call || callAgentProvider)(route.provider, renderConversation(request.messages), {
+    generated = await (dependencies.call || callAgentProvider)(route.provider, prompt, {
       inputImages: images, modelName: route.modelName, reasoningEffort: request.reasoning_effort || undefined, idleSeconds: request.idle_seconds || 1800,
-      systemPrompt: [request.system_prompt, toolInstructions].filter(Boolean).join("\n\n"),
+      systemPrompt,
       tools: request.tools, allowToolBatching: batching, promptCache: true,
       cwd: dependencies.cwd || process.cwd(), signal: stop.signal,
       maxOutputTokens: 8192,

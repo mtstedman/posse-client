@@ -27,6 +27,9 @@ export class ExperimentSandbox {
     return `posse-experiment-${runId}`;
   }
   async preflight(plan) {
+    // The setup schema allows more than an owner provisions; name what is over.
+    for (const [field, limit] of [["cpu_count", L.cpus], ["memory_mb", L.memoryMB], ["wall_seconds", L.wallSeconds]])
+      if (plan.resources[field] > limit) throw new Error(`Runtime profile is not provisioned within owner limits: plan.resources.${field} is ${plan.resources[field]}, above this owner's limit of ${limit}.`);
     const image = this.images[plan.runtime.profile];
     if (process.platform !== "linux" || !/^sha256:[a-f0-9]{64}$/.test(image || "") || plan.runtime.dependencies.length
       || plan.resources.cpu_count > L.cpus || plan.resources.memory_mb > L.memoryMB || plan.resources.wall_seconds > L.wallSeconds) throw new Error("Runtime profile is not provisioned within owner limits.");

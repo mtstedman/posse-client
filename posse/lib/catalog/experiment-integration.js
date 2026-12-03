@@ -18,6 +18,7 @@ export const EXPERIMENT_INTEGRATION_SCHEMA = object({
   checks: { type: "array", minItems: 1, maxItems: 16, items: command },
   model: text(128), reasoning_effort: { enum: AGENT_REASONING_EFFORTS },
   budget: object({ model_calls: { type: "integer", minimum: 0, maximum: 200 }, wall_seconds: count(7200), tokens: { type: "integer", minimum: 0, maximum: 1000000 }, spend_usd: { type: "number", minimum: 0, maximum: 100 } }),
+  automatic: { type: "boolean", description: "false stops at accepted, not integrated; integrate later on request." },
 }, ["repo_path", "worktree_path", "branch", "base_commit", "commit_message", "files", "prepare", "checks", "budget"]);
 export const EXPERIMENT_INTEGRATION_STATES = Object.freeze({ RUNNING: "running", COMMITTING: "committing", COMMITTED: "committed", MERGING: "merging", MERGED: "merged", MERGE_BLOCKED: "merge_blocked", ERROR: "error", INTERRUPTED: "interrupted", CANCELLED: "cancelled", BUDGET: "budget_exhausted" });
 export const EXPERIMENT_INTEGRATION_TOOLS = [

@@ -19,7 +19,7 @@ export function visibleEvaluation(plan, evaluation) {
   return held.size ? { ...evaluation, cases: evaluation.cases.filter(item => !held.has(item.id)) } : evaluation;
 }
 
-function aggregate(metric, values) {
+export function aggregate(metric, values) {
   if (!values.length) return null;
   if (metric.aggregation === 'mean') return values.reduce((sum, value) => sum + value, 0) / values.length;
   if (metric.aggregation === 'min') return Math.min(...values);

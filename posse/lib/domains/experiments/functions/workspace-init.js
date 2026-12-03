@@ -110,12 +110,18 @@ export async function initializeExperiment(request, { cwd = process.cwd(), git =
   const partial = supplied.plan || {};
   if (!partial.objective || !partial.entrypoint || !partial.files?.length || !partial.metrics?.length) throw new Error('Supply setup.plan.objective, entrypoint, files and metrics.');
   const plan = { ...defaults, ...partial, runtime: partial.runtime || { profile: /\.py$/.test(partial.entrypoint) ? 'python' : 'node', dependencies: [] } };
-  const mapping = request.mapping || plan.files.filter(f => f.mode !== 'read').map(f => ({ source: f.path, target: f.path.slice(5) }));
+  if (request.integrate !== undefined && !['automatic', 'manual'].includes(request.integrate)) throw new Error('integrate is automatic or manual.');
+  const writable = plan.files.filter(f => f.mode !== 'read').map(f => f.path);
+  // A mapping may also pin read-only payload files to repository paths; only
+  // writable files are integrated.
+  const pins = request.mapping || writable.map(file => ({ source: file, target: file.slice(5) }));
+  if (pins.some(item => !plan.files.some(file => file.path === item.source))) throw new Error('Mapping sources must be declared plan files.');
+  const mapping = pins.filter(item => writable.includes(item.source));
   const files = { ...supplied.files };
   const scope = [];
   for (const file of plan.files) {
     if (!validExperimentWorkPath(file.path)) throw new Error('Invalid payload path.');
-    const target = mapping.find(item => item.source === file.path)?.target || file.path.slice(5);
+    const pinned = pins.find(item => item.source === file.path), target = pinned?.target || file.path.slice(5);
     if (!integrationRelativePath(target)) throw new Error('Invalid repository source path.');
     const entry = String(await git(['ls-tree', base, '--', target], repo)).trim();
     let source;
@@ -123,10 +129,12 @@ export async function initializeExperiment(request, { cwd = process.cwd(), git =
       if (!/^100(644|755) blob /.test(entry)) throw new Error(`Source must be a regular Git file: ${target}`);
       source = String(await git(['show', `${base}:${target}`], repo, { trim: false }));
     }
+    if (file.mode === 'read' && pinned && source === undefined) throw new Error(`No repository source exists at ${target} for pinned ${file.path}.`);
     if (!Object.hasOwn(files, file.path)) {
       if (source === undefined) throw new Error(`Supply initial contents for ${file.path}; no source exists at ${target}.`);
       files[file.path] = source;
     }
+    if (file.mode === 'read' && pinned && files[file.path] !== source) throw new Error(`Inline contents differ from pinned repository source: ${target}`);
     if (file.mode !== 'read') {
       if (source !== undefined && files[file.path] !== source) throw new Error(`Initial payload differs from pinned repository source: ${target}`);
       if (String(await git(['status', '--porcelain', '--untracked-files=all', '--', target], repo)).trim()) throw new Error(`Commit or preserve pending edits to mapped source before initialization: ${target}`);
@@ -135,7 +143,8 @@ export async function initializeExperiment(request, { cwd = process.cwd(), git =
     if (file.mode !== 'create') {
       const digest = fileDigest(files[file.path]);
       if (file.source && file.source.digest !== digest) throw new Error(`Declared source digest changed: ${file.path}`);
-      file.source = file.source || { ref: `git:${base}:${target}`, digest };
+      // Only contents that are the repository file at that path get a Git reference.
+      file.source = file.source || { ref: source !== undefined && files[file.path] === source ? `git:${base}:${target}` : 'inline', digest };
     }
   }
   const runtime = await runtimeSource(request, repo);
@@ -156,7 +165,7 @@ export async function initializeExperiment(request, { cwd = process.cwd(), git =
     guidelines: supplied.guidelines || 'Preserve the public interface. Use general improvements; do not infer or special-case hidden evaluation answers.',
     plan, files, ...(supplied.skills ? { skills: supplied.skills } : {}), models: { ...structuredClone(D.models), ...supplied.models }, budget: budgetDefaults(supplied.budget),
     integration: { strategy: 'direct', repo_path: repo, worktree_path: worktree, branch: `experiment/${request.name}-${identity.slice(0, 8)}`,
-      trunk_branch: trunk, base_commit: base, commit_message: `Apply accepted experiment ${request.name}`, mapping, files: scope,
+      trunk_branch: trunk, base_commit: base, commit_message: `Apply accepted experiment ${request.name}`, mapping, files: scope, ...(request.integrate === 'manual' ? { automatic: false } : {}),
       checks: request.checks, prepare: request.prepare || [], budget: { ...D.integration_budget } } };
   const validation = validateExperimentSetup(setup);
   if (!validation.ok) throw new Error(`Invalid experiment setup: ${validation.errors.join('; ')}`);

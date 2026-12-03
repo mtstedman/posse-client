@@ -2,7 +2,7 @@ import { EXPERIMENT_SKILLS_SCHEMA } from './experiment-skills.js';
 import { EXPERIMENT_CANDIDATE_CHECKS_SCHEMA } from './experiment-candidate-checks.js';
 import { EXPERIMENT_BUDGET_SCHEMA } from './experiment-budget.js';
 import { EXPERIMENT_INIT_DEFAULTS } from './experiment-workspace.js';
-import { EXPERIMENT_SETUP_SCHEMA, EXPERIMENT_PLAN_JSON_SCHEMA, EXPERIMENT_RUNNER_ROLES, experimentPlanExample } from "./experiments.js";
+import { EXPERIMENT_SETUP_SCHEMA, EXPERIMENT_PLAN_JSON_SCHEMA, EXPERIMENT_RUNNER_ROLES, EXPERIMENT_DIAGNOSTIC_ROLE, experimentPlanExample } from "./experiments.js";
 import { AGENT_REASONING_EFFORTS } from "./agent.js";
 
 import { EXPERIMENT_INTEGRATION_SCHEMA } from "./experiment-integration.js";
@@ -14,13 +14,26 @@ export const EXPERIMENT_SOURCE_LIMITS = Object.freeze({ searchBytes: 8192, conte
 export const EXPERIMENT_SOURCE_FALLBACKS = Object.freeze({ UNSUPPORTED: "unsupported_language", UNAVAILABLE: "parser_unavailable", FAILED: "parser_failed", NO_SYMBOL: "no_symbol_match" });
 export const EXPERIMENT_IDEA_LIMITS = Object.freeze({ lookups: 4, failedPreparations: 3, proposals: 5 });
 export const EXPERIMENT_IDEA_EXHAUSTED = "idea_attempts_exhausted";
+// Diagnosis runs before the first idea and after every measured result. Its
+// lookups are capped separately so one diagnosis stays a few calls, not a
+// writer-sized source exploration.
+export const EXPERIMENT_DIAGNOSIS_LIMITS = Object.freeze({ lookups: 6, findings: 12, queue: 8, graveyard: 24, history: 8, casePage: 40 });
+export const EXPERIMENT_SCOPE_UNREACHABLE = "scope_unreachable";
+// The experiment repository cannot be initialized to hold the prompt log.
+export const EXPERIMENT_PROMPT_LOG_UNAVAILABLE = "prompt_log_unavailable";
+// One candidate is drafted ahead while another is measured, never more. A
+// rebase compares at most this many line pairs before calling it a conflict.
+export const EXPERIMENT_BUILD_AHEAD_LIMITS = Object.freeze({ mergeCells: 4000000, previousChangeBytes: 6000 });
+const modelSetting = object({ model: text(128), reasoning_effort: { enum: AGENT_REASONING_EFFORTS } });
 export const experimentSetupSchema = object({
   schema: { const: EXPERIMENT_SETUP_SCHEMA }, prompt: text(16000), guidelines: text(8000),
   plan: EXPERIMENT_PLAN_JSON_SCHEMA,
   files: { type: "object", maxProperties: 128, additionalProperties: { type: "string", maxLength: 262144 } },
-  models: object(Object.fromEntries(EXPERIMENT_RUNNER_ROLES.map(role => [role, object({ model: text(128), reasoning_effort: { enum: AGENT_REASONING_EFFORTS } })]))),
+  models: object(Object.fromEntries(EXPERIMENT_RUNNER_ROLES.map(role => [role, modelSetting]))),
   budget: EXPERIMENT_BUDGET_SCHEMA,
 });
+// Optional so setups approved before diagnosis existed keep their exact loop.
+experimentSetupSchema.properties.models.properties[EXPERIMENT_DIAGNOSTIC_ROLE] = { ...modelSetting, description: "Optional. When present, the runner works out where the score is lost before the first idea and after every measured result, ties ideas to those findings, and keeps, amends or drops queued ideas on measured evidence." };
 
 experimentSetupSchema.properties.skills = EXPERIMENT_SKILLS_SCHEMA;
 experimentSetupSchema.properties.candidate_checks = EXPERIMENT_CANDIDATE_CHECKS_SCHEMA;
@@ -74,6 +87,33 @@ prepareParameters.required = ["instructions"];
 export const EXPERIMENT_PROPOSALS_TOOL = { name: "test.propose_batch", description: "Queue up to five ranked, independent improvement briefs against the current accepted snapshot. Each proposal requires structured targets with current file digests and exact line ranges for writer prefetch. Include an editable file; read-only dependencies may accompany it without gaining edit permission; naming locations only in prose is insufficient. Supply intent, never code or a proposed diff. Rejection advances the queue; acceptance invalidates it. Use fewer ideas when evidence or remaining iterations do not justify five.", parameters: object({
   proposals: { type: "array", minItems: 1, maxItems: EXPERIMENT_IDEA_LIMITS.proposals, items: { ...prepareParameters, required: ["instructions", "targets"] } },
 }) };
+// The same queue under diagnosis: entries survive an acceptance and are
+// triaged on measured evidence instead of being discarded or blindly kept.
+export const EXPERIMENT_DIAGNOSED_PROPOSALS_TOOL = { ...EXPERIMENT_PROPOSALS_TOOL,
+  description: "Queue up to five ranked, independent improvement briefs, each tied to the diagnosis findings it addresses. Each proposal requires structured targets with current file digests and exact line ranges for writer prefetch. Include an editable file; read-only dependencies may accompany it without gaining edit permission; naming locations only in prose is insufficient. Supply intent, never code or a proposed diff. New briefs join the existing queue; after every measured result a diagnosis keeps, reorders, amends or drops queued briefs. Do not repeat or vary an idea the graveyard already disproved.",
+  parameters: object({ proposals: { type: "array", minItems: 1, maxItems: EXPERIMENT_IDEA_LIMITS.proposals, items: { ...prepareParameters,
+    properties: { ...prepareParameters.properties, addresses: { type: "array", minItems: 1, maxItems: 4, uniqueItems: true, items: count(EXPERIMENT_DIAGNOSIS_LIMITS.findings), description: "Ids of the diagnosis findings this brief addresses. Required once a diagnosis is present." } },
+    required: ["instructions", "targets"] } } }) };
+const finding = object({
+  category: { ...text(300), description: "A general failure pattern. Never a case position, coordinate, resource name or answer value." },
+  cases: { type: "integer", minimum: 0, maximum: 1000, description: "Studied cases showing this pattern." },
+  groups: { type: "array", maxItems: 16, items: text(128), description: "Declared groups where it occurs; empty when no groups are declared." },
+  evidence: { ...text(600), description: "What was measured or viewed that shows it: counts, scores, groups." },
+  reachable: { enum: ["yes", "no", "unknown"], description: "Whether an edit to the declared editable files can reach this failure, judged from their source and instructions." },
+});
+const triage = { ...object({ id: count(1000000), action: { enum: ["keep", "amend", "drop"] }, reason: text(400),
+  evidence_iteration: { ...count(1000), description: "Required for drop: the measured iteration whose result disproves this idea." },
+  instructions: { ...toolText, description: "Required for amend: the replacement brief." } }), required: ["id", "action", "reason"] };
+export const EXPERIMENT_DIAGNOSIS_TOOL = { name: "test.diagnosis", description: "Submit the diagnosis: where the score is lost, as general failure categories with case counts and evidence, whether the editable files can reach each, what the latest measured candidate changed and why, and the triage of every queued idea.", parameters: { ...object({
+  findings: { type: "array", minItems: 1, maxItems: EXPERIMENT_DIAGNOSIS_LIMITS.findings, items: finding },
+  delta: { type: "string", minLength: 1, maxLength: 1500, description: "After a measured candidate: which cases improved and which regressed, and why. Omit after the baseline." },
+  triage: { type: "array", maxItems: EXPERIMENT_DIAGNOSIS_LIMITS.queue, items: triage },
+  order: { type: "array", maxItems: EXPERIMENT_DIAGNOSIS_LIMITS.queue, uniqueItems: true, items: count(1000000), description: "Kept queue ids, best first." },
+  needs_ideas: { type: "boolean", description: "True when the queue is empty or a finding has no queued idea addressing it." },
+}), required: ["findings", "needs_ideas"] } };
+export const EXPERIMENT_CASE_SCORES_TOOL = { name: "test.case_scores", description: "Page per-case scores on the cases you may study: the latest measured version beside the version it was compared with, per-field scores and declared group tags. No labels, expected answers or held-out cases. Pass case_index to the corpus inspection tools to view a case.", parameters: { ...object({
+  order: { enum: ["worst", "changed", "index"] }, group: text(128), offset: { type: "integer", minimum: 0, maximum: 1000 },
+}), required: ["order"] } };
 export const EXPERIMENT_RUNNER_TOOLS = [
   { name: "test.prepare", description: "Dispatch the writer and independent assessor, then stage the reviewed candidate. Prefer a concise edit brief with optional targets from test.search/read: current file digest, line range, and intended change. Targets must include an editable file and may include read-only dependencies for prefetch; they never expand edit permission. Consumes one iteration only after review passes.", parameters: prepareParameters },
   { name: "test.run", description: "Execute the baseline or staged candidate and wait for the owner-scored result. The harness publishes live progress without model calls.", parameters: object({}) },

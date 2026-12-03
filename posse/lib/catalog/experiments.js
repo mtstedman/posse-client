@@ -19,6 +19,8 @@ export const EXPERIMENT_NUMERIC_SCHEMA = "posse.experiment.numeric.v1";
 export const EXPERIMENT_RUNTIME_SCHEMA = "posse.experiment.runtime.v1";
 export const EXPERIMENT_SETUP_SCHEMA = "posse.experiment.setup.v1";
 export const EXPERIMENT_RUNNER_ROLES = Object.freeze(["coordinator", "writer", "assessor", "proctor"]);
+// Optional runner role: a setup that names its model gets the diagnose-first loop.
+export const EXPERIMENT_DIAGNOSTIC_ROLE = "diagnostic";
 export const EXPERIMENT_RUNNER_STATES = Object.freeze({ RUNNING: "running", REVIEW: "awaiting_decision", COMPLETE: "completed", BUDGET: "budget_exhausted", INTERRUPTED: "interrupted", ERROR: "error", CANCELLED: "cancelled" });
 export const EXPERIMENT_NUMERIC_SCORERS = Object.freeze(["absolute_error", "squared_error", "exact_match"]);
 export const EXPERIMENT_SANDBOX_LIMITS = Object.freeze({ cpus: 2, memoryMB: 2048, wallSeconds: 1800, cases: 1000, payloadBytes: 262144, evaluationBytes: 1048576 });
@@ -31,7 +33,7 @@ export const EXPERIMENT_PAYLOAD_API = Object.freeze({
     python: "import sys, json\ndef predict(value):\n    # insert algorithm here\n    return 0\nfor line in sys.stdin:\n    item = json.loads(line)\n    print(json.dumps({'case_id': item['case_id'], 'prediction': predict(item['input'])}), flush=True)\n",
   },
 });
-export const EXPERIMENT_LIMITS = Object.freeze({ planBytes: 65536, reportBytes: 1048576, metrics: 32, files: 128, observations: 100000, issues: 40, progressSeconds: 5, staleSeconds: 15 });
+export const EXPERIMENT_LIMITS = Object.freeze({ planBytes: 65536, reportBytes: 1048576, metrics: 32, files: 128, observations: 100000, issues: 40, progressSeconds: 5, staleSeconds: 15, reportedGroups: 64 });
 export const EXPERIMENT_METRIC_ROLES = Object.freeze(["goal", "guardrail", "tracking"]);
 export const EXPERIMENT_AGGREGATIONS = Object.freeze(["mean", "min", "max", "p95"]);
 export const EXPERIMENT_DIRECTIONS = Object.freeze(["higher", "lower"]);
@@ -45,7 +47,7 @@ export const EXPERIMENT_PLAN_ISSUES = Object.freeze({
   MISSING_GOAL: "missing_goal", BASELINE_REFERENCE: "baseline_reference", STALE_INTERVAL: "stale_interval",
   DUPLICATE_DEPENDENCY: "duplicate_dependency",
 });
-export const EXPERIMENT_USAGE = "posse experiment skills\nposse experiment init-schema | init < experiment.json\nposse experiment launch|status|progress|stop|case-results|integrate <workspace-directory>\nposse experiment corpus schema|choices|create|register|list|inspect|import|update|remove|score|prep < request.json\nposse experiment corpus-options|corpus-contract|corpus-prepare|corpus-status|corpus-bind < request.json\nposse experiment case-results < {id, which: latest|accepted|baseline}\nposse experiment setup-prepare|setup-status|setup-stop|setup-list|setup-get < request.json\nposse experiment setup-schema | setup-validate < setup.json | launch < approved-setup-request.json\nposse experiment integrate < integration-request.json | integration-log < check-request.json\nposse experiment schema | validate < plan.json | report < measurements.json\nposse experiment list | create|get|stage|run|decide|files|progress|status|cancel|stop < request.json\ninit provisions a private runtime; raw launch requires a provisioned owner. status emits a campaign report; report previews supplied measurements.";
+export const EXPERIMENT_USAGE = "posse experiment skills\nposse experiment init-schema | init < experiment.json\nposse experiment launch|status|progress|stop|integrate <workspace-directory>\nposse experiment case-results <workspace-directory> [latest|accepted|baseline]\nposse experiment corpus schema|choices|create|register|list|inspect|import|update|remove|score|prep < request.json\nposse experiment corpus-options|corpus-contract|corpus-prepare|corpus-status|corpus-bind < request.json\nposse experiment case-results < {id, which: latest|accepted|baseline}\nposse experiment setup-prepare|setup-status|setup-stop|setup-list|setup-get < request.json\nposse experiment setup-schema | setup-validate < setup.json | launch < approved-setup-request.json\nposse experiment integrate < integration-request.json | integration-log < check-request.json\nposse experiment schema | validate < plan.json | report < measurements.json\nposse experiment list | create|get|stage|run|decide|files|progress|status|cancel|stop < request.json\ninit provisions a private runtime; raw launch requires a provisioned owner. status emits a campaign report; report previews supplied measurements.";
 
 const text = maxLength => ({ type: "string", minLength: 1, maxLength });
 const count = maximum => ({ type: "integer", minimum: 1, maximum });
@@ -91,6 +93,11 @@ export const EXPERIMENT_PLAN_JSON_SCHEMA = object({
       }) },
       min_gain: { type: "number", minimum: 0, maximum: EXPERIMENT_TRADEOFF_LIMIT },
     }), description: "Automatic acceptance only. Replaces the primary minimum with strictly positive weighted gain versus the accepted baseline. Include every goal exactly once. Relative changes and regression caps use the positive starting baseline; absolute changes use metric units. Caps limit total loss from the starting baseline. Guardrails and goal targets still apply." },
+    groups: { ...object({
+      tag_prefix: { type: "string", maxLength: 64 },
+      max_regression: { type: "number", minimum: 0, maximum: EXPERIMENT_TRADEOFF_LIMIT },
+      min_cases: count(EXPERIMENT_SANDBOX_LIMITS.cases),
+    }), description: "Automatic acceptance only. Each case tag starting with tag_prefix names a group; an empty prefix makes every tag a group. A candidate is rejected when the primary metric of any group with at least min_cases cases is worse than that group's starting baseline by more than max_regression metric units, whatever the overall result. Smaller groups are reported but not enforced. Declared group tags and their scores on the cases the agents may study reach the improvement roles; other tags stay private. Not applied to a latency primary metric." },
   }, ["mode"]),
 }, ["schema", "objective", "hypothesis", "max_iterations", "evaluation", "baseline", "runtime", "files", "entrypoint", "metrics", "resources", "progress"]);
 
