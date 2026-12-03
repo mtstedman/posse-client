@@ -4,7 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { AGENT_DISPATCH_PROTOCOL } from '../../../catalog/agent.js';
-import { CORPUS_PREP_DEFAULTS as D, CORPUS_PREP_TOOLS as TOOLS, CORPUS_PREP_DATA_LIMITS } from '../../../catalog/experiment-corpus-prep.js';
+import { CORPUS_PREP_DEFAULTS as D, CORPUS_PREP_BUDGET_MAX, CORPUS_PREP_TOOLS as TOOLS, CORPUS_PREP_DATA_LIMITS } from '../../../catalog/experiment-corpus-prep.js';
 import { EXPERIMENT_CORPUS_LIMITS as L } from '../../../catalog/experiment-corpus.js';
 import { dispatchAgentTurn, dispatchFailureMessage } from '../../agents/functions/dispatch-cli.js';
 import { validateToolArguments } from '../../../shared/tools/functions/schema-validation.js';
@@ -14,6 +14,7 @@ import { downloadCorpusInput } from '../functions/corpus-download.js';
 import { downloadCorpusBatch } from '../functions/corpus-batch-download.js';
 import { inspectCorpusJson, corpusDownloadHistory, corpusPreparationInventory, rememberPrepResult, prepReadRequest } from '../functions/corpus-prep-data.js';
 import { corpusHash } from '../functions/corpus-archive.js';
+import { experimentUsageLimitReached } from '../functions/budget.js';
 
 // Prep owns its small tool loop. The model never gets a shell, host file tools,
 // write access to inputs, or authority to certify its own inferred answer keys.
@@ -24,7 +25,7 @@ export class ExperimentCorpusPrep {
   async inputFile(relative) {
     if (typeof relative !== 'string' || !relative || path.isAbsolute(relative)) throw new Error('Use a path relative to inputs/.');
     const filename = path.resolve(this.paths.inputs, relative);
-    if (!filename.startsWith(this.paths.inputs + path.sep) || await fs.realpath(filename) !== filename) throw new Error('Input path escapes inputs or contains a symlink.');
+    if (!filename.startsWith((this.inputRoot || this.paths.inputs) + path.sep) || await fs.realpath(filename) !== filename) throw new Error('Input path escapes its input scope or contains a symlink.');
     const stat = await fs.lstat(filename);
     if (!stat.isFile() || stat.size > L.resourceBytes) throw new Error('Input must be a bounded regular file.');
     const bytes = await fs.readFile(filename);
@@ -44,19 +45,23 @@ export class ExperimentCorpusPrep {
         else if (entry.isFile()) files.push({ path: path.relative(this.paths.inputs, filename), bytes: (await fs.stat(filename)).size });
       }
     };
-    await walk(this.paths.inputs);
+    await walk(this.inputRoot || this.paths.inputs);
     return files.sort((a, b) => a.path.localeCompare(b.path));
   }
   async importItems(items, manifestPath = null) {
     if (!Array.isArray(items) || !items.length || items.length > L.batch) throw new Error('Import requires 1–100 cases.');
-    const copy = items.map(item => structuredClone(item));
+    const copy = items.map(item => structuredClone(item)), checkedInputs = new Map();
     for (const item of copy) {
       if (manifestPath && item.expected === undefined) throw new Error('Verified manifest cases require expected answers.');
       for (const resource of Object.values(item.resources || {})) {
         if (resource.path) {
           if (path.isAbsolute(resource.path)) throw new Error('Prep resource paths must be relative to inputs or the answer manifest.');
           const relative = manifestPath ? path.join(path.dirname(manifestPath), resource.path) : resource.path;
-          const checked = await this.inputFile(relative);
+          if (!checkedInputs.has(relative)) {
+            const { filename, sha256 } = await this.inputFile(relative);
+            checkedInputs.set(relative, { filename, sha256 });
+          }
+          const checked = checkedInputs.get(relative);
           if (resource.sha256 !== checked.sha256) throw new Error('Input resource requires its current SHA256.');
           resource.path = checked.filename;
         } else if (manifestPath && resource.sha256 !== resource.id) throw new Error('Verified manifest resource IDs require matching SHA256.');
@@ -64,7 +69,7 @@ export class ExperimentCorpusPrep {
       if (manifestPath) item.provenance = { operator_manifest: manifestPath, sha256: this.manifestHash };
     }
     this.signal?.throwIfAborted(); this.assertOwner();
-    const result = await this.store.import({ ...this.identity, expected_revision: this.revision, items: copy }, { trustedAnswers: !!manifestPath, promoteDrafts: !!manifestPath, inputRoot: this.paths.inputs });
+    const result = await this.store.import({ ...this.identity, expected_revision: this.revision, items: copy }, { trustedAnswers: !!manifestPath, promoteDrafts: !!manifestPath, inputRoot: this.inputRoot || this.paths.inputs });
     this.revision = result.revision;
     // The cases and keys are in immutable storage; echoing them back would
     // resend every answer on each following turn.
@@ -160,8 +165,21 @@ export class ExperimentCorpusPrep {
     signal?.throwIfAborted(); this.assertOwner();
     if (typeof args.prompt !== 'string' || !args.prompt.trim() || args.prompt.length > 16000) throw new Error('Prep requires a prompt of 1–16000 characters.');
     const config = { ...D, ...args.budget, model: args.model || D.model, reasoning_effort: args.reasoning_effort || D.reasoning_effort };
-    for (const key of ['model_calls', 'tokens', 'spend_usd', 'wall_seconds']) if (!Number.isFinite(config[key]) || config[key] <= 0 || config[key] > D[key] * 10) throw new Error(`Invalid prep budget: ${key}`);
+    for (const [key, max] of Object.entries(CORPUS_PREP_BUDGET_MAX)) {
+      const min = key === 'model_calls' ? 1 : 0;
+      if (!Number.isFinite(config[key]) || config[key] < min || config[key] > max ||
+          (key !== 'spend_usd' && !Number.isInteger(config[key]))) throw new Error(`Invalid prep budget: ${key}`);
+    }
     this.identity = { experiment: args.experiment, corpus: args.corpus };
+    this.paths = this.store.paths(args.experiment, args.corpus);
+    this.inputRoot = this.paths.inputs;
+    if (args.inputs_subdirectory !== undefined) {
+      const subdirectory = args.inputs_subdirectory;
+      if (typeof subdirectory !== 'string' || path.isAbsolute(subdirectory)
+        || subdirectory.split('/').some(part => !part || part === '.' || part === '..')) throw new Error('Use a subdirectory relative to inputs/.');
+      this.inputRoot = path.join(this.paths.inputs, subdirectory);
+      if (await fs.realpath(this.inputRoot) !== this.inputRoot || !(await fs.lstat(this.inputRoot)).isDirectory()) throw new Error('Inputs subdirectory must be a real directory without symlinks.');
+    }
     let snapshot;
     try { snapshot = await this.store.load(this.identity); if (args.require_new) throw new Error('Corpus already exists; choose use or expand.'); } catch (error) {
       if (error.code !== 'ENOENT') throw error;
@@ -172,18 +190,20 @@ export class ExperimentCorpusPrep {
     }
     if (args.expected_revision && args.expected_revision !== snapshot.revision) throw new Error('Corpus revision changed before preparation.');
     this.revision = snapshot.revision; this.contract = snapshot.contract;
-    this.paths = this.store.paths(args.experiment, args.corpus);
     const root = path.join(this.paths.root, 'prep'); await fs.mkdir(root, { recursive: true, mode: 0o700 });
     if (await fs.realpath(root) !== root) throw new Error('Prep directory contains a symlink.');
     await this.recover(root);
     this.runDirectory = path.join(root, randomUUID()); this.staging = path.join(this.runDirectory, 'staging');
     await fs.mkdir(this.staging, { recursive: true, mode: 0o700 });
     this.record = { id: path.basename(this.runDirectory), corpus_id: snapshot.id, state: 'running', pid: process.pid, host: os.hostname(), started_at: this.now(), config,
-      initial_revision: snapshot.revision, usage: { model_calls: 0, tokens: 0, spend_usd: 0 }, downloads: [], operations: [], pending_call: false };
+      initial_revision: snapshot.revision, ...(args.inputs_subdirectory ? { inputs_subdirectory: args.inputs_subdirectory } : {}),
+      usage: { model_calls: 0, tokens: 0, spend_usd: 0 }, downloads: [], operations: [], pending_call: false };
     this.downloadBudget = { bytes: 0 }; this.finished = false; this.images = [];
     const stop = new AbortController(), interrupt = () => stop.abort(new Error('Prep interrupted.'));
     process.once('SIGINT', interrupt); process.once('SIGTERM', interrupt);
-    const combined = AbortSignal.any([stop.signal, AbortSignal.timeout(Math.ceil(config.wall_seconds * 1000)), ...(signal ? [signal] : [])]);
+    const signals = signal ? [stop.signal, signal] : [stop.signal];
+    if (config.wall_seconds > 0) signals.push(AbortSignal.timeout(config.wall_seconds * 1000));
+    const combined = AbortSignal.any(signals);
     this.signal = combined;
     let previous;
     try {
@@ -195,7 +215,8 @@ export class ExperimentCorpusPrep {
         // The corpus store initializes its repository's .posse the same way, under its lock, for its own files.
         const promptLog = await experimentPromptLog({ repo: this.store.repo, role: 'corpus_prep', id: this.record.id, call: this.record.usage.model_calls + 1 }, { ensureExcluded: repo => this.store.lock(() => this.store.ignore(repo)) });
         const usage = this.record.usage;
-        if (usage.model_calls >= config.model_calls || usage.tokens >= config.tokens || usage.spend_usd >= config.spend_usd) throw new Error('Prep budget exhausted.');
+        if (usage.model_calls >= config.model_calls) throw new Error('Corpus preparation iteration limit reached.');
+        if (experimentUsageLimitReached(config, usage)) throw new Error('Prep budget exhausted.');
         usage.model_calls++; this.record.pending_call = true; await this.save();
         let decision;
         try {

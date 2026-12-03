@@ -1,6 +1,6 @@
 import { admitSnapshotRead } from '../functions/source-admission.js';
 import { experimentSkillContext, experimentSkillTools, experimentSkillSession } from '../functions/skills.js';
-import { experimentBudgetNudge } from '../functions/budget.js';
+import { experimentBudgetNudge, experimentUsageLimitReached } from '../functions/budget.js';
 import { publicCorpusContract } from '../functions/corpus-contract.js';
 import { corpusInspectionCases, inspectCorpusResource } from '../functions/corpus-inspection.js';
 import { visibleEvaluation } from '../functions/holdout.js';
@@ -8,7 +8,7 @@ import { EXPERIMENT_CORPUS_INSPECTION_TOOLS, EXPERIMENT_CORPUS_CASES_TOOL } from
 import { EXPERIMENT_CORPUS_EVALUATION_SCHEMA, EXPERIMENT_CORPUS_PAYLOAD_API } from '../../../catalog/experiment-corpus.js';
 import { EXPERIMENT_OBJECTS as K, EXPERIMENT_STATES as S, EXPERIMENT_RUNNER_STATES as R, EXPERIMENT_PAYLOAD_API, EXPERIMENT_DIAGNOSTIC_ROLE as DIAGNOSTIC } from "../../../catalog/experiments.js";
 import { AGENT_DISPATCH_PROTOCOL, AGENT_DISPATCH_PROTOCOL_ERROR } from "../../../catalog/agent.js";
-import { dispatchAgentTurn } from "../../agents/functions/dispatch-cli.js";
+import { dispatchAgentTurn, dispatchFailureMessage } from "../../agents/functions/dispatch-cli.js";
 import { validateToolArguments } from "../../../shared/tools/functions/schema-validation.js";
 import { validateExperimentSetup } from "../functions/setup.js";
 import { snapshotFiles, fileDigest } from "../functions/snapshots.js";
@@ -29,6 +29,7 @@ import { experimentPromptLog } from '../functions/prompt-log.js';
 import { selectedCandidateChecks } from '../functions/candidate-checks.js';
 
 const terminal = c => [S.GOAL, S.EXHAUSTED, S.BLOCKED, S.CANCELLED].includes(c.state);
+const usageKnown = stats => [stats?.costUsd, stats?.inputTokens, stats?.outputTokens].every(value => Number.isFinite(value) && value >= 0);
 const fatal = ["experiment_budget", "model_usage_unknown", "owner_fenced", EXPERIMENT_PROMPT_LOG_UNAVAILABLE];
 // A setup that names a diagnostic model gets the diagnose-first loop; setups
 // approved before it existed keep their original loop.
@@ -63,7 +64,7 @@ export class ExperimentRunner {
   hasPendingValidation() { return this.candidateChecks.pending(); }
   status(id) {
     const r = this.load(id); if (!r) return null;
-    return { state: r.state, phase: r.phase, dispatch_mode: r.dispatch_mode || "unspecified", ...(r.dispatch_mode === "deterministic" ? { idea_model: r.setup.models?.coordinator } : {}), setup_digest: r.setup_digest, skills: r.setup.skills || {}, ...(r.last_validation ? { candidate_validation: r.last_validation } : {}), usage: r.usage, proposal_queue: { remaining: r.idea_queue?.proposals?.length || 0, batches: r.idea_batches || 0, ...(diagnosing(r) ? { refreshed: r.idea_refreshes || 0, dropped: r.dropped_ideas?.length || 0 } : { invalidations: r.idea_invalidations || 0 }) }, ...(diagnosing(r) ? { diagnosis: diagnosisStatus(r), build_ahead: buildAheadStatus(r) } : {}), context_usage: r.context_usage || {}, last_action: r.last_action || null, preparations: r.preparations || [], last_lookup: r.last_lookup || null, budget: r.setup.budget, models: r.setup.models, started_at: r.started_at, updated_at: r.updated_at, error: r.error || null, integration_error: r.integration_error || null };
+    return { state: r.state, phase: r.phase, dispatch_mode: r.dispatch_mode || "unspecified", ...(r.dispatch_mode === "deterministic" ? { idea_model: r.setup.models?.coordinator } : {}), setup_digest: r.setup_digest, skills: r.setup.skills || {}, ...(r.last_validation ? { candidate_validation: r.last_validation } : {}), usage: r.usage, proposal_queue: { remaining: r.idea_queue?.proposals?.length || 0, batches: r.idea_batches || 0, ...(diagnosing(r) ? { refreshed: r.idea_refreshes || 0, dropped: r.dropped_ideas?.length || 0 } : { invalidations: r.idea_invalidations || 0 }) }, ...(diagnosing(r) ? { diagnosis: diagnosisStatus(r), build_ahead: buildAheadStatus(r) } : {}), context_usage: r.context_usage || {}, last_action: r.last_action || null, preparations: r.preparations || [], last_lookup: r.last_lookup || null, budget: r.setup.budget, models: r.setup.models, started_at: r.started_at, updated_at: r.updated_at, error: r.error || null, ...(r.error_detail ? { error_detail: r.error_detail } : {}), integration_error: r.integration_error || null };
   }
   async launch({ setup, setup_digest, idempotency_key }) {
     const validation = validateExperimentSetup(setup);
@@ -82,7 +83,7 @@ export class ExperimentRunner {
     const c = this.service.campaigns.create({ plan: setup.plan, files: setup.files, setup_digest, idempotency_key });
     if (!this.load(c.id)) {
       this.save({ id: c.id, request_key: idempotency_key, setup_digest, setup: structuredClone(setup), state: R.RUNNING, phase: "planning", dispatch_mode: "deterministic",
-        started_at: this.now(), deadline_at: this.now() + setup.budget.wall_seconds * 1000, usage: { model_calls: 0, tokens: 0, spend_usd: 0 }, error: null });
+        started_at: this.now(), deadline_at: setup.budget.wall_seconds > 0 ? this.now() + setup.budget.wall_seconds * 1000 : null, usage: { model_calls: 0, tokens: 0, spend_usd: 0 }, error: null });
       this.start(c.id);
     }
     return { id: c.id, runner: this.status(c.id) };
@@ -90,7 +91,7 @@ export class ExperimentRunner {
   check(record, signal, modelCall = false) {
     signal.throwIfAborted(); this.service.assertOwner();
     const b = record.setup.budget, u = record.usage;
-    if ((modelCall && (u.model_calls >= b.model_calls || u.tokens >= b.tokens || u.spend_usd >= b.spend_usd)) || this.now() >= record.deadline_at)
+    if ((modelCall && experimentUsageLimitReached(b, u)) || (record.deadline_at != null && this.now() >= record.deadline_at))
       throw Object.assign(new Error("Runner budget exhausted."), { code: "experiment_budget" });
   }
   async decision(record, role, messages, tools, signal, images = []) {
@@ -108,14 +109,20 @@ export class ExperimentRunner {
       recordContextUsage(record, role, request); this.save(record);
       result = await this.dispatch(request, { signal, prompt_log: promptLog });
     } catch (error) {
-      if (error.stats) this.charge(record, error.stats); else { record.error = "model_usage_unknown"; this.save(record); }
+      if (!usageKnown(error.stats)) {
+        // The stop code alone cannot tell an unusable provider (missing or
+        // outdated binary, failed sign-in) from lost accounting. Keep what the
+        // dispatch boundary reported so the operator can repair the real cause.
+        record.error = "model_usage_unknown"; record.error_detail = dispatchFailureMessage(error).replace(/\s+/g, " ").slice(0, 500); this.save(record);
+      }
+      if (error.stats) this.charge(record, error.stats);
       throw error;
     }
     signal.throwIfAborted(); this.service.assertOwner(); this.charge(record, result.stats);
     return result.message;
   }
   charge(record, stats) {
-    if (!Number.isFinite(stats?.costUsd) || stats.costUsd < 0 || !Number.isFinite(stats?.inputTokens) || stats.inputTokens < 0 || !Number.isFinite(stats?.outputTokens) || stats.outputTokens < 0)
+    if (!usageKnown(stats))
       throw Object.assign(new Error("Model usage is unknown; no further calls permitted."), { code: "model_usage_unknown" });
     recordContextTokens(record, record.phase, stats);
     record.usage.spend_usd += stats.costUsd; record.usage.tokens += stats.inputTokens + stats.outputTokens; this.save(record);
@@ -357,8 +364,9 @@ export class ExperimentRunner {
     if (this.active.has(id) || this.service.stopping) return;
     const record = this.load(id); if (!record || record.state !== R.RUNNING) return;
     const controller = new AbortController();
-    const remaining = Math.max(1, record.deadline_at - this.now());
-    const timer = setTimeout(() => controller.abort(Object.assign(new Error("Runner wall budget exhausted."), { code: "experiment_budget" })), remaining);
+    const timer = record.deadline_at == null ? null : setTimeout(
+      () => controller.abort(Object.assign(new Error("Runner wall budget exhausted."), { code: "experiment_budget" })),
+      Math.max(1, record.deadline_at - this.now()));
     const task = { controller, promise: null }; this.active.set(id, task);
     task.promise = this.drive(record, controller.signal).finally(() => { clearTimeout(timer); this.active.delete(id);
       this.integrate(record);
@@ -653,7 +661,8 @@ export class ExperimentRunner {
   resume(id) {
     const record = this.load(id);
     if (record?.state !== R.REVIEW || this.service.campaigns.load(id).state === S.REVIEW) return;
-    record.deadline_at += Math.max(0, this.now() - record.paused_at); delete record.paused_at;
+    if (record.deadline_at != null) record.deadline_at += Math.max(0, this.now() - record.paused_at);
+    delete record.paused_at;
     record.state = R.RUNNING; this.save(record); this.start(id);
   }
   async stop(id) {

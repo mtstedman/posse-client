@@ -246,22 +246,30 @@ export class ExperimentCorpora {
     if (!Array.isArray(items) || !items.length || items.length > L.batch) throw new Error('Import requires 1–100 cases.');
     const p = this.paths(experiment, corpus), observed = await this.load({ experiment, corpus });
     if (expected_revision && expected_revision !== observed.revision) throw new Error('Corpus revision changed.');
-    const prepared = [], resourceCache = new Map(); let importedBytes = 0;
+    const prepared = [], resourceCache = new Map(), resolved = new Map(); let importedBytes = 0;
     for (const item of items) {
       if (!item || typeof item.profile !== 'string' || !new RegExp(EXPERIMENT_CORPUS_PROFILE_PATTERN).test(item.profile) || !item.resources || Array.isArray(item.resources)
         || !Object.keys(item.resources).length || Object.keys(item.resources).length > 16) throw new Error('Each case needs a profile and 1–16 named resources.');
       const resources = {}, resourceLabels = {}, blobs = [];
       for (const [role, resource] of Object.entries(item.resources)) {
         if (!/^[a-z][a-z0-9_]{0,63}$/.test(role) || !resource || (!!resource.path === !!resource.id)) throw new Error('Each named resource must supply either path or ID.');
-        let bytes, id, existingLabel;
-        if (resource.path) {
-          const filename = path.resolve(p.root, resource.path);
-          if (inputRoot && !filename.startsWith(path.resolve(inputRoot) + path.sep)) throw new Error('Prep imports must come from the inputs directory.');
-          bytes = await regular(filename, L.resourceBytes); id = hash(bytes);
-        } else ({ bytes, id, label: existingLabel } = await this.resource(resource.id));
+        const filename = resource.path ? path.resolve(p.root, resource.path) : null;
+        if (filename && inputRoot && !filename.startsWith(path.resolve(inputRoot) + path.sep)) throw new Error('Prep imports must come from the inputs directory.');
+        if (!filename && !digest(resource.id)) throw new Error('Invalid resource ID.');
+        const sourceKey = filename ? `path:${filename}` : `id:${resource.id}`;
+        let source = resolved.get(sourceKey);
+        if (!source) {
+          if (filename) {
+            const bytes = await regular(filename, L.resourceBytes);
+            source = { bytes, id: hash(bytes) };
+          } else source = await this.resource(resource.id);
+          if (resourceCache.has(source.id)) source = { ...source, bytes: resourceCache.get(source.id) };
+          resolved.set(sourceKey, source);
+        }
+        const { bytes, id, label: existingLabel } = source;
         if (resource.sha256 !== undefined && resource.sha256 !== id) throw new Error('Resource checksum changed.');
         if (!resourceCache.has(id)) { resourceCache.set(id, bytes); importedBytes += bytes.length; }
-        bytes = resourceCache.get(id); if (importedBytes > L.importBytes) throw new Error('Batch resource budget exceeded.');
+        if (importedBytes > L.importBytes) throw new Error('Batch resource budget exceeded.');
         const inputName = resource.name || `${role}${resource.path ? path.extname(resource.path) || '.bin' : '.bin'}`;
         if (!validCorpusFilename(inputName)) throw new Error('Input alias filename must be a basename.');
         // A resource referenced by ID keeps the label it was archived with.
@@ -286,7 +294,7 @@ export class ExperimentCorpora {
     return this.lock(async () => {
       const current = await this.load({ experiment: args.experiment, corpus: args.corpus });
       if (current.revision !== observed.revision) throw new Error('Corpus changed during import; retry against the new revision.');
-      const entries = new Map(current.entries.map(e => [e.case_id, e]));
+      const entries = new Map(current.entries.map(e => [e.case_id, e])), savedResources = new Map();
       for (const item of prepared) {
         const previous = entries.get(item.entry.case_id);
         if (previous && previous.answer_id !== item.entry.answer_id) {
@@ -297,7 +305,11 @@ export class ExperimentCorpora {
             throw new Error('A case already has a different key; use update to explicitly replace its answer reference.');
           }
         }
-        for (const blob of item.blobs) await this.saveResource(blob.bytes, blob.label);
+        for (const blob of item.blobs) {
+          if (!savedResources.has(blob.id)) await this.saveResource(blob.bytes, blob.label);
+          else if (savedResources.get(blob.id) !== blob.label) await this.labelResource(blob.id, blob.label);
+          savedResources.set(blob.id, blob.label);
+        }
         await immutableJson(path.join(p.items, `${item.entry.case_id}.json`), item.testCase);
         await immutableJson(path.join(p.answers, `${item.entry.answer_id}.json`), item.key);
         entries.set(item.entry.case_id, item.entry);
@@ -324,7 +336,7 @@ export class ExperimentCorpora {
         const resource = await this.resourceInfo(binding.resource_id);
         resources[resource.id] = { archive_path: resource.filename, manifest: resource.manifest };
         inputBytes += resource.manifest.files?.[0]?.bytes || 0;
-        if (inputBytes > L.importBytes) throw new Error(`Corpus inputs exceed the ${L.importBytes / 1048576} MiB one-run staging budget; bind a smaller corpus.`);
+        if (inputBytes > L.runInputBytes) throw new Error(`Corpus inputs exceed the ${L.runInputBytes / 1048576} MiB one-run staging budget; bind a smaller corpus.`);
       }
       cases.push({ id: entry.case_id, label: entry.label, tags: entry.tags, resource_labels: entry.resource_labels, input: item.input, resources: item.resources, profile: item.profile, expected: key.expected });
     }

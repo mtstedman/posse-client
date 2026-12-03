@@ -10,7 +10,7 @@ const text = maxLength => ({ type: 'string', minLength: 1, maxLength });
 const object = (properties, required = Object.keys(properties)) => ({ type: 'object', additionalProperties: false, properties, required });
 const digest = { type: 'string', pattern: '^[a-f0-9]{64}$' };
 export const SETUP_AGENT_CORPUS = object({ experiment: text(64), corpus: text(64), revision: digest });
-export const SETUP_AGENT_DEFAULTS = { model: 'strong', reasoning_effort: 'medium', model_calls: 40, tokens: 500000, spend_usd: 10, wall_seconds: 1800 };
+export const SETUP_AGENT_DEFAULTS = { model: 'strong', reasoning_effort: 'medium', model_calls: 40, tokens: 0, spend_usd: 0, wall_seconds: 0 };
 export const SETUP_AGENT_LIMITS = { sourceFiles: 10000, fileBytes: 262144, snapshotBytes: 4194304, page: 50, artifactBytes: 524288, repairs: 3, smokeCases: 3 };
 export const SETUP_AGENT_OBJECT = 'experiment_setup_jobs';
 export const SETUP_ARTIFACT_SCHEMA = 'posse.experiment.setup-artifact.v1';
@@ -19,8 +19,8 @@ export const SETUP_AGENT_STATES = { RUNNING: 'running', READY: 'ready', BLOCKED:
 export const SETUP_AGENT_REQUEST = object({ repo_path: text(1024), objective: text(2000), corpus: SETUP_AGENT_CORPUS, contract: CORPUS_PREP_CONTRACT_SCHEMA,
   environment: EXPERIMENT_ENVIRONMENT_SCHEMA, skills: EXPERIMENT_SKILLS_SCHEMA,
   model: text(128), reasoning_effort: { enum: AGENT_REASONING_EFFORTS }, image: text(240), idempotency_key: { type: 'string', pattern: '^[a-zA-Z0-9_.:-]{1,128}$' },
-  budget: object({ model_calls: { type: 'integer', minimum: 1, maximum: 200 }, tokens: { type: 'integer', minimum: 1, maximum: 2000000 },
-    spend_usd: { type: 'number', exclusiveMinimum: 0, maximum: 100 }, wall_seconds: { type: 'integer', minimum: 1, maximum: 7200 } }, []),
+  budget: object({ model_calls: { type: 'integer', minimum: 1, maximum: 200 }, tokens: { type: 'integer', minimum: 0, maximum: 2000000 },
+    spend_usd: { type: 'number', minimum: 0, maximum: 100 }, wall_seconds: { type: 'integer', minimum: 0, maximum: 7200 } }, []),
 }, ['repo_path', 'objective', 'idempotency_key']);
 const tool = (name, description, properties, required = Object.keys(properties)) => ({ name, description, parameters: object(properties, required) });
 export const SETUP_AGENT_TOOLS = [
@@ -33,6 +33,7 @@ export const SETUP_AGENT_TOOLS = [
   tool('setup.select_corpus', 'Select a suitable registered corpus with a concise reason. The owner checks readiness and pins its revision. Never replace an explicitly supplied corpus.', { corpus: SETUP_AGENT_CORPUS, reason: text(1000) }),
   tool('setup.prepare_corpus', `When no suitable corpus exists, dispatch the existing corpus-building agent and wait. Creation or explicit expansion has its own receipt within the shared remaining setup budget. Draft answers never authorize an experiment. ${CORPUS_PREP_CONTRACT_GUIDANCE}`, {
     mode: { enum: ['create', 'expand'] }, experiment: text(64), corpus: text(64), prompt: text(16000), reason: text(1000), expected_revision: digest, contract: CORPUS_PREP_CONTRACT_SCHEMA,
+    inputs_subdirectory: { ...text(256), description: 'Optional shard directory relative to the target experiment inputs. Input tool paths stay relative to inputs.' },
   }, ['mode', 'experiment', 'corpus', 'prompt', 'reason']),
   ...EXPERIMENT_CORPUS_INSPECTION_TOOLS,
   tool('setup.artifacts', 'List a bounded page of reusable validated setup artifacts. Prefer a compatible existing artifact over rebuilding the adapter.', { offset: { type: 'integer', minimum: 0 } }, []),

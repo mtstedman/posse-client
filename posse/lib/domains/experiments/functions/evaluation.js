@@ -53,7 +53,7 @@ export function validateCorpusMeasurements(contract, metrics) {
 
 function validateCorpusEvaluation(plan, evaluation) {
   if (experimentDigest(evaluation) !== plan.evaluation.digest || !Array.isArray(evaluation.cases) || !evaluation.cases.length || evaluation.cases.length > L.cases
-    || Buffer.byteLength(JSON.stringify(evaluation)) > L.evaluationBytes || !evaluation.resources || typeof evaluation.resources !== 'object') throw new Error('Invalid corpus evaluation identity or size.');
+    || Buffer.byteLength(JSON.stringify(evaluation)) > L.corpusEvaluationBytes || !evaluation.resources || typeof evaluation.resources !== 'object') throw new Error('Invalid corpus evaluation identity or size.');
   validateCorpusContract(evaluation.contract);
   validateCorpusMeasurements(evaluation.contract, plan.metrics);
   const fields = new Set(['score', LATENCY, ...evaluation.contract.fields.map(field => field.id)]);

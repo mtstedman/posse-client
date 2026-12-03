@@ -47,7 +47,7 @@ export async function stageCorpusInputs(evaluation, runDirectory) {
       const resourceDirectory = path.join(directory, id);
       if (!staged.has(id)) {
         const bytes = await readCorpusResource(resource);
-        bytesTotal += bytes.length; if (bytesTotal > L.importBytes) throw new Error('Run input byte budget exceeded.');
+        bytesTotal += bytes.length; if (bytesTotal > L.runInputBytes) throw new Error('Run input byte budget exceeded.');
         await fs.mkdir(resourceDirectory, { mode: 0o755 });
         await fs.writeFile(path.join(resourceDirectory, 'payload'), bytes, { flag: 'wx', mode: 0o444 });
         staged.set(id, new Set(['payload']));

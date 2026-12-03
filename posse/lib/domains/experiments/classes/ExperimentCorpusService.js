@@ -49,7 +49,7 @@ export class ExperimentCorpusService {
     const digest = experimentDigest(args), previous = this.store.list(K).find(item => item.request_key === args.idempotency_key);
     if (previous) { if (previous.digest !== digest) throw new Error('Idempotency conflict.'); return this.status(previous.id); }
     const input = args.preparation;
-    if (!input || Array.isArray(input) || Object.keys(input).some(key => !['experiment', 'corpus', 'prompt', 'expected_revision', 'contract', 'model', 'reasoning_effort', 'budget'].includes(key)) || typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 16000) throw new Error('Corpus preparation needs a bounded prompt.');
+    if (!input || Array.isArray(input) || Object.keys(input).some(key => !['experiment', 'corpus', 'prompt', 'expected_revision', 'contract', 'model', 'reasoning_effort', 'budget', 'inputs_subdirectory'].includes(key)) || typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 16000) throw new Error('Corpus preparation needs a bounded prompt.');
     // Reject malformed handoffs before reserving the child job. The calling
     // setup agent can correct its contract without losing its child allowance.
     if (Object.hasOwn(input, 'contract')) validateCorpusContract(input.contract);

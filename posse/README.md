@@ -23,17 +23,17 @@ never walks the user through individual stage/run tool calls.
 The runner uses the existing caller-owned agent dispatch framework. The
 coordinator manages the loop; a writer produces scoped candidate edits and an
 assessor reviews them before staging. The optional proctor reads
-compact findings and has no mutation authority. All roles default to `standard` with medium reasoning; the approved setup can
-change them. Defaults allow 125 calls, 1,500,000 tokens, $25 and one hour.
+compact findings and has no mutation authority. All roles default to `standard`
+with medium reasoning. The approved setup can change them. The default cap is
+ten measured iterations.
 Baseline and reviewed-candidate execution run directly from campaign state,
 without coordinator calls. An ordinary iteration needs three model calls:
 choose an improvement, write it, assess it. Repairs, extra source reads and
 optional advice consume additional calls. Scoring and direct integration use
-no model calls. Every decision and delegated call
-counts against the same model-call, token, spend and active wall budgets.
-Unknown model usage stops further inference. Token/spend checks stop new calls;
-they cannot undo an overrun by the final in-flight call. Human review time does
-not consume the active wall budget.
+no model calls. The runner records usage and enforces any explicitly configured
+model-call, token, spend, or active wall limits. Unknown model usage stops
+further inference. A final in-flight call can exceed an explicit token or spend
+limit. Human review pauses an active wall limit.
 
 **Passing an iteration is different from meeting the goal.** A completed,
 independently scored improvement can pass and be accepted below the goal.
@@ -234,6 +234,8 @@ Resources are deduplicated project-wide. An archive currently contains one
 opaque resource file; multiple named bindings form a bundle. User-supplied ZIPs
 are treated as opaque files, never automatically extracted as arbitrary paths.
 Hashes of both the archive and expanded bytes are checked before staging.
+One import accepts up to 256 MiB of distinct resources. An evaluation can stage
+up to 1 GiB of distinct resources across those imports.
 
 `update` requires `expected_revision`. Supply `items` to correct answers, or
 `entries:[{case_id,label,tags,resource_labels}]` to change annotations. Resource or
@@ -247,6 +249,10 @@ For a prep agent, supply `{experiment, corpus, prompt}` and optionally `contract
 corpus, inventory/read the inputs directory, view image pixels, download public
 resources, and batch import cases. `download_batch` fetches up to 100 labeled
 URLs in one agent call, with four transfers and 200 ms between starts by default.
+For a deck with more than 2,000 inputs, set `inputs_subdirectory` to the
+relative shard directory for the job. Inventory, reads and local imports are
+scoped to that subtree. Tool paths are still relative to the experiment's
+`inputs/` directory. Use the same field inside `preparation` for owner jobs.
 The agent can lower `concurrency` or adjust `delay_ms` for the source's limits.
 The compact result table preserves request order and individual errors, so only
 failed items need retrying. Each success retains full provenance; hash archives
@@ -268,8 +274,10 @@ Prep keeps at most four recent results within 16 KiB of working context, plus
 compact notes and twelve recent operation summaries. Related metadata and
 resource IDs therefore survive the next tool call without replaying the full
 history; read parameters remain in the ledger for reproducible retrieval.
-Defaults are standard/medium, 100 calls,
-1,000,000 tokens, $25 and one hour. It uses bounded context with working notes and
+The default is standard/medium for up to 100 preparation iterations (one model
+call per iteration). Usage is tracked. Tokens, spend, and elapsed time have no
+cap by default. A positive value in `budget` adds an explicit limit.
+It uses bounded context with working notes and
 an operation ledger; usage and download provenance are saved in its report.
 Rerunning prep expands an existing corpus. Model decisions are never automatically
 replayed after interruption. Staging is purged on completion/cancellation; the
@@ -430,6 +438,11 @@ or merged when the run ends, `status` reports `integration_mode: "manual"`, and
 Each prepared workspace has its own owner process. It stops after 30 minutes
 with nothing in flight, and the next workspace command starts it again.
 
+Set `setup.plan.resources.scratch_mb` when a payload needs more than the
+default 16 MiB of writable temporary space. The maximum is 4096 MiB, within
+the plan's memory allocation (up to 8192 MiB). Scratch uses memory-backed
+`/tmp` and counts toward the container's memory limit.
+
 `init` resolves the checked-out `main` or `master` destination, pins its commit,
 reads declared source from Git, fills source/evaluation digests, and prepares
 an immutable launch request. Specify `trunk_branch` if the destination is
@@ -448,9 +461,10 @@ The input is `{name, setup, evaluation, checks}` with optional `mapping`,
 `prepare`, `trunk_branch`, `image`, `runtime_path`, and `integrate`. `setup.plan` supplies
 `objective`, `entrypoint`, `files`, and `metrics`; ordinary plan/settings fields
 can be overridden. Defaults are ten iterations, automatic acceptance against
-the first goal metric, **standard / medium for all roles**, and a shared budget
-of 125 model calls, 1,500,000 tokens, $25, and one hour. These are ceilings, not
-spending targets. Checks remain explicit argv commands; initialization never
+the first goal metric, and **standard / medium for all roles**. The runner
+reports model calls, tokens, and spend. By default, the iteration cap limits the
+campaign, and there are no model-call, token, spend, or elapsed-time caps.
+Checks remain explicit argv commands; initialization never
 guesses evaluation answers or treats an arbitrary package script as the
 experiment's success criterion.
 
@@ -460,7 +474,8 @@ runs: `experiment_default_model_calls`, `experiment_default_tokens`,
 For example, `posse admin settings set experiment_default_tokens 2000000`.
 Override individual fields per experiment with `setup.budget`, for example
 `{"name":"round-2","artifact":"<digest>","setup":{"budget":{"tokens":2000000,"model_calls":150}}}`.
-`init-schema` and `setup-schema` show effective account defaults. Initialization
+`0` means unmetered for a budget field. `init-schema` and `setup-schema` show
+effective account defaults. Initialization
 freezes the resolved budget; subsequent admin changes never alter a prepared or
 running experiment. Agents get a concise nudge at 80% usage. The final in-flight
 call can exceed a token/spend ceiling; further calls are stopped.
@@ -536,8 +551,9 @@ return correctable feedback without consuming the child allowance. Omit the
 contract to let the builder define it. Corpus preparation reuses vetted entries
 and focuses on new/draft items, unless the operator explicitly requests a change.
 
-Setup defaults are `strong`/`medium`, 40 model calls, 500,000 tokens, $10 and 1,800
-seconds. Override `model`, `reasoning_effort`, or `budget` explicitly. A child
+Setup defaults are `strong`/`medium` and 40 preparation iterations (one model
+call each), with no cap on tokens, spend, or elapsed time. Override `model`,
+`reasoning_effort`, or `budget` explicitly. A child
 corpus preparation receives the **remaining shared allowance** and stays subject
 to the parent deadline and cancellation. Status reports parent `usage`, child
 receipt/usage and `combined_usage`; `usage_incomplete` identifies unknown usage.

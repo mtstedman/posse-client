@@ -20,7 +20,7 @@ const environment = () => ({ PATH: "/usr/bin:/bin", HOME: os.homedir(), XDG_RUNT
 // A transient systemd service owns the deadline even if the Node owner dies.
 export class ExperimentSandbox {
   constructor({ images = {} } = {}) { this.images = structuredClone(images); this.moduleRoots = new Map(); }
-  fingerprint(plan, evaluation) { return experimentDigest({ profile: plan.runtime.profile, image: this.images[plan.runtime.profile], evaluation: plan.evaluation.digest, protocol: hasLatencyMeasurement(evaluation) ? EXPERIMENT_TIMED_CORPUS_PROTOCOL : evaluation?.schema === EXPERIMENT_CORPUS_EVALUATION_SCHEMA ? "jsonl.corpus.v1" : "jsonl.numeric.v1" }); }
+  fingerprint(plan, evaluation) { return experimentDigest({ profile: plan.runtime.profile, image: this.images[plan.runtime.profile], evaluation: plan.evaluation.digest, scratch_mb: plan.resources.scratch_mb, protocol: hasLatencyMeasurement(evaluation) ? EXPERIMENT_TIMED_CORPUS_PROTOCOL : evaluation?.schema === EXPERIMENT_CORPUS_EVALUATION_SCHEMA ? "jsonl.corpus.v1" : "jsonl.numeric.v1" }); }
   async command(file, args, { timeout = 15000 } = {}) { return (await exec(file, args, { env: environment(), timeout, maxBuffer: 1048576 })).stdout.trim(); }
   identity(runId) {
     if (!/^[a-f0-9-]{36}$/.test(runId)) throw new Error("Invalid sandbox identity.");
@@ -31,8 +31,11 @@ export class ExperimentSandbox {
     for (const [field, limit] of [["cpu_count", L.cpus], ["memory_mb", L.memoryMB], ["wall_seconds", L.wallSeconds]])
       if (plan.resources[field] > limit) throw new Error(`Runtime profile is not provisioned within owner limits: plan.resources.${field} is ${plan.resources[field]}, above this owner's limit of ${limit}.`);
     const image = this.images[plan.runtime.profile];
+    const scratch = plan.resources.scratch_mb ?? L.defaultScratchMB;
     if (process.platform !== "linux" || !/^sha256:[a-f0-9]{64}$/.test(image || "") || plan.runtime.dependencies.length
-      || plan.resources.cpu_count > L.cpus || plan.resources.memory_mb > L.memoryMB || plan.resources.wall_seconds > L.wallSeconds) throw new Error("Runtime profile is not provisioned within owner limits.");
+      || plan.resources.cpu_count > L.cpus || plan.resources.memory_mb > L.memoryMB || plan.resources.wall_seconds > L.wallSeconds
+      || !Number.isInteger(scratch) || scratch < 1 || scratch > L.scratchMB
+      || (plan.resources.scratch_mb !== undefined && scratch > plan.resources.memory_mb)) throw new Error("Runtime profile is not provisioned within owner limits.");
     const info = JSON.parse(await this.command(docker, ["info", "--format", "{{json .}}"]));
     if (info.OSType !== "linux" || info.CgroupVersion !== "2" || !info.MemoryLimit || !info.SwapLimit || !info.PidsLimit || !info.CpuCfsQuota
       || !info.SecurityOptions.some(option => option.startsWith("name=seccomp"))) throw new Error("Required sandbox isolation is unavailable.");
@@ -71,7 +74,7 @@ export class ExperimentSandbox {
       await this.command(docker, ["create", "--name", name, "--pull=never", "--network=none", "--read-only", "--user=65534:65534",
         "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=64", `--memory=${plan.resources.memory_mb}m`,
         `--memory-swap=${plan.resources.memory_mb}m`, `--cpus=${plan.resources.cpu_count}`, "--ipc=private", "--cgroupns=private",
-        "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=16m", "--shm-size=8m", "--ulimit=nofile=256:256", "--ulimit=core=0:0",
+        `--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=${plan.resources.scratch_mb ?? L.defaultScratchMB}m`, "--shm-size=8m", "--ulimit=nofile=256:256", "--ulimit=core=0:0",
         "--log-driver=none", "--no-healthcheck", "--init", "--interactive", "--workdir=/payload", "--env=HOME=/tmp", "--env=PYTHONDONTWRITEBYTECODE=1",
         "--mount", `type=bind,src=${directory},dst=/payload,readonly,bind-propagation=rprivate`,
         ...(corpus ? ["--mount", `type=bind,src=${corpus.directory},dst=/input-files,readonly,bind-propagation=rprivate`] : []),
@@ -138,12 +141,14 @@ export class ExperimentSandbox {
         const received = receivedAt = process.hrtime.bigint();
         bytes += Buffer.byteLength(chunk); buffer += chunk;
         try {
-          if (bytes > plan.resources.max_output_bytes || buffer.length > 65536) throw Object.assign(new Error('Output limit exceeded.'), { kind: 'output' });
+          if (bytes > plan.resources.max_output_bytes) throw Object.assign(new Error('Output limit exceeded.'), { kind: 'output' });
           let newline;
           while (!error && (newline = buffer.indexOf('\n')) >= 0) {
             const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1);
+            if (Buffer.byteLength(line) > 65536) throw Object.assign(new Error('Output limit exceeded.'), { kind: 'output' });
             consume(line, received);
           }
+          if (Buffer.byteLength(buffer) > 65536) throw Object.assign(new Error('Output limit exceeded.'), { kind: 'output' });
           if (timed && !pending && buffer.trim()) throw new Error('Unsolicited sandbox output.');
           // Consume the complete chunk before deferring the next admission to
           // the event loop. Extra complete or partial predictions fail first.

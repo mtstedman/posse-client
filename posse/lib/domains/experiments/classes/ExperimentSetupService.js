@@ -63,10 +63,12 @@ export class ExperimentSetupService {
     const record = { id: randomUUID(), repo: corpus.repo, objective: args.objective, request_key: args.idempotency_key, digest, state: S.RUNNING,
       config: { ...D, ...args.budget, model: args.model || D.model, reasoning_effort: args.reasoning_effort || D.reasoning_effort },
       skills: validateExperimentSkills(args.skills || {}), skills_explicit: args.skills !== undefined, usage: { model_calls: 0, tokens: 0, spend_usd: 0 }, pending_call: false, validation_attempts: 0 };
-    record.deadline_at = this.now() + record.config.wall_seconds * 1000;
+    record.deadline_at = record.config.wall_seconds > 0 ? this.now() + record.config.wall_seconds * 1000 : null;
     this.save(record);
     const controller = new AbortController(), task = { controller, promise: null }; this.active.set(record.id, task);
-    const timer = setTimeout(() => controller.abort(Object.assign(new Error('Setup wall budget exhausted.'), { code: 'setup_budget' })), record.config.wall_seconds * 1000);
+    const timer = record.deadline_at == null ? null : setTimeout(
+      () => controller.abort(Object.assign(new Error('Setup wall budget exhausted.'), { code: 'setup_budget' })),
+      Math.max(1, record.deadline_at - this.now()));
     task.promise = Promise.resolve().then(async () => {
       try {
         const source = await this.source(record.repo).open(); record.base_commit = source.base;
@@ -252,12 +254,18 @@ export class ExperimentSetupService {
   }
   async prepareCorpus(record, args, signal) {
     this.guard(signal);
-    const remaining = Object.fromEntries(['model_calls', 'tokens', 'spend_usd'].map(k => [k, record.config[k] - this.combinedUsage(record)[k]]));
-    remaining.wall_seconds = Math.floor((record.deadline_at - this.now()) / 1000);
-    if (Object.values(remaining).some(n => n <= 0)) throw new Error('No remaining setup budget for corpus preparation.');
+    const usage = this.combinedUsage(record);
+    const remaining = Object.fromEntries(['model_calls', 'tokens', 'spend_usd'].map(key => [
+      key, record.config[key] > 0 ? record.config[key] - usage[key] : 0,
+    ]));
+    remaining.wall_seconds = record.deadline_at == null ? 0 : Math.floor((record.deadline_at - this.now()) / 1000);
+    if (Object.entries(remaining).some(([key, value]) => record.config[key] > 0 && value <= 0)) {
+      throw new Error('No remaining setup budget for corpus preparation.');
+    }
     const preparation = { experiment: args.experiment, corpus: args.corpus, prompt: args.prompt,
       model: record.config.model, reasoning_effort: record.config.reasoning_effort,
       budget: remaining,
+      ...(args.inputs_subdirectory ? { inputs_subdirectory: args.inputs_subdirectory } : {}),
       ...(args.expected_revision ? { expected_revision: args.expected_revision } : {}), ...(args.contract ? { contract: args.contract } : {}) };
     const receipt = await this.service.corpora.prepare(await this.service.corpora.open(record.repo), { mode: args.mode, preparation, idempotency_key: `setup-corpus-${record.id}` });
     record.child = { id: receipt.id, state: receipt.state, corpus: receipt.corpus, reason: args.reason }; this.save(record);

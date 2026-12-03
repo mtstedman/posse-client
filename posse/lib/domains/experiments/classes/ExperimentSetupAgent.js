@@ -15,6 +15,7 @@ import { experimentDigest } from '../functions/snapshots.js';
 import { materializeSetupTemplate } from '../functions/setup-agent.js';
 import { runtimeSourcesMatch } from '../functions/runtime-install.js';
 import { EXPERIMENT_INIT_DEFAULTS as INIT } from '../../../catalog/experiment-workspace.js';
+import { experimentUsageLimitReached } from '../functions/budget.js';
 
 // Case labels often name the expected answer; the adapter author never needs them.
 const withoutExamples = corpora => {
@@ -158,7 +159,11 @@ export class ExperimentSetupAgent {
       while (record.state === S.RUNNING) {
         this.jobs.guard(signal);
         const usage = this.jobs.combinedUsage(record), budget = record.config;
-        if (usage.model_calls >= budget.model_calls || usage.tokens >= budget.tokens || usage.spend_usd >= budget.spend_usd) { record.state = S.BUDGET; record.error = 'Setup model budget exhausted.'; break; }
+        if (experimentUsageLimitReached(budget, usage)) {
+          record.state = S.BUDGET;
+          record.error = usage.model_calls >= budget.model_calls ? 'Setup preparation iteration limit reached.' : 'Setup model budget exhausted.';
+          break;
+        }
         const remaining = budget.model_calls - usage.model_calls;
         const tools = remaining === 1 ? TOOLS.filter(t => ['setup.submit', 'setup.reuse', 'setup.blocked'].includes(t.name)) : [...TOOLS, ...experimentSkillTools(record.skills, 'setup')];
         const context = { objective: request.objective, base_commit: record.base_commit, inventory, anchors: prefetched.overview, unavailable_prefetch: prefetched.unavailable,
@@ -171,7 +176,7 @@ export class ExperimentSetupAgent {
             files: { 'work/adapter.mjs': 'Provide the complete JSONL adapter importing the selected production algorithm.' } },
           mapping: [{ source: 'work/src/algorithm.mjs', target: 'src/algorithm.mjs' }],
           checks: [{ program: 'node', args: ['--test'], cwd: '.', timeout_seconds: 120 }] }, usage, budget, calls_remaining: remaining,
-          ...(remaining <= 5 || usage.tokens >= budget.tokens * 0.8 || usage.spend_usd >= budget.spend_usd * 0.8 ? { nudge: 'Setup budget is nearly used. Identify the exact remaining uncertainty, batch final reads, then submit/reuse a supported adapter or report a concrete blocker. Do not invent missing runtime capabilities.' } : {}),
+          ...(remaining <= 5 || ['tokens', 'spend_usd'].some(key => budget[key] > 0 && usage[key] >= budget[key] * 0.8) ? { nudge: 'Setup budget is nearly used. Identify the exact remaining uncertainty, batch final reads, then submit/reuse a supported adapter or report a concrete blocker. Do not invent missing runtime capabilities.' } : {}),
           environment: record.environment || null, runtime: this.jobs.runtimeSummary(record.runtime), notes: record.notes || '', last_result: previous, child: record.child || null,
           ...sourcePacket(this.reads, this.batchReceipt ? { last_source_batch: this.batchReceipt } : {}) };
         const promptLog = await experimentPromptLog({ repo: record.repo, role: 'setup', id: record.id, call: record.usage.model_calls + 1 });

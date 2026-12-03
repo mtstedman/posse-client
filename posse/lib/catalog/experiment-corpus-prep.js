@@ -23,7 +23,8 @@ const importedItem = { type: 'object', additionalProperties: false, required: ['
   } },
 } };
 const tool = (name, description, properties, required = []) => ({ name, description, parameters: { type: 'object', properties: { ...properties, notes: { type: 'string', maxLength: 4000, description: 'Replace working notes retained across decisions; keep inspected IDs, findings and next steps.' } }, required, additionalProperties: false } });
-export const CORPUS_PREP_DEFAULTS = { model: 'standard', reasoning_effort: 'medium', model_calls: 100, tokens: 1000000, spend_usd: 25, wall_seconds: 3600 };
+export const CORPUS_PREP_DEFAULTS = { model: 'standard', reasoning_effort: 'medium', model_calls: 100, tokens: 0, spend_usd: 0, wall_seconds: 0 };
+export const CORPUS_PREP_BUDGET_MAX = { model_calls: 1000, tokens: 10000000, spend_usd: 250, wall_seconds: 36000 };
 export const CORPUS_BATCH_DOWNLOAD = { items: 100, concurrency: 4, delayMs: 200 };
 export const CORPUS_PREP_DATA_LIMITS = { bytes: 16000, cell: 512, page: 20, reports: 100, recentResults: 4, operationHistory: 12, summaryGroups: 64 };
 export const CORPUS_PREP_TOOLS = [
