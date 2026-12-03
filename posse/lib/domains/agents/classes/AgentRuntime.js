@@ -42,7 +42,7 @@ function systemPrompt(remote, definition, tools, preRunContext = [], { nativeToo
     JSON.stringify(Object.fromEntries(preRunContext.map(item => [item.name, item.result]))),
     "</pre_run_context_json>",
   ].join("\n") : "";
-  const toolProtocol = providerToolProtocol && tools.length ? ""
+  const toolProtocol = !tools.length || providerToolProtocol ? ""
     : nativeTools
     ? ["NATIVE TOOL PROTOCOL: Use only the provider-issued tools to read or change data.",
       canBatchToolCalls(tools, definition)
@@ -314,14 +314,19 @@ export class AgentRuntime {
         // The execution record changes on every continuation, so it rides at
         // the end of the request (after the conversation, in its last user
         // turn) and the pinned system prompt stays byte-stable for caching.
-        const record = executionContext(state.toolCalls);
+        let prompt = renderConversation(state.messages);
         const transcript = native ? dispatchTranscript(state.messages) : null;
-        const providerCall = this.callProvider(state.route.provider, `${renderConversation(state.messages)}\n\n${record}`, {
+        if (state.tools?.length) {
+          const record = executionContext(state.toolCalls);
+          prompt += `\n\n${record}`;
+          if (transcript?.length) transcript.push({ role: "user", text: record });
+        }
+        const providerCall = this.callProvider(state.route.provider, prompt, {
           modelName: state.route.modelName, systemPrompt: state.systemPrompt, promptCache: true, cwd: state.cwd,
           reasoningEffort: state.definition.reasoning_effort, idleSeconds: state.definition.limits.wall_seconds, onActivity, onInactivityWatchdog,
           signal: controller.signal, tools: state.tools, allowToolBatching: canBatchToolCalls(state.tools, state.definition),
           maxOutputTokens: state.maxOutputTokens || (state.tools?.length ? TOOL_TURN_MAX_OUTPUT_TOKENS : undefined),
-          ...(native ? { transcript: transcript.length ? [...transcript, { role: "user", text: record }] : transcript } : {}),
+          ...(native ? { transcript } : {}),
         });
         generated = await abortable(providerCall, controller.signal);
       } catch (error) {
