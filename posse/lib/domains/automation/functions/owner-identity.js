@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import { AUTOMATION_OWNER_ENTRY } from "./paths.js";
 import {
   AUTOMATION_OWNER_ENV_DROP_KEYS,
@@ -7,6 +8,25 @@ import {
 } from "../../../catalog/custom-tools.js";
 
 let processBuild = null;
+
+// Newest modification time of the client's own source. Two processes at the same version and commit can
+// still run different code when the checkout has uncommitted edits; this tells them apart, so an idle
+// owner started before an edit is replaced instead of silently serving the old code.
+function sourceStamp(entry) {
+  let newest = 0, seen = 0;
+  const walk = directory => {
+    let items = [];
+    try { items = fs.readdirSync(directory, { withFileTypes: true }); } catch { return; }
+    for (const item of items) {
+      if (seen > 20000) return;
+      const file = path.join(directory, item.name);
+      if (item.isDirectory()) { if (item.name !== "node_modules" && !item.name.startsWith(".")) walk(file); }
+      else if (item.isFile() && file.endsWith(".js")) { seen++; try { newest = Math.max(newest, fs.statSync(file).mtimeMs); } catch { /* A file that vanished mid-walk changes nothing. */ } }
+    }
+  };
+  walk(path.resolve(path.dirname(entry), "../../.."));
+  return newest ? Math.round(newest) : null;
+}
 
 // Build identity of the code this process runs (or would spawn) as the
 // per-user automation owner. Computed once per process: the owner reports the
@@ -25,6 +45,7 @@ export function automationBuildIdentity() {
       package_version: provenance.package_version || null,
       commit: provenance.client_commit || null,
       entry,
+      source: sourceStamp(entry),
     });
   })();
   return processBuild;
@@ -32,7 +53,9 @@ export function automationBuildIdentity() {
 
 export function sameAutomationBuild(left, right) {
   if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
-  return ["package_version", "commit", "entry"].every(field => (left[field] ?? null) === (right[field] ?? null));
+  // Owners that predate the source stamp report none; they are compared on the older fields alone.
+  const fields = left.source != null && right.source != null ? ["package_version", "commit", "entry", "source"] : ["package_version", "commit", "entry"];
+  return fields.every(field => (left[field] ?? null) === (right[field] ?? null));
 }
 
 export function automationOwnerLaunch(env = process.env) {

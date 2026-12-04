@@ -13,6 +13,7 @@ import { INTERNAL_ATLAS_SURFACE_ACTION_SET } from "../../../catalog/internal-too
 import { isRemotePromptClientIssuance } from "../../../domains/remote/classes/RemotePromptClient.js";
 import { inheritNativeToolGrant } from "./native-tool-grant-registry.js";
 import { DETERMINISTIC_TEST_TOOLS } from "../../../catalog/tool-surface/roles.js";
+import { EXPERIMENT_AGENT_ROLE_VALUES } from "../../../catalog/experiment-roles.js";
 
 const KNOWN_ISSUED_ROLES = new Set([
   "researcher",
@@ -22,6 +23,7 @@ const KNOWN_ISSUED_ROLES = new Set([
   "assessor",
   "preflight",
   "summary",
+  ...EXPERIMENT_AGENT_ROLE_VALUES,
 ]);
 
 const TEST_TOOL_NAMES = DETERMINISTIC_TEST_TOOLS;
@@ -777,6 +779,8 @@ export function bindAgentAttachmentToSignedContract(signedBootConfig = {}, attac
     workItemId: attachment.workItemId ?? null,
     attemptId: attachment.attemptId ?? null,
     agentCallId: attachment.agentCallId ?? null,
+    // Experiment agent roles own no Job; they name the session their run opened.
+    experimentSessionId: typeof attachment.experimentSessionId === "string" ? attachment.experimentSessionId : null,
     promptChars: Math.max(0, Number(attachment.promptChars) || 0),
     // The call's turn target; the Codex soft checkpoint fires at twice it.
     maxTurns: optionalPositiveInteger(attachment.maxTurns),

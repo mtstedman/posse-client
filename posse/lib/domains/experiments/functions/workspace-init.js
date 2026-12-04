@@ -9,7 +9,8 @@ import os from 'node:os';
 import { gitExecAsync } from '../../git/functions/utils.js';
 import { automationDataDir } from '../../automation/functions/paths.js';
 import { ensurePosseGitInfoExcludeAsync } from '../../runtime/functions/ignore.js';
-import { EXPERIMENT_SETUP_SCHEMA, EXPERIMENT_RUNTIME_SCHEMA, experimentPlanExample } from '../../../catalog/experiments.js';
+import { EXPERIMENT_SETUP_SCHEMA, EXPERIMENT_RUNTIME_SCHEMA, EXPERIMENT_FILE_INSTRUCTION_CHARS, experimentPlanExample } from '../../../catalog/experiments.js';
+import { caseGroups, universalGroups } from './case-groups.js';
 import { EXPERIMENT_WORKSPACE_SCHEMA, EXPERIMENT_INIT_FIELDS, EXPERIMENT_INIT_DEFAULTS as D } from '../../../catalog/experiment-workspace.js';
 import { ExperimentSandbox } from '../classes/ExperimentSandbox.js';
 import { IntegrationWorkspace } from '../classes/IntegrationWorkspace.js';
@@ -76,6 +77,28 @@ export function applyInitPolicyDefaults(plan, partial, evaluation) {
   return plan;
 }
 
+// Policy that validates but usually is not what the operator meant. Init
+// reports these with the workspace instead of leaving them to a post-mortem.
+export function initPolicyWarnings(plan, evaluation) {
+  const warnings = [], cases = evaluation?.cases || [], acceptance = plan.acceptance || {};
+  const primary = plan.metrics.find(m => m.id === acceptance.primary_metric);
+  if (acceptance.mode === 'automatic' && cases.length && primary?.aggregation === 'mean' && acceptance.min_improvement > 1 / cases.length + 1e-12)
+    warnings.push(`acceptance.min_improvement ${acceptance.min_improvement} is ${(acceptance.min_improvement * cases.length).toFixed(1)} cases' worth of ${primary.id}; the default is one case (${(1 / cases.length).toPrecision(4)}). A smaller real gain is rejected and later ideas do not build on it.`);
+  if (acceptance.groups && cases.length > 1) {
+    const universal = universalGroups(plan, cases);
+    if (universal.length) warnings.push(`Tags carried by every case are not treated as groups: ${universal.slice(0, 8).join(', ')}.`);
+    if (!cases.some(item => caseGroups(plan, item).some(tag => !universal.includes(tag)))) warnings.push(`acceptance.groups.tag_prefix ${JSON.stringify(acceptance.groups.tag_prefix)} selects no tag that separates the cases; the group guard has nothing to enforce.`);
+  }
+  return warnings;
+}
+
+// One message naming every file over the limit and by how much, before the
+// generic schema error names only the first.
+function checkInstructionLengths(plan) {
+  const over = (plan.files || []).filter(file => typeof file.instructions === 'string' && file.instructions.length > EXPERIMENT_FILE_INSTRUCTION_CHARS);
+  if (over.length) throw new Error(`File instructions are limited to ${EXPERIMENT_FILE_INSTRUCTION_CHARS} characters: ${over.map(file => `${file.path} has ${file.instructions.length}`).join('; ')}. Keep per-file instructions short and put shared detail in setup.prompt.`);
+}
+
 export async function initializeExperiment(request, { cwd = process.cwd(), git = gitExecAsync,
   budgetDefaults = experimentBudget, sandbox = images => new ExperimentSandbox({ images }), ignore = ensurePosseGitInfoExcludeAsync,
   stateRoot = path.join(os.homedir(), '.local', 'state', 'posse', 'experiment-owners') } = {}) {
@@ -109,6 +132,7 @@ export async function initializeExperiment(request, { cwd = process.cwd(), git =
   const defaults = experimentPlanExample();
   const partial = supplied.plan || {};
   if (!partial.objective || !partial.entrypoint || !partial.files?.length || !partial.metrics?.length) throw new Error('Supply setup.plan.objective, entrypoint, files and metrics.');
+  checkInstructionLengths(partial);
   const plan = { ...defaults, ...partial, runtime: partial.runtime || { profile: /\.py$/.test(partial.entrypoint) ? 'python' : 'node', dependencies: [] } };
   if (request.integrate !== undefined && !['automatic', 'manual'].includes(request.integrate)) throw new Error('integrate is automatic or manual.');
   const writable = plan.files.filter(f => f.mode !== 'read').map(f => f.path);
@@ -201,7 +225,8 @@ export async function initializeExperiment(request, { cwd = process.cwd(), git =
     await write(path.join(directory, 'setup.json'), setup);
     await write(path.join(directory, 'launch.json'), launch);
     await write(path.join(directory, 'workspace.json'), manifest);
-    return { ok: true, directory, base_commit: base, summary: validation.summary,
+    const warnings = initPolicyWarnings(plan, evaluation);
+    return { ok: true, directory, base_commit: base, summary: validation.summary, ...(warnings.length ? { warnings } : {}),
       commands: Object.fromEntries(['launch', 'status', 'progress', 'stop'].map(action => [action, `posse experiment ${action} '${directory.replaceAll("'", "'\\''")}'`])) };
   } catch (error) {
     if (created) await fs.rm(directory, { recursive: true, force: true });

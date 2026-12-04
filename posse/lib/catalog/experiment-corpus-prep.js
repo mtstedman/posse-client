@@ -8,7 +8,7 @@ export const CORPUS_PREP_CONTRACT_SCHEMA = { type: 'object', additionalPropertie
     id: { type: 'string', pattern: '^[a-z][a-z0-9_]{0,63}$' }, path: { type: 'array', minItems: 1, maxItems: 8, items: { type: 'string', pattern: '^[A-Za-z0-9_-]{1,64}$' } },
     kind: { enum: EXPERIMENT_CORPUS_FIELD_KINDS }, weight: { type: 'number', minimum: 0, maximum: 1000000 },
     depends_on: { type: 'array', maxItems: 32, items: { type: 'string' } }, tolerance: { type: 'number', minimum: 0 }, partial_range: { type: 'number', exclusiveMinimum: 0 },
-    iou_threshold: { type: 'number', exclusiveMinimum: 0, maximum: 1 }, attributes: { type: 'array', maxItems: 32, items: { type: 'object' } },
+    iou_threshold: { type: 'number', exclusiveMinimum: 0, maximum: 1 }, min_side: { type: 'number', exclusiveMinimum: 0 }, attributes: { type: 'array', maxItems: 32, items: { type: 'object' } },
   } } },
   interface: { type: 'object', additionalProperties: false, properties: { resources: descriptions, input: descriptions, prediction: descriptions, requirements: { type: 'array', maxItems: 16, items: { type: 'string', maxLength: 512 } } } },
 } };

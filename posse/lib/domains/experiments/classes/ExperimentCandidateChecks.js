@@ -9,11 +9,30 @@ export class ExperimentCandidateChecks {
   pending() { return this.runner.store.list(K.RUNNERS).some(record => record.validation_run); }
   async run(record, accepted, candidate, signal) {
     const selected = selectedCandidateChecks(record.setup, accepted, candidate);
-    if (!selected.length) return { ok: true, results: [], skipped: true };
-    const digest = experimentDigest({ files: candidate, checks: selected });
+    const build = record.setup.plan.build;
+    if (!selected.length && !build) return { ok: true, results: [], skipped: true };
+    const digest = experimentDigest({ files: candidate, checks: selected, ...(build ? { build } : {}) });
     if (record.validation_cache?.[digest]) return { ...record.validation_cache[digest], reused: true };
     const results = [];
-    for (const { check, index } of selected) {
+    if (build) {
+      // A candidate that does not compile is not reviewed or measured; the
+      // compiler's last lines go back to the writer like any failed check.
+      this.runner.check(record, signal);
+      if (this.pending() || this.service.active.size) throw Error('Another owner sandbox must finish before candidate checks.');
+      const runId = randomUUID();
+      record.validation_run = { id: runId, check: 'build', digest }; record.phase = 'candidate_build'; this.runner.save(record);
+      let diagnostic = null, unconfirmed = false;
+      try { await this.service.backend.preflight(record.setup.plan); await this.service.backend.build({ runId, plan: record.setup.plan, files: candidate, signal }); }
+      catch (error) {
+        unconfirmed = !!error.cleanupUnconfirmed;
+        if (signal.aborted || unconfirmed || error.code === 'owner_fenced') throw error;
+        diagnostic = `${error.diagnostic || ''}\n${error.message}`.trim().slice(-L.diagnosticBytes);
+      } finally {
+        if (!unconfirmed) { this.service.assertOwner(); record.validation_run = null; this.runner.save(record); }
+      }
+      results.push({ check: 'build', ok: !diagnostic, ...(diagnostic ? { diagnostic } : {}) });
+    }
+    for (const { check, index } of results.some(result => !result.ok) ? [] : selected) {
       this.runner.check(record, signal);
       if (this.pending() || this.service.setups.smokeActive || this.service.setups.installActive
         || this.service.active.size || this.runner.store.list(K.CAMPAIGNS).some(campaign => campaign.active_run)) throw Error('Another owner sandbox must finish before candidate checks.');

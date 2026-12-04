@@ -75,9 +75,13 @@ export async function callAgentProvider(providerName, prompt, options = {}) {
       cwd: options.cwd || process.cwd(),
     });
   }
+  // An agent session: the caller minted a gate for one of its own roles and
+  // attached a workspace. The model uses the tools that gate was issued for as
+  // many turns as it needs; its final text is still the caller's decision.
+  const session = options.session || null;
   return await provider.callProvider(prompt, {
     inputImages: options.inputImages,
-    role: "preflight",
+    role: session ? session.role : "preflight",
     modelName: options.modelName || null,
     reasoningEffort: options.reasoningEffort || "medium",
     remoteSystemPrompt: options.systemPrompt || null,
@@ -87,14 +91,15 @@ export async function callAgentProvider(providerName, prompt, options = {}) {
     onLine: (line) => { options.onActivity?.(); options.onOutputLine?.(line); },
     onAgentCommentary: () => options.onActivity?.(),
     onUsageProgress: () => options.onActivity?.(),
-    stallTimeout: options.idleSeconds || 1800, wallTimeoutMs: 0,
-    cwd: options.cwd || process.cwd(),
-    maxTurns: 1,
+    // The tool gateway's lease is cut from the wall limit: a session's tools stop answering without one.
+    stallTimeout: options.idleSeconds || 1800, wallTimeoutMs: session ? session.wallTimeoutMs : 0,
+    cwd: session ? session.cwd : options.cwd || process.cwd(),
+    maxTurns: session ? session.maxTurns : 1,
     maxOutputTokens: options.maxOutputTokens || 8000,
     promptCache: options.promptCache === true,
     disableAtlas: true,
-    disableSystemTools: true,
-    disableAgentTools: true,
+    // A session asks for nothing its role was not granted: reads only.
+    ...(session ? { mcpGate: session.gate, allowWrite: false, allowTests: false } : { disableSystemTools: true, disableAgentTools: true }),
     abortSignal: options.signal,
   });
 }

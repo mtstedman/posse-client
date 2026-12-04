@@ -1,4 +1,5 @@
 import { lineChangeHunks } from "../../../shared/format/functions/line-diff.js";
+import { iterationsUsed } from './sweeps.js';
 import { fileDigest } from "./snapshots.js";
 import { EXPERIMENT_SOURCE_LIMITS as L } from "../../../catalog/experiment-runner.js";
 
@@ -278,7 +279,7 @@ export function agentFindings(c, role = "coordinator") {
   };
   if (role !== "coordinator") return result;
   const latest = c.iterations.at(-1);
-  return { ...result, state: c.state, iterations_remaining: c.plan.max_iterations - c.iterations.length,
+  return { ...result, state: c.state, iterations_remaining: c.plan.max_iterations - iterationsUsed(c),
     latest_decision: latest ? { iteration: latest.number, decision: latest.decision?.value ?? null, reason: latest.assessment?.reason ?? latest.failure_reason ?? null,
       utility_gain: latest.assessment?.tradeoff?.utility_gain ?? null } : null };
 }
@@ -338,6 +339,32 @@ export function carrySource(history, carried) {
   history.entries = carried.map(({ pinned: _pinned, prefetched: _prefetched, source_reuse: _reuse, ...entry }) => entry);
   for (const entry of fresh) rememberSourceRead(history, entry);
   return history;
+}
+
+// Accepted source a role read earlier stays valid while that file's bytes are
+// unchanged, across iterations and accepted snapshots. Files the plan marks
+// preload are added whole, within one shared allowance.
+export function carryUnchanged(history, carried, plan, files) {
+  const valid = (carried || []).filter(entry => entry.tool === "test.read" && entry.version === "accepted" && typeof entry.content === "string"
+    && Object.hasOwn(files, entry.path) && entry.sha256 === fileDigest(files[entry.path]));
+  let spent = 0;
+  const preloaded = [];
+  for (const file of plan.files.filter(item => item.preload && Object.hasOwn(files, item.path))) {
+    const request = { path: file.path, version: "accepted", start_line: 1, line_count: files[file.path].split("\n").length };
+    const entry = { tool: "test.read", request, version: "accepted", ...fileExcerpt(files, request, L.preloadBytes), preloaded: true };
+    const size = Buffer.byteLength(entry.content || "");
+    if (entry.truncated || spent + size > L.preloadBytes) continue;
+    spent += size; preloaded.push(entry);
+  }
+  return carrySource(history, [...preloaded, ...valid]);
+}
+
+// What the role already holds, so it can tell at a glance what not to ask for.
+export function heldSource(history) {
+  const rows = history.entries.filter(entry => entry.tool === "test.read" && typeof entry.content === "string" && Number.isInteger(entry.start_line))
+    .map(entry => [entry.path, entry.version, entry.start_line, entry.end_line ?? entry.start_line + entry.content.split("\n").length - 1]);
+  return rows.length ? { columns: ["path", "version", "first_line", "last_line"], rows: rows.slice(0, 32),
+    rule: "These lines are already in requested_source. Reading them again returns nothing new and still costs a lookup turn; batch any further lookups into one turn." } : null;
 }
 
 export function sourcePacket(history, extra = {}, maxBytes = L.contextBytes) {

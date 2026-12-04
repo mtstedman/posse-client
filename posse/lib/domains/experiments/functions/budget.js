@@ -18,6 +18,12 @@ export function experimentUsageLimitReached(budget, usage) {
   return Object.keys(measuredFields).some(key => budget[key] > 0 && usage[key] >= budget[key]);
 }
 
+// The hard ceiling for finishing a candidate that was already in flight when
+// a limit was reached.
+export function experimentUsageOverrun(budget, usage, factor) {
+  return Object.keys(measuredFields).some(key => budget[key] > 0 && usage[key] >= budget[key] * factor);
+}
+
 export function experimentBudgetNudge(record, now) {
   const { setup: { budget }, usage } = record;
   const limits = Object.entries(measuredFields)

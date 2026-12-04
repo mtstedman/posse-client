@@ -171,7 +171,7 @@ function warnOnce(warn, reason, health, build) {
 }
 function describeBuild(build) {
   if (!build) return "unknown build";
-  return `version ${build.package_version || "unknown"}, commit ${String(build.commit || "unknown").slice(0, 12)}, entry ${build.entry || "unknown"}`;
+  return `version ${build.package_version || "unknown"}, commit ${String(build.commit || "unknown").slice(0, 12)}, entry ${build.entry || "unknown"}${build.source ? `, source edited ${new Date(build.source).toISOString()}` : ""}`;
 }
 function defaultWarn(message) { console.warn(message); }
 

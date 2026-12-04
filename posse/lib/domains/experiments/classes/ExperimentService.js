@@ -15,22 +15,28 @@ import { campaignReport, campaignProgress } from "../functions/campaign-report.j
 import { ExperimentRunner } from "./ExperimentRunner.js";
 import { experimentSetupContract, validateExperimentSetup } from "../functions/setup.js";
 import { experimentDigest } from "../functions/snapshots.js";
+import { createHash } from 'node:crypto';
 
 import { ExperimentIntegration } from "./ExperimentIntegration.js";
+import { ExperimentRelics } from './ExperimentRelics.js';
+import { RelicCollector } from './RelicCollector.js';
+import { relicContract } from '../functions/relics.js';
+import { EXPERIMENT_RELIC_LIMITS as RELIC_LIMITS } from '../../../catalog/experiment-relics.js';
 
 export class ExperimentService {
-  constructor(store, { backend = null, evaluations = {}, assertOwner = () => {}, dispatch, now, integrationWorkspace, corpus, setupAgent } = {}) {
+  constructor(store, { backend = null, evaluations = {}, assertOwner = () => {}, dispatch, now, integrationWorkspace, corpus, setupAgent, relicsRoot = null, agentSessions = null } = {}) {
+    this.relics = relicsRoot ? new ExperimentRelics(relicsRoot) : null;
     this.campaigns = new ExperimentCampaigns(store); this.backend = backend; this.evaluations = structuredClone(evaluations); this.active = new Map(); this.stopping = false; this.assertOwner = assertOwner;
     this.corpora = new ExperimentCorpusService(this, corpus);
     this.setups = new ExperimentSetupService(this, { dispatch, now, ...setupAgent });
-    this.runner = new ExperimentRunner(this, { dispatch, now });
+    this.runner = new ExperimentRunner(this, { dispatch, now, sessions: agentSessions });
     this.integration = new ExperimentIntegration(this, { dispatch, now, workspace: integrationWorkspace });
   }
   async request(operation, args = {}) {
     if (Object.values(SETUP_AGENT_OPERATIONS).includes(operation)) return this.setups.request(operation, args);
     if (Object.values(EXPERIMENT_CORPUS_OPERATIONS).includes(operation)) return this.corpora.request(operation, args);
     const keys = {
-      [O.SETUP_SCHEMA]: [], [O.SETUP_VALIDATE]: ["setup"], [O.LAUNCH]: ["setup", "setup_digest", "idempotency_key"], [O.STOP]: ["id"], [O.INTEGRATE]: ["id", "snapshot_digest", "integration", "idempotency_key"], [O.INTEGRATION_LOG]: ["id", "stage", "check"], [O.CASE_RESULTS]: ["id", "which"],
+      [O.SETUP_SCHEMA]: [], [O.SETUP_VALIDATE]: ["setup"], [O.LAUNCH]: ["setup", "setup_digest", "idempotency_key"], [O.STOP]: ["id"], [O.INTEGRATE]: ["id", "snapshot_digest", "integration", "idempotency_key"], [O.INTEGRATION_LOG]: ["id", "stage", "check"], [O.CASE_RESULTS]: ["id", "which"], [O.RELICS]: ["id", "which"],
       [O.CREATE]: ["idempotency_key", "plan", "files"], [O.GET]: ["id"], [O.LIST]: [], [O.FILES]: ["id"], [O.REPORT]: ["id"], [O.PROGRESS]: ["id"],
       [O.STAGE]: ["id", "idempotency_key", "expected_revision", "changes", "hypothesis"],
       [O.RUN]: ["id", "idempotency_key", "expected_revision", "snapshot_digest"],
@@ -49,6 +55,7 @@ export class ExperimentService {
     if (operation === O.LIST) return this.campaigns.list().map(c => ({ ...c, runner: this.runner.status(c.id), integration: this.integration.status(c.id) }));
     if (operation === O.FILES) return this.campaigns.files(args.id);
     if (operation === O.CASE_RESULTS) return this.caseResults(args.id, args.which);
+    if (operation === O.RELICS) return this.relicReport(args.id, args.which);
     if (operation === O.REPORT) {
       const cases = this.caseResults(args.id, 'latest');
       // Declined at init: the accepted result waits for an explicit integrate request.
@@ -62,6 +69,20 @@ export class ExperimentService {
     const active = this.active.get(args.id);
     if (!active || active.runID !== args.run_id) throw new Error("No matching active experiment run.");
     active.controller.abort(); await active.promise; return this.campaigns.get(args.id);
+  }
+  // Which measured run each relic version names.
+  relicRuns(campaign) {
+    return { baseline: campaign.starting_baseline.run_id ?? null, accepted: campaign.current_baseline.run_id ?? null,
+      latest: campaign.iterations.findLast(row => row.status === 'completed')?.run_id || campaign.starting_baseline.run_id || null };
+  }
+  // Operator view: where a version's relics are and what was kept.
+  relicReport(id, which) {
+    if (!CORPUS_RESULT_SELECTORS.includes(which)) throw new Error('Select latest, accepted, or baseline relics.');
+    const runs = this.relicRuns(this.campaigns.load(id)), runID = runs[which];
+    const manifest = this.relics && runID ? this.relics.manifest(runID) : null;
+    return { version: which, run_id: runID, directory: manifest ? this.relics.directory(runID) : null, runs,
+      relics: manifest ? Object.fromEntries(Object.entries(manifest.relics).map(([relic, value]) => [relic, { scope: value.scope, media: value.media, source: value.source, entries: Object.keys(value.entries).length, bytes: value.bytes }])) : null,
+      rejected: manifest?.rejected ?? null };
   }
   caseResults(id, which) {
     if (!CORPUS_RESULT_SELECTORS.includes(which)) throw new Error('Select latest, accepted, or baseline case results.');
@@ -96,12 +117,21 @@ export class ExperimentService {
     progress.start(publish, () => controller.abort());
     task.promise = Promise.resolve().then(async () => {
       try {
+        const collector = this.relics ? new RelicCollector(c.plan, evaluation) : null;
+        // What the program returned, case by case: two runs with the same digest produced the same output
+        // everywhere, whatever their source.
+        const returned = new Map();
         const result = await this.backend.run({ runId: run.id, plan: c.plan, files: this.campaigns.snapshot(run.snapshot_digest).files, evaluation,
+          ...(collector ? { onRelic: message => collector.add(message) } : {}),
+          onPrediction: message => { returned.set(message.case_id, createHash('sha256').update(JSON.stringify(message.prediction ?? null)).digest('hex')); collector?.returned(message.case_id, message.prediction); },
           signal: controller.signal, onObservation: observation => { if (progress.observe({ ...observation, run_id: run.id })) observations.push(observation); } });
         if (controller.signal.aborted) throw new Error("cancelled");
         this.assertOwner();
         const snapshot = progress.snapshot();
         if (snapshot.completed !== evaluation.cases.length) throw new Error("incomplete_evidence");
+        // Kept before the result is recorded, so the roles that study it next
+        // find them. Relics are feedback: failing to keep them fails nothing.
+        if (collector) { try { this.relics.save(c.id, run.id, collector.result(), relicContract(c.plan)); } catch { /* No relics for this run. */ } }
         const held = holdoutCaseIds(c.plan, evaluation), split = splitMetrics(c.plan, held, observations);
         const caseReport = evaluation.schema === EXPERIMENT_CORPUS_EVALUATION_SCHEMA ? corpusCaseReport(evaluation, observations, { campaignID: c.id, runID: run.id, held }) : null;
         if (caseReport) this.campaigns.store.put(K.CASE_RESULTS, run.id, caseReport);
@@ -113,7 +143,9 @@ export class ExperimentService {
         // cases they may study. The stored case report keeps every case.
         const fieldSummary = caseReport && held.size ? corpusFieldSummary(evaluation.contract, observations.filter(row => !held.has(row.case_id))) : caseReport?.field_summary;
         this.campaigns.complete(c.id, run.id, { metrics: Object.fromEntries(snapshot.metrics.map(m => [m.id, m.current])), evidence_digest: result.evidence_digest, field_summary: fieldSummary, split,
-          groups, unchanged_scores: unchangedCaseScores(compared, caseReport) });
+          groups, unchanged_scores: unchangedCaseScores(compared, caseReport),
+          output_digest: returned.size === evaluation.cases.length ? createHash('sha256').update(JSON.stringify([...returned].sort(([a], [b]) => a < b ? -1 : 1))).digest('hex') : null });
+        if (this.relics) { try { const after = this.campaigns.load(c.id); this.relics.retain(this.relicRuns(after), after.iterations.filter(row => row.run_id).slice(-RELIC_LIMITS.keptRuns).map(row => row.run_id)); } catch { /* Retention is retried after the next run. */ } }
       } catch (error) {
         // Guest diagnostics must not leak private host paths or become policy.
         if (!error.cleanupUnconfirmed) {

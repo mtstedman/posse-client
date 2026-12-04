@@ -85,6 +85,8 @@ export async function dispatchAgentTurn(request, dependencies = {}) {
       systemPrompt,
       tools: request.tools, allowToolBatching: batching, promptCache: true,
       cwd: dependencies.cwd || process.cwd(), signal: stop.signal,
+      // Only a provider that takes the flattened prompt can run an agent session.
+      ...(dependencies.session && !native ? { session: dependencies.session } : {}),
       maxOutputTokens: 8192,
       onOutputLine: (line) => {
         if (runaway) return;

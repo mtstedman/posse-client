@@ -1,3 +1,4 @@
+import { EXPERIMENT_MAX_CASES } from './experiment-max-cases.js';
 // Resource bytes are independent of their interpretation. A case binds named
 // resources, adapter settings and a scoring contract; keys bind that whole case.
 export const EXPERIMENT_CORPUS_EVALUATION_SCHEMA = 'posse.experiment.corpus-evaluation.v1';
@@ -10,7 +11,8 @@ export const EXPERIMENT_CORPUS_FIELD_KINDS = ['exact', 'number', 'set', 'objects
 export const EXPERIMENT_CORPUS_FIELD_STATUSES = ['correct', 'partial', 'incorrect', 'missing', 'not_applicable', 'unknown'];
 export const EXPERIMENT_CORPUS_KEY_STATUSES = ['draft', 'verified'];
 export const EXPERIMENT_CORPUS_PROFILE_PATTERN = '^[a-z0-9][a-z0-9._-]{0,127}$';
-export const EXPERIMENT_CORPUS_LIMITS = { items: 1000, batch: 100, resourceBytes: 64 * 1024 * 1024, importBytes: 256 * 1024 * 1024, runInputBytes: 1024 * 1024 * 1024, jsonBytes: 4 * 1024 * 1024, fields: 32, objects: 128 };
+// 4,000 cases holds several fully reviewed sites in one corpus; the sandbox accepts the same number per run.
+export const EXPERIMENT_CORPUS_LIMITS = { items: EXPERIMENT_MAX_CASES, batch: 100, resourceBytes: 64 * 1024 * 1024, importBytes: 256 * 1024 * 1024, runInputBytes: 1024 * 1024 * 1024, jsonBytes: 4 * 1024 * 1024, fields: 32, objects: 128 };
 export const EXPERIMENT_CORPUS_ACTIONS = ['schema', 'choices', 'create', 'register', 'list', 'inspect', 'import', 'update', 'remove', 'score', 'prep'];
 export const EXPERIMENT_CORPUS_EXAMPLE = {
   experiment: 'cards', corpus: 'printing-smoke',

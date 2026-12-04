@@ -15,7 +15,7 @@ export async function runExperimentCli(argv = [], { input = process.stdin, print
   if (action === "skills" && !rest.length) { print(JSON.stringify({ skills: experimentSkillInventory(), attach: "Role-scoped map: setup.skills:{writer:[image-manipulation]} in init/launch, skills:{setup:[image-manipulation]} in setup-prepare, or setup.attach_skill with an explicit role." })); return 0; }
   if (action === "corpus") return runCorpusCli(rest, { input, print });
   if (rest.length) {
-    const selector = action === "case-results" && rest.length === 2 && CORPUS_RESULT_SELECTORS.includes(rest[1]) ? rest[1] : null;
+    const selector = ["case-results", "relics"].includes(action) && rest.length === 2 && CORPUS_RESULT_SELECTORS.includes(rest[1]) ? rest[1] : null;
     if (rest.length !== (selector ? 2 : 1) || !EXPERIMENT_WORKSPACE_ACTIONS.includes(action) || rest[0].startsWith("-")) throw new Error(EXPERIMENT_USAGE);
     print(JSON.stringify(await (selector ? workspace(action, rest[0], { which: selector }) : workspace(action, rest[0])))); return 0;
   }

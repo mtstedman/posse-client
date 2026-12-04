@@ -16,7 +16,7 @@ export function validateCorpusContract(contract) {
   for (const field of contract.fields) {
     if (!object(field) || !identifier(field.id) || field.id === 'score' || field.id === EXPERIMENT_LATENCY_METRIC || seen.has(field.id) || !K.includes(field.kind) || !finite(field.weight) || field.weight < 0 || field.weight > 1000000
       || !Array.isArray(field.path) || !field.path.length || field.path.length > 8 || field.path.some(p => typeof p !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(p))) throw new Error('Invalid scoring field.');
-    const allowed = ['id', 'path', 'kind', 'weight', 'depends_on', 'tolerance', 'partial_range', 'iou_threshold', 'attributes'];
+    const allowed = ['id', 'path', 'kind', 'weight', 'depends_on', 'tolerance', 'partial_range', 'iou_threshold', 'min_side', 'attributes'];
     if (Object.keys(field).some(k => !allowed.includes(k))) throw new Error('Unknown scoring option.');
     if (field.depends_on && (!Array.isArray(field.depends_on) || field.depends_on.some(id => !seen.has(id)))) throw new Error('Scoring dependencies must name earlier fields.');
     if (field.kind === 'number') {
@@ -25,11 +25,12 @@ export function validateCorpusContract(contract) {
     } else if (field.tolerance !== undefined || field.partial_range !== undefined) throw new Error('Numeric tolerances only apply to number fields.');
     if (field.kind === 'objects') {
       if (!finite(field.iou_threshold) || field.iou_threshold <= 0 || field.iou_threshold > 1) throw new Error('Object matching requires an IoU threshold in (0,1].');
+      if (field.min_side !== undefined && (!finite(field.min_side) || field.min_side <= 0)) throw new Error('A minimum object side must be positive.');
       if (field.attributes) {
         if (field.attributes.some(a => a.kind === 'objects')) throw new Error('Nested object matching is unsupported.');
         validateCorpusContract({ fields: field.attributes });
       }
-    } else if (field.attributes !== undefined || field.iou_threshold !== undefined) throw new Error('Object matching options only apply to object fields.');
+    } else if (field.attributes !== undefined || field.iou_threshold !== undefined || field.min_side !== undefined) throw new Error('Object matching options only apply to object fields.');
     seen.add(field.id);
   }
   if (!contract.fields.some(field => field.weight > 0)) throw new Error('Scoring contract needs a positive-weight field; zero weight is diagnostic only.');
@@ -87,6 +88,14 @@ function fieldScore(field, expected, prediction) {
   if (!Array.isArray(expected) || expected.length > L.objects || expected.some(v => !object(v) || !box(v.box))) throw new Error(`Invalid object key: ${field.id}`);
   if (field.attributes) for (const item of expected) scoreFields(field.attributes, item, {}, true);
   if (!Array.isArray(prediction) || prediction.length > L.objects || prediction.some(v => !object(v) || !box(v.box))) return 0;
+  // Slivers are not scored: an expected box thinner than min_side (an object that barely enters the scored
+  // region) is ignored, and so is a prediction that is itself a sliver or lies mostly inside an ignored box.
+  if (field.min_side) {
+    const thin = item => Math.min(item.box[2], item.box[3]) < field.min_side, ignored = expected.filter(thin);
+    const inside = (a, b) => Math.max(0, Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1])) / (a[2] * a[3]);
+    expected = expected.filter(item => !thin(item));
+    prediction = prediction.filter(item => !thin(item) && !ignored.some(other => inside(item.box, other.box) >= 0.5));
+  }
   if (!expected.length) return prediction.length ? 0 : 1;
   const weights = expected.map(a => prediction.map(b => { const overlap = iou(a.box, b.box); return overlap >= field.iou_threshold ? overlap : 0; }));
   const matches = assignment(weights).filter(([a, b]) => weights[a][b] > 0);
@@ -95,7 +104,7 @@ function fieldScore(field, expected, prediction) {
 }
 
 function scoreFields(fields, expected, prediction, allowUnknownAttributes = false) {
-  const values = {}, diagnostics = {}; let total = 0, weight = 0;
+  const values = {}, diagnostics = {}, returned = {}; let total = 0, weight = 0;
   for (const field of fields) {
     const answer = read(expected, field.path);
     if (answer === undefined) { diagnostics[field.id] = 'unknown'; continue; }
@@ -104,6 +113,8 @@ function scoreFields(fields, expected, prediction, allowUnknownAttributes = fals
     }
     const received = read(prediction, field.path);
     const scored = fieldScore(field, answer, received);
+    // How many items the candidate returned: its own output, never the key.
+    if (['set', 'objects'].includes(field.kind) && Array.isArray(received)) returned[field.id] = received.length;
     // A dependency without an answer key in this case cannot be judged, so it
     // does not gate the fields that depend on it.
     values[field.id] = field.depends_on?.some(id => Object.hasOwn(values, id) && values[id] !== 1) ? 0 : scored;
@@ -116,7 +127,7 @@ function scoreFields(fields, expected, prediction, allowUnknownAttributes = fals
     if (allowUnknownAttributes) return { score: 1, values, diagnostics }; // The matched box is known; its attributes are not.
     throw new Error('Answer key has no scoreable fields.');
   }
-  return { score: total / weight, values, diagnostics };
+  return { score: total / weight, values, diagnostics, ...(Object.keys(returned).length ? { returned } : {}) };
 }
 
 export function scoreCorpusAnswer(contract, expected, prediction) {

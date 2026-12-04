@@ -15,6 +15,8 @@ import {
 import { isReleasedPostMergeDbJob } from "../../../queue/functions/post-merge-db-tasks.js";
 import { parseJobPayload } from "../../../queue/functions/payload.js";
 import { workItemCheckoutReadRoot } from "../../../../shared/scope/functions/checkout-read-root.js";
+import { EXPERIMENT_AGENT_SESSION, isExperimentAgentRole } from "../../../../catalog/experiment-roles.js";
+import { experimentAgentSessionsRoot, readExperimentAgentSession } from "../../../experiments/functions/agent-sessions.js";
 
 const ACTIVE_JOB_STATUS_SET = new Set(ACTIVE_LEASE_STATUSES);
 const TERMINAL_WORK_ITEM_STATUS_SET = new Set(TERMINAL_WORK_ITEM_STATUSES);
@@ -215,11 +217,69 @@ function assertPathsWithin(paths, { cwd, allowedRoots, label, rejectBroadRoot = 
 }
 
 /**
+ * File authority of an experiment agent role. It owns no Job: its persisted
+ * ownership chain is the experiment agent session its run opened. The
+ * attachment names the session; the workspace path comes from the session
+ * record, must be the session's own directory under the owner's sessions
+ * root, and is the only place the role may read. Nothing is writable.
+ */
+export function resolveExperimentAgentFileAuthority(attachment = {}, deps = {}) {
+  const readSession = deps.readExperimentAgentSession || readExperimentAgentSession;
+  const sessionsRoot = path.resolve((deps.experimentAgentSessionsRoot || experimentAgentSessionsRoot)());
+  const role = normalizedRole(attachment.role);
+  const id = String(attachment.experimentSessionId || "");
+  if (!new RegExp(EXPERIMENT_AGENT_SESSION.idPattern).test(id)) {
+    throw authorityError("POSSE_AGENT_AUTHORITY_INVALID", "Experiment agent attachment requires a valid experimentSessionId");
+  }
+  if (attachment.jobId != null || attachment.workItemId != null || attachment.agentCallId != null) {
+    throw authorityError("POSSE_AGENT_AUTHORITY_MISMATCH", "An experiment agent role cannot attach to a Job");
+  }
+  const session = readSession(id);
+  if (!session) {
+    throw authorityError("POSSE_AGENT_AUTHORITY_NOT_FOUND", `Experiment agent session ${id} no longer exists`);
+  }
+  if (session.state !== EXPERIMENT_AGENT_SESSION.states.OPEN) {
+    throw authorityError("POSSE_AGENT_AUTHORITY_INACTIVE", `Experiment agent session ${id} is not open`);
+  }
+  if (normalizedRole(session.role) !== role) {
+    throw authorityError("POSSE_AGENT_AUTHORITY_MISMATCH", "Agent attachment role does not match its experiment agent session");
+  }
+  const cwd = requiredPath(attachment.cwd, "runtime cwd");
+  const expected = path.join(sessionsRoot, id, EXPERIMENT_AGENT_SESSION.workspace);
+  let actual = null, recorded = null;
+  try { actual = fs.realpathSync(cwd); recorded = fs.realpathSync(String(session.workspace || "")); } catch { /* A missing workspace fails the comparison below. */ }
+  let home = expected;
+  try { home = fs.realpathSync(expected); } catch { /* Compared as written. */ }
+  if (!actual || !recorded || !samePath(actual, recorded) || !samePath(actual, home)) {
+    throw authorityError("POSSE_AGENT_AUTHORITY_ROOT_MISMATCH", "An experiment agent role must execute in its session workspace");
+  }
+  return Object.freeze({
+    experimentSession: session,
+    scope: Object.freeze({
+      scopedFiles: Object.freeze([]),
+      createFiles: Object.freeze([]),
+      deleteFiles: Object.freeze([]),
+      createRoots: Object.freeze([]),
+      readRoots: Object.freeze([]),
+      // Whatever the attachment asked for, this role only reads.
+      allowWrite: false,
+      allowShell: false,
+      allowTests: false,
+      projectDbWrite: false,
+      projectDbCapability: "none",
+      allowImageGeneration: false,
+    }),
+  });
+}
+
+/**
  * Resolve file authority at the tool boundary by walking the persisted
  * ownership chain Agent call -> Job -> Work Item. The dispatcher attachment
  * supplies identities only; file paths always come from the live Job row.
  */
 export function resolveAgentFileAuthority(attachment = {}, deps = {}) {
+  // The role comes from the signed contract, never from the attachment.
+  if (isExperimentAgentRole(normalizedRole(attachment.role))) return resolveExperimentAgentFileAuthority(attachment, deps);
   const readAgentCall = deps.getAgentCallById || getAgentCallById;
   const readJob = deps.getJob || getJob;
   const readWorkItem = deps.getWorkItem || getWorkItem;

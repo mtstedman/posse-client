@@ -1,3 +1,4 @@
+import { relicPlanErrors } from './relics.js';
 import { canonicalJsonValue as canonical } from "../../../shared/format/functions/canonical-json.js";
 import Ajv from "ajv";
 import { createHash } from "node:crypto";
@@ -65,6 +66,7 @@ export function validateExperimentPlan(plan) {
       if ([...goals].some(id => !included.has(id))) add("/acceptance/tradeoff/metrics", I.METRIC_TARGET, "Every goal metric must be included in the tradeoff.");
       if (!Number.isFinite(tradeoff.min_gain)) add("/acceptance/tradeoff/min_gain", I.METRIC_TARGET, "Minimum tradeoff gain must be finite.");
     }
+    for (const message of relicPlanErrors(plan)) add("/relics", I.SCHEMA, message);
     if ((plan.baseline.mode === "import") !== !!plan.baseline.reference) add("/baseline", I.BASELINE_REFERENCE, "Imported baselines require a reference; capture mode must not supply one.");
     if (plan.progress.stale_after_seconds < plan.progress.interval_seconds * 2) add("/progress", I.STALE_INTERVAL, "Stale threshold must be at least two progress intervals.");
     const dependencies = new Set();

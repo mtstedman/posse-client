@@ -8,7 +8,8 @@ import os from "node:os";
 import path from "node:path";
 import { experimentDigest } from "../functions/snapshots.js";
 import { scorePrediction, hasLatencyMeasurement } from "../functions/evaluation.js";
-import { EXPERIMENT_SANDBOX_LIMITS as L } from "../../../catalog/experiments.js";
+import { EXPERIMENT_SANDBOX_LIMITS as L, EXPERIMENT_BUILD_LIMITS as B } from "../../../catalog/experiments.js";
+import { createWriteStream } from "node:fs";
 import { EXPERIMENT_LATENCY_METRIC as LATENCY, EXPERIMENT_TIMED_CORPUS_PROTOCOL } from '../../../catalog/experiment-measurement.js';
 
 const exec = promisify(execFile);
@@ -19,8 +20,8 @@ const environment = () => ({ PATH: "/usr/bin:/bin", HOME: os.homedir(), XDG_RUNT
 // the scoring code, labels, receipts, Docker socket and owner state stay outside.
 // A transient systemd service owns the deadline even if the Node owner dies.
 export class ExperimentSandbox {
-  constructor({ images = {} } = {}) { this.images = structuredClone(images); this.moduleRoots = new Map(); }
-  fingerprint(plan, evaluation) { return experimentDigest({ profile: plan.runtime.profile, image: this.images[plan.runtime.profile], evaluation: plan.evaluation.digest, scratch_mb: plan.resources.scratch_mb, protocol: hasLatencyMeasurement(evaluation) ? EXPERIMENT_TIMED_CORPUS_PROTOCOL : evaluation?.schema === EXPERIMENT_CORPUS_EVALUATION_SCHEMA ? "jsonl.corpus.v1" : "jsonl.numeric.v1" }); }
+  constructor({ images = {}, artifactRoot = path.join(os.tmpdir(), `posse-experiment-builds-${process.getuid?.() ?? 0}`) } = {}) { this.images = structuredClone(images); this.moduleRoots = new Map(); this.artifactRoot = artifactRoot; }
+  fingerprint(plan, evaluation) { return experimentDigest({ profile: plan.runtime.profile, image: this.images[plan.runtime.profile], evaluation: plan.evaluation.digest, scratch_mb: plan.resources.scratch_mb, ...(plan.build ? { build: plan.build } : {}), protocol: hasLatencyMeasurement(evaluation) ? EXPERIMENT_TIMED_CORPUS_PROTOCOL : evaluation?.schema === EXPERIMENT_CORPUS_EVALUATION_SCHEMA ? "jsonl.corpus.v1" : "jsonl.numeric.v1" }); }
   async command(file, args, { timeout = 15000 } = {}) { return (await exec(file, args, { env: environment(), timeout, maxBuffer: 1048576 })).stdout.trim(); }
   identity(runId) {
     if (!/^[a-f0-9-]{36}$/.test(runId)) throw new Error("Invalid sandbox identity.");
@@ -36,6 +37,9 @@ export class ExperimentSandbox {
       || plan.resources.cpu_count > L.cpus || plan.resources.memory_mb > L.memoryMB || plan.resources.wall_seconds > L.wallSeconds
       || !Number.isInteger(scratch) || scratch < 1 || scratch > L.scratchMB
       || (plan.resources.scratch_mb !== undefined && scratch > plan.resources.memory_mb)) throw new Error("Runtime profile is not provisioned within owner limits.");
+    if (plan.build && (!path.isAbsolute(plan.build.command[0]) || plan.build.wall_seconds > B.wallSeconds || plan.build.scratch_mb > L.scratchMB || plan.build.scratch_mb > plan.resources.memory_mb
+      || plan.build.artifact.split("/").includes("..") || !path.basename(plan.build.artifact)))
+      throw new Error("Build step is not within owner limits: it needs an absolute program, a deadline and scratch within limits, and an artifact path without \"..\".");
     const info = JSON.parse(await this.command(docker, ["info", "--format", "{{json .}}"]));
     if (info.OSType !== "linux" || info.CgroupVersion !== "2" || !info.MemoryLimit || !info.SwapLimit || !info.PidsLimit || !info.CpuCfsQuota
       || !info.SecurityOptions.some(option => option.startsWith("name=seccomp"))) throw new Error("Required sandbox isolation is unavailable.");
@@ -48,15 +52,17 @@ export class ExperimentSandbox {
     const name = this.identity(runId);
     // Stop the independent supervisor before removing its container. Missing
     // resources are fine, but a daemon/query failure cannot prove cleanup.
-    await this.command("/usr/bin/systemctl", ["--user", "stop", `${name}.service`]).catch(() => {});
-    await this.command(docker, ["rm", "--force", name]).catch(() => {});
-    const remaining = await this.command(docker, ["ps", "--all", "--quiet", "--filter", `name=^/${name}$`]);
+    for (const unit of [name, `${name}-build`]) {
+      await this.command("/usr/bin/systemctl", ["--user", "stop", `${unit}.service`]).catch(() => {});
+      await this.command(docker, ["rm", "--force", unit]).catch(() => {});
+    }
+    const remaining = await this.command(docker, ["ps", "--all", "--quiet", "--filter", `name=^/${name}(-build)?$`]);
     if (remaining) throw Object.assign(new Error("Sandbox cleanup is unconfirmed."), { cleanupUnconfirmed: true });
     for (const entry of await fs.readdir(os.tmpdir())) {
       if (entry.startsWith(`${name}-`)) await fs.rm(path.join(os.tmpdir(), entry), { recursive: true, force: true });
     }
   }
-  async run({ runId, plan, files, evaluation, signal, onObservation, onDiagnostic }) {
+  async run({ runId, plan, files, evaluation, signal, onObservation, onDiagnostic, onRelic, onPrediction }) {
     const name = this.identity(runId);
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), `${name}-`));
     let failure = null; let result;
@@ -69,6 +75,7 @@ export class ExperimentSandbox {
       }
       await stageRuntimeModules(directory, this.moduleRoots.get(this.images[plan.runtime.profile]) || {});
       const corpus = evaluation.schema === EXPERIMENT_CORPUS_EVALUATION_SCHEMA ? await stageCorpusInputs(evaluation, directory) : null;
+      const built = plan.build ? await this.build({ runId, plan, files, signal, onDiagnostic }) : null;
       if (signal.aborted) throw new Error("Cancelled.");
       const executable = plan.runtime.profile === "node" ? "/usr/local/bin/node" : "/usr/local/bin/python3";
       await this.command(docker, ["create", "--name", name, "--pull=never", "--network=none", "--read-only", "--user=65534:65534",
@@ -78,13 +85,14 @@ export class ExperimentSandbox {
         "--log-driver=none", "--no-healthcheck", "--init", "--interactive", "--workdir=/payload", "--env=HOME=/tmp", "--env=PYTHONDONTWRITEBYTECODE=1",
         "--mount", `type=bind,src=${directory},dst=/payload,readonly,bind-propagation=rprivate`,
         ...(corpus ? ["--mount", `type=bind,src=${corpus.directory},dst=/input-files,readonly,bind-propagation=rprivate`] : []),
+        ...(built ? ["--mount", `type=bind,src=${built.directory},dst=${B.mount},readonly,bind-propagation=rprivate`] : []),
         "--entrypoint", executable, this.images[plan.runtime.profile], ...(plan.runtime.profile === "python" ? ["-I", "-u"] : []), `/payload/${plan.entrypoint}`]);
       if (signal.aborted) throw new Error("Cancelled.");
       const child = spawn("/usr/bin/systemd-run", ["--user", "--quiet", "--pipe", "--wait", "--collect", `--unit=${name}`,
         `--property=RuntimeMaxSec=${plan.resources.wall_seconds}`, "--property=TimeoutStopSec=5",
         `--property=ExecStopPost=/bin/sh -c '${docker} rm -f ${name} >/dev/null 2>&1'`, "--", docker, "start", "--attach", "--interactive", name],
       { env: environment(), stdio: ["pipe", "pipe", "pipe"] });
-      const { messages, observations } = await this.exchange(child, { runId, plan, evaluation, corpus, signal, onObservation, onDiagnostic });
+      const { messages, observations } = await this.exchange(child, { runId, plan, evaluation, corpus, signal, onObservation, onDiagnostic, onRelic, onPrediction });
       result = { evidence_digest: experimentDigest({ evaluation: plan.evaluation.digest, image: this.images[plan.runtime.profile], files, messages,
         ...(hasLatencyMeasurement(evaluation) ? { protocol: EXPERIMENT_TIMED_CORPUS_PROTOCOL, observations } : {}) }) };
     } catch (error) { failure = error; }
@@ -93,9 +101,84 @@ export class ExperimentSandbox {
     if (failure) throw failure;
     return result;
   }
+  // Compiles a candidate in its own container and keeps the one file it hands
+  // over, by the digest of everything that went in. Same isolation as a
+  // measurement (no network, read-only root, unprivileged user, no
+  // capabilities) with two differences a compiler needs: scratch it may
+  // execute from, and more processes. Nothing on the host is writable to it:
+  // the artifact leaves on stdout, capped, and is written by the owner.
+  async build({ runId, plan, files, signal, onDiagnostic }) {
+    const image = this.images[plan.runtime.profile], spec = plan.build;
+    const key = experimentDigest({ image, build: spec, files, memory_mb: plan.resources.memory_mb, cpu_count: plan.resources.cpu_count });
+    const kept = path.join(this.artifactRoot, key), file = path.join(kept, path.basename(spec.artifact));
+    try { await fs.access(file); await fs.utimes(kept, new Date(), new Date()); return { directory: kept, digest: key, reused: true }; } catch { /* Not built yet. */ }
+    const name = `${this.identity(runId)}-build`;
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), `${name}-`));
+    let failure = null, tail = "";
+    const partial = path.join(directory, ".artifact");
+    try {
+      await fs.chmod(directory, 0o755);
+      const payload = path.join(directory, "payload"); await fs.mkdir(payload, { mode: 0o755 });
+      for (const [filename, content] of Object.entries(files)) {
+        const destination = path.join(payload, filename);
+        await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o755 });
+        await fs.writeFile(destination, content, { flag: "wx", mode: 0o444 });
+      }
+      if (signal?.aborted) throw new Error("Cancelled.");
+      await this.command(docker, ["create", "--name", name, "--pull=never", "--network=none", "--read-only", "--user=65534:65534",
+        "--cap-drop=ALL", "--security-opt=no-new-privileges", `--pids-limit=${B.pids}`, `--memory=${plan.resources.memory_mb}m`,
+        `--memory-swap=${plan.resources.memory_mb}m`, `--cpus=${plan.resources.cpu_count}`, "--ipc=private", "--cgroupns=private",
+        `--tmpfs=/tmp:rw,exec,nosuid,nodev,size=${spec.scratch_mb}m`, "--shm-size=8m", "--ulimit=nofile=4096:4096", "--ulimit=core=0:0",
+        "--log-driver=none", "--no-healthcheck", "--init", "--workdir=/payload", "--env=HOME=/tmp", "--env=TMPDIR=/tmp", "--env=CI=1", "--env=NO_COLOR=1",
+        `--env=POSSE_BUILD_ARTIFACT=${spec.artifact}`, `--env=POSSE_BUILD_CPUS=${plan.resources.cpu_count}`,
+        "--mount", `type=bind,src=${payload},dst=/payload,readonly,bind-propagation=rprivate`,
+        // The command's own output is diagnostics; only the artifact goes to stdout.
+        "--entrypoint", "/bin/sh", image, "-c", 'set -e; "$@" 1>&2; cat -- "$POSSE_BUILD_ARTIFACT"', "posse-build", ...spec.command]);
+      if (signal?.aborted) throw new Error("Cancelled.");
+      const child = spawn("/usr/bin/systemd-run", ["--user", "--quiet", "--pipe", "--wait", "--collect", `--unit=${name}`,
+        `--property=RuntimeMaxSec=${spec.wall_seconds}`, "--property=TimeoutStopSec=5",
+        `--property=ExecStopPost=/bin/sh -c '${docker} rm -f ${name} >/dev/null 2>&1'`, "--", docker, "start", "--attach", name],
+      { env: environment(), stdio: ["ignore", "pipe", "pipe"] });
+      await new Promise((resolve, reject) => {
+        let bytes = 0, error = null;
+        const out = createWriteStream(partial, { mode: 0o600 });
+        const stop = reason => { error ||= reason; child.kill("SIGTERM"); };
+        const abort = () => stop(new Error("Cancelled."));
+        signal?.addEventListener("abort", abort, { once: true });
+        const timer = setTimeout(() => stop(new Error(`Build deadline of ${spec.wall_seconds} seconds exceeded.`)), (spec.wall_seconds + 10) * 1000);
+        child.stdout.on("data", chunk => { bytes += chunk.length; if (bytes > B.artifactBytes) stop(new Error(`Build artifact exceeds ${B.artifactBytes} bytes.`)); else out.write(chunk); });
+        child.stderr.on("data", chunk => { tail = (tail + chunk.toString("utf8")).slice(-B.diagnosticBytes); });
+        child.on("error", reject);
+        child.on("close", code => {
+          clearTimeout(timer); signal?.removeEventListener("abort", abort);
+          out.end(() => error ? reject(error) : code !== 0 ? reject(new Error(`Build failed (exit ${code}).`)) : bytes === 0 ? reject(new Error("Build produced an empty artifact.")) : resolve());
+        });
+      });
+      await fs.mkdir(this.artifactRoot, { recursive: true, mode: 0o755 });
+      const staging = await fs.mkdtemp(path.join(this.artifactRoot, ".staging-"));
+      await fs.chmod(staging, 0o755);
+      await fs.copyFile(partial, path.join(staging, path.basename(spec.artifact)));
+      await fs.chmod(path.join(staging, path.basename(spec.artifact)), 0o555);
+      try { await fs.rename(staging, kept); } catch { await fs.rm(staging, { recursive: true, force: true }); }
+      await this.pruneArtifacts();
+    } catch (error) { failure = Object.assign(error, { code: error.code || "experiment_build_failed", diagnostic: tail }); }
+    await this.command("/usr/bin/systemctl", ["--user", "stop", `${name}.service`]).catch(() => {});
+    await this.command(docker, ["rm", "--force", name]).catch(() => {});
+    await fs.rm(directory, { recursive: true, force: true });
+    if (failure) { if (tail) onDiagnostic?.(tail); throw failure; }
+    return { directory: kept, digest: key, reused: false };
+  }
+  async pruneArtifacts() {
+    const entries = [];
+    for (const entry of await fs.readdir(this.artifactRoot)) {
+      const stat = await fs.stat(path.join(this.artifactRoot, entry)).catch(() => null);
+      if (stat?.isDirectory() && /^[a-f0-9]{64}$/.test(entry)) entries.push([entry, stat.mtimeMs]);
+    }
+    for (const [entry] of entries.sort((a, b) => b[1] - a[1]).slice(B.kept)) await fs.rm(path.join(this.artifactRoot, entry), { recursive: true, force: true });
+  }
   // The owner times the entire response boundary, including input transport and
   // first-case startup. The guest can never supply its own elapsed duration.
-  exchange(child, { runId, plan, evaluation, corpus, signal, onObservation, onDiagnostic }) {
+  exchange(child, { runId, plan, evaluation, corpus, signal, onObservation, onDiagnostic, onRelic, onPrediction }) {
     const timed = hasLatencyMeasurement(evaluation), messages = [], observations = [];
     return new Promise((resolve, reject) => {
       let bytes = 0, buffer = '', error = null, pending = null, next = 0, advance = null, processing = false, closed = false, receivedAt;
@@ -121,6 +204,9 @@ export class ExperimentSandbox {
       const consume = (line, received) => {
         if (!line.trim()) return;
         const message = JSON.parse(line);
+        // A run relic is feedback beside the evidence: it is neither a prediction
+        // nor part of the evidence digest, and a bad one cannot fail the run.
+        if (message && typeof message.relic === 'string') { try { onRelic?.(message); } catch { /* Dropped. */ } return; }
         let measurement;
         if (timed) {
           if (!pending || message.case_id !== pending.id) throw new Error('Unsolicited or out-of-order prediction.');
@@ -130,6 +216,7 @@ export class ExperimentSandbox {
         const observation = scorePrediction(evaluation, message, measurement);
         if (messages.some(item => item.case_id === message.case_id)) throw new Error('Duplicate prediction.');
         messages.push(message); observations.push(observation); onObservation(observation);
+        try { onPrediction?.(message); } catch { /* The returned-answer relic is optional. */ }
       };
       child.stdout.setEncoding('utf8');
       child.stdout.on('data', chunk => {

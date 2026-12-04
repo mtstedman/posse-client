@@ -1,4 +1,5 @@
 import { decisionTables } from "./agent-context.js";
+import { iterationsUsed } from './sweeps.js';
 import { groupReport } from "./case-groups.js";
 import { EXPERIMENT_CAMPAIGN_REPORT_SCHEMA } from "../../../catalog/experiments.js";
 
@@ -21,12 +22,12 @@ export function campaignReport(c) {
     decision_tables: decisionTables(c, c.iterations.length || 1),
     iterations: c.iterations.map(row => {
       const live = c.active_run && !c.active_run.baseline && row.status === "running" ? c.active_run.progress : null;
-      return { number: row.number, status: row.status, ...(row.field_summary ? { field_summary: row.field_summary } : {}), ...(row.split ? { split: row.split } : {}), snapshot_digest: row.snapshot_digest,
+      return { number: row.number, status: row.status, hypothesis: row.hypothesis, ...(row.field_summary ? { field_summary: row.field_summary } : {}), ...(row.split ? { split: row.split } : {}), snapshot_digest: row.snapshot_digest,
         decision: row.decision?.value ?? (row.status === "completed" ? "pending" : "none"), iteration_passed: row.assessment?.iteration_passed ?? null, goal_reached: row.assessment?.goal_reached ?? null,
         ...(row.assessment?.tradeoff ? { acceptance_reason: row.assessment.reason, tradeoff: row.assessment.tradeoff } : {}),
         ...(row.assessment?.holdout ? { acceptance_reason: row.assessment.reason, holdout: row.assessment.holdout } : {}),
         ...(row.assessment?.groups ? { acceptance_reason: row.assessment.reason, group_guard: row.assessment.groups } : {}),
-        ...(row.unchanged_scores ? { unchanged_scores: true } : {}),
+        ...(row.unchanged_scores ? { unchanged_scores: true } : {}), ...(row.unchanged_outputs ? { no_effect: true } : {}),
         ...(row.build ? { build: row.build } : {}),
         percent_complete: live?.percent_complete ?? (row.status === "completed" ? 100 : null),
         values: Object.fromEntries(c.plan.metrics.map(metric => [metric.id, row.metrics?.[metric.id] ?? live?.metrics.find(item => item.id === metric.id)?.current ?? null])) };
@@ -42,7 +43,7 @@ function agentAssessment({ groups: _groups, ...assessment }) { return assessment
 export function campaignProgress(c) {
   const live = c.active_run?.progress;
   const latest = c.iterations.at(-1);
-  return { campaign_id: c.id, revision: c.revision, state: c.state, iterations_used: c.iterations.length, max_iterations: c.plan.max_iterations,
+  return { campaign_id: c.id, revision: c.revision, state: c.state, iterations_used: iterationsUsed(c), max_iterations: c.plan.max_iterations,
     run_id: c.active_run?.id ?? null, baseline_run: c.active_run?.baseline ?? false,
     percent_complete: live?.percent_complete ?? null, measurements_stale: live?.measurements_stale ?? false,
     observed_at: live?.observed_at ?? null, last_decision: latest?.decision?.value ?? null,

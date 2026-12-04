@@ -11,10 +11,16 @@ export function assessExperimentImprovement(plan, baseline, current, startingBas
   if (Number.isFinite(before) && Number.isFinite(after) && primary.id !== EXPERIMENT_LATENCY_METRIC) {
     // A gain on the cases the agents could study must not cost the cases they could not.
     const change = primary.direction === "higher" ? after - before : before - after;
-    result = { ...result, holdout: { primary_improvement: change, passed: change >= 0 },
-      ...(result.iteration_passed && change < 0 ? { iteration_passed: false, reason: "holdout_regressed" } : {}) };
+    // With a declared share, a held-out loss is weighed against the net gain,
+    // both counted in cases, so a large gain is not lost to one hidden case.
+    const share = plan.holdout?.gain_share, gain = result.primary_improvement;
+    const weighed = share !== undefined && primary.aggregation === "mean" && Number.isFinite(gain) && holdout.cases > 0 && holdout.total_cases > 0;
+    const allowance = weighed ? share * Math.max(0, gain) * holdout.total_cases / holdout.cases : 0;
+    const passed = change >= 0 || (weighed && -change <= allowance);
+    result = { ...result, holdout: { primary_improvement: change, passed, ...(weighed ? { allowed_regression: allowance } : {}) },
+      ...(result.iteration_passed && !passed ? { iteration_passed: false, reason: "holdout_regressed" } : {}) };
   }
-  const guard = groupGuard(plan, primary, groups);
+  const guard = groupGuard(plan, primary, groups, startingBaseline, current);
   // A better mean must not hide one group collapsing.
   if (guard) result = { ...result, groups: guard, ...(result.iteration_passed && !guard.passed ? { iteration_passed: false, reason: "group_regressed" } : {}) };
   return result;
@@ -22,22 +28,33 @@ export function assessExperimentImprovement(plan, baseline, current, startingBas
 
 // Anchored to the starting baseline, like the tradeoff caps, so small group
 // losses cannot accumulate across accepted iterations.
-function groupGuard(plan, primary, groups) {
+function groupGuard(plan, primary, groups, startingBaseline, current) {
   const policy = plan.acceptance?.groups;
   if (!policy || !groups?.start || !groups?.current || primary.id === EXPERIMENT_LATENCY_METRIC) return null;
   const start = new Map(groups.start.rows.map(row => [row[0], row]));
+  const total = groups.current.total_cases, from = startingBaseline?.[primary.id], to = current?.[primary.id];
+  const gain = Number.isFinite(from) && Number.isFinite(to) ? (primary.direction === "higher" ? to - from : from - to) : NaN;
+  const budget = policy.gain_share !== undefined && primary.aggregation === "mean" && total > 0 && Number.isFinite(gain)
+    ? policy.gain_share * Math.max(0, gain) * total : null;
+  const forgiven = [];
   const rows = groups.current.rows.map(row => {
     const first = start.get(row[0]);
     if (!first || !Number.isFinite(first[3]) || !Number.isFinite(row[3])) return null;
     // Compare original values so an exact decimal cap is not lost to subtraction rounding.
     const limit = first[3] + (primary.direction === "higher" ? -1 : 1) * policy.max_regression;
     const within = primary.direction === "higher" ? row[3] >= limit : row[3] <= limit;
-    return within ? null : { group: row[0], cases: row[1], starting: first[3], current: row[3],
-      regression: primary.direction === "higher" ? first[3] - row[3] : row[3] - first[3] };
+    if (within) return null;
+    const regression = primary.direction === "higher" ? first[3] - row[3] : row[3] - first[3];
+    // A loss past the cap is weighed against the net gain since the starting
+    // baseline, both counted in cases, unless the group itself collapsed.
+    const collapsed = policy.collapse_share !== undefined && regression > policy.collapse_share * Math.abs(first[3]);
+    if (budget !== null && !collapsed && regression * row[1] <= budget) { forgiven.push({ group: row[0], cases: row[1], regression }); return null; }
+    return { group: row[0], cases: row[1], starting: first[3], current: row[3], regression, ...(collapsed ? { collapsed: true } : {}) };
   }).filter(Boolean).sort((a, b) => b.regression - a.regression);
   const enforced = rows.filter(row => row.cases >= policy.min_cases), small = rows.filter(row => row.cases < policy.min_cases);
   return { metric: primary.id, max_regression: policy.max_regression, min_cases: policy.min_cases, passed: !enforced.length,
-    regressed: enforced.slice(0, 16), ...(small.length ? { unenforced: small.slice(0, 16) } : {}) };
+    regressed: enforced.slice(0, 16), ...(small.length ? { unenforced: small.slice(0, 16) } : {}),
+    ...(budget !== null ? { gain_share: policy.gain_share, allowed_case_loss: budget, ...(forgiven.length ? { within_gain: forgiven.slice(0, 16) } : {}) } : {}) };
 }
 
 function assess(plan, baseline, current, startingBaseline) {

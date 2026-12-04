@@ -18,7 +18,7 @@ async function save(filename, value) {
 // case-results takes which run: latest (default), accepted or baseline.
 export async function workspaceExperimentCommand(action, directory, { request = isolatedOwnerRequest, which = 'latest' } = {}) {
   if (!EXPERIMENT_WORKSPACE_ACTIONS.includes(action)) throw new Error('Unsupported workspace command.');
-  if (!CORPUS_RESULT_SELECTORS.includes(which) || (which !== 'latest' && action !== 'case-results')) throw new Error('Select latest, accepted, or baseline case results.');
+  if (!CORPUS_RESULT_SELECTORS.includes(which) || (which !== 'latest' && !['case-results', 'relics'].includes(action))) throw new Error('Select latest, accepted, or baseline case results.');
   directory = path.resolve(directory);
   if (await fs.realpath(directory) !== directory) throw new Error('Workspace must not contain symlinks.');
   const manifest = await privateJson(path.join(directory, 'workspace.json'));
@@ -34,7 +34,7 @@ export async function workspaceExperimentCommand(action, directory, { request = 
     let receipt;
     try { receipt = await privateJson(path.join(directory, 'launch-receipt.json')); }
     catch (error) { if (error.code === 'ENOENT') throw new Error('Launch this workspace first. Replaying launch safely recovers a missing receipt.'); throw error; }
-    args = { id: receipt.id, ...(action === 'case-results' ? { which } : {}) };
+    args = { id: receipt.id, ...(['case-results', 'relics'].includes(action) ? { which } : {}) };
     if (action === 'integrate') args = await integrationRequest(directory, manifest, launch, receipt.id, request);
   }
   const result = await request(manifest.owner, `experiment.${action === 'status' ? 'report' : action.replaceAll('-', '_')}`, args);

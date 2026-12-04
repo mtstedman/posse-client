@@ -2,6 +2,7 @@
 import { readonlySet } from "../readonly-collections.js";
 
 import { INTERNAL_ATLAS_SURFACE_ACTIONS } from "../internal-tools.js";
+import { EXPERIMENT_AGENT_READ_TOOLS, EXPERIMENT_AGENT_ROLE_VALUES } from "../experiment-roles.js";
 
 export const HIDDEN_ATLAS_SURFACE_ACTIONS = Object.freeze(readonlySet([
   ...INTERNAL_ATLAS_SURFACE_ACTIONS,
@@ -124,6 +125,11 @@ export const TOOL_ROLE_LIBRARY = Object.freeze({
     // use, and this empty contract keeps that boundary true at the CLI layer.
     model_pass: Object.freeze({ read: [], write: [] }),
     preflight: Object.freeze({ read: [], write: [] }),
+    // Experiment roles read the workspace their run attaches and nothing
+    // else; there is no write lane to select.
+    ...Object.fromEntries(EXPERIMENT_AGENT_ROLE_VALUES.map((role) => [role, Object.freeze({
+      read: EXPERIMENT_AGENT_READ_TOOLS, write: EXPERIMENT_AGENT_READ_TOOLS,
+    })])),
     default: Object.freeze({
       read: ["read_file", "list_files", "search_files", "git_history", "inspect_file", "hash_file"],
       write: ["read_file", "list_files", "search_files", "git_history", "inspect_file", "hash_file", "write_file", "edit_file", "bash"],

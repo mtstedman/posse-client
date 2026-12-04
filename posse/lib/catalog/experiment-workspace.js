@@ -3,7 +3,7 @@ import { EXPERIMENT_RUNNER_ROLES, EXPERIMENT_DIAGNOSTIC_ROLE, EXPERIMENT_NUMERIC
 
 export const EXPERIMENT_WORKSPACE_SCHEMA = 'posse.experiment.workspace.v1';
 export const EXPERIMENT_INIT_FIELDS = ['name', 'artifact', 'setup', 'evaluation', 'corpus', 'image', 'runtime_path', 'trunk_branch', 'mapping', 'checks', 'prepare', 'integrate'];
-export const EXPERIMENT_WORKSPACE_ACTIONS = ['launch', 'status', 'progress', 'stop', 'case-results', 'integrate'];
+export const EXPERIMENT_WORKSPACE_ACTIONS = ['launch', 'status', 'progress', 'stop', 'case-results', 'relics', 'integrate'];
 // A workspace owner with nothing in flight for this long stops; any later
 // workspace command starts it again.
 export const EXPERIMENT_OWNER_IDLE_EXIT_SECONDS = 1800;

@@ -731,16 +731,24 @@ export function resolveExplicitImageConverters() {
   return found;
 }
 
-function explicitConverterArgs(converter, format, srcPath, destPath) {
+function explicitConverterArgs(converter, format, srcPath, destPath, transform = null) {
+  const region = transform?.region, maxSide = transform?.maxSide;
   // Both run strict: a truncated or corrupt image fails instead of landing in
   // the output half grey.
   if (converter === "magick" || converter === "convert") {
     // `coder:path[0]` pins the decoder and reads only the first frame.
-    return ["-regard-warnings", `${IMAGEMAGICK_INPUT_CODERS[format]}:${srcPath}[0]`, "-interlace", "none", `PNG32:${destPath}`];
+    return ["-regard-warnings", `${IMAGEMAGICK_INPUT_CODERS[format]}:${srcPath}[0]`,
+      ...(region ? ["-crop", `${region[2]}x${region[3]}+${region[0]}+${region[1]}`, "+repage"] : []),
+      ...(maxSide ? ["-resize", `${maxSide}x${maxSide}>`] : []),
+      "-interlace", "none", `PNG32:${destPath}`];
   }
   return [
     "-nostdin", "-hide_banner", "-loglevel", "error", "-protocol_whitelist", "file", "-xerror",
     "-err_detect", "explode", "-f", FFMPEG_INPUT_DEMUXERS[format], "-i", `file:${srcPath}`,
+    ...(region || maxSide ? ["-vf", [
+      ...(region ? [`crop=${region[2]}:${region[3]}:${region[0]}:${region[1]}`] : []),
+      ...(maxSide ? [`scale=w='min(${maxSide},iw)':h='min(${maxSide},ih)':force_original_aspect_ratio=decrease`] : []),
+    ].join(",")] : []),
     "-frames:v", "1", "-an", "-f", "image2", "-update", "1", "-c:v", "png", "-pix_fmt", "rgba",
     "-y", `file:${destPath}`,
   ];
@@ -773,7 +781,9 @@ function runConverter(command, args, { cwd, timeoutMs }) {
  * @param {string} srcPath
  * @param {string} destPath
  * @param {"png"|"jpeg"|"webp"|"gif"} format
- * @param {{ converters: string[], cwd: string, timeoutMs?: number }} options
+ * @param {{ converters: string[], cwd: string, timeoutMs?: number, transform?: { region?: number[], maxSide?: number } | null }} options
+ *   transform cuts an integer source-pixel region [x, y, width, height] and/or
+ *   shrinks the result to fit maxSide; both are harness-validated numbers.
  *   timeoutMs bounds the whole converter chain; each run also stops at
  *   IMAGE_CONVERTER_TIMEOUT_MS.
  * @returns {Promise<{ ok: boolean, converter?: string, error?: string }>}
@@ -782,6 +792,7 @@ export async function convertImageFileToPngExplicit(srcPath, destPath, format, {
   converters,
   cwd,
   timeoutMs = IMAGE_CONVERTER_TIMEOUT_MS,
+  transform = null,
 }) {
   if (!IMAGEMAGICK_INPUT_CODERS[format]) return { ok: false, error: `unsupported input format ${format}` };
   if (!Array.isArray(converters) || converters.length === 0) {
@@ -796,7 +807,7 @@ export async function convertImageFileToPngExplicit(srcPath, destPath, format, {
       break;
     }
     try { fs.rmSync(destPath, { force: true }); } catch { /* best effort */ }
-    const result = await runConverter(converter, explicitConverterArgs(converter, format, srcPath, destPath), {
+    const result = await runConverter(converter, explicitConverterArgs(converter, format, srcPath, destPath, transform), {
       cwd,
       timeoutMs: Math.min(remaining, IMAGE_CONVERTER_TIMEOUT_MS),
     });

@@ -2,7 +2,7 @@ import { EXPERIMENT_SKILLS_SCHEMA } from './experiment-skills.js';
 import { EXPERIMENT_CANDIDATE_CHECKS_SCHEMA } from './experiment-candidate-checks.js';
 import { EXPERIMENT_BUDGET_SCHEMA } from './experiment-budget.js';
 import { EXPERIMENT_INIT_DEFAULTS } from './experiment-workspace.js';
-import { EXPERIMENT_SETUP_SCHEMA, EXPERIMENT_PLAN_JSON_SCHEMA, EXPERIMENT_RUNNER_ROLES, EXPERIMENT_DIAGNOSTIC_ROLE, experimentPlanExample } from "./experiments.js";
+import { EXPERIMENT_DIRECT_EDIT_LIMITS, EXPERIMENT_SANDBOX_LIMITS, EXPERIMENT_SETUP_SCHEMA, EXPERIMENT_PLAN_JSON_SCHEMA, EXPERIMENT_SWEEP_LIMITS, EXPERIMENT_RUNNER_ROLES, EXPERIMENT_DIAGNOSTIC_ROLE, experimentPlanExample } from "./experiments.js";
 import { AGENT_REASONING_EFFORTS } from "./agent.js";
 
 import { EXPERIMENT_INTEGRATION_SCHEMA } from "./experiment-integration.js";
@@ -10,9 +10,23 @@ import { EXPERIMENT_INTEGRATION_SCHEMA } from "./experiment-integration.js";
 const object = properties => ({ type: "object", additionalProperties: false, required: Object.keys(properties), properties });
 const text = maxLength => ({ type: "string", minLength: 1, maxLength });
 const count = maximum => ({ type: "integer", minimum: 1, maximum });
-export const EXPERIMENT_SOURCE_LIMITS = Object.freeze({ searchBytes: 8192, contextBytes: 16384, workingSetBytes: 32768, pinnedBytes: 4096, batchItems: 8, lookupTurns: 12, lookupNudgeRemaining: 3, results: 20, targets: 8, cachedFiles: 128, history: 8 });
+export const EXPERIMENT_SOURCE_LIMITS = Object.freeze({ searchBytes: 8192, contextBytes: 16384, workingSetBytes: 32768, pinnedBytes: 4096, preloadBytes: 12288, batchItems: 8, lookupTurns: 12, lookupNudgeRemaining: 3, results: 20, targets: 8, cachedFiles: 128, history: 8 });
 export const EXPERIMENT_SOURCE_FALLBACKS = Object.freeze({ UNSUPPORTED: "unsupported_language", UNAVAILABLE: "parser_unavailable", FAILED: "parser_failed", NO_SYMBOL: "no_symbol_match" });
-export const EXPERIMENT_IDEA_LIMITS = Object.freeze({ lookups: 4, failedPreparations: 3, proposals: 5 });
+// failedPreparations in a row bring pressure on the idea role, not the end of
+// the run; failedRounds such rounds in a row end it.
+export const EXPERIMENT_IDEA_LIMITS = Object.freeze({ lookups: 4, failedPreparations: 3, failedRounds: 2, proposals: 5 });
+// A limit reached while a candidate is being prepared or measured lets that
+// candidate finish: up to factor times each usage limit, and graceSeconds
+// past the deadline beyond the plan's own build and measurement time.
+// One model call may take this long before it is abandoned like a declined request; calls slower than
+// `slowSeconds` are listed in the runner status.
+export const EXPERIMENT_CALL_LIMITS = Object.freeze({ seconds: 1200, slowSeconds: 240, kept: 8 });
+export const EXPERIMENT_NO_EFFECT_KEPT = 6;
+export const EXPERIMENT_BUDGET_GRACE = Object.freeze({ factor: 1.25, graceSeconds: 600 });
+// Lookups past a role's allowance stay possible under pressure for this share
+// of the allowance before the lookup tools are withdrawn.
+export const EXPERIMENT_LOOKUP_OVERTIME = 0.5;
+export const EXPERIMENT_LOOKUP_RULE = "Each lookup turn sends this whole context again and uses one of your turns. Decide everything you still need first, then ask for all of it in ONE test.lookup_batch (several reads and searches together). A single test.read or test.search is right only when exactly one thing is missing. Never ask for lines listed in source_held.";
 export const EXPERIMENT_IDEA_EXHAUSTED = "idea_attempts_exhausted";
 // Diagnosis runs before the first idea and after every measured result. Its
 // lookups are capped separately so one diagnosis stays a few calls, not a
@@ -58,13 +72,19 @@ export function experimentSetupContract() {
 
 const toolText = { type: "string", minLength: 1, maxLength: 4000 };
 const hypothesis = { ...toolText, description: "Lead with one concise sentence naming the concrete change and expected effect. Omit workflow recaps and claimed check results." };
-export const EXPERIMENT_CANDIDATE_TOOL = { name: "test.submit_candidate", description: "Compatibility option for edits unsuitable for targeted replacements. Return only changed declared files and their hypothesis. Prefer test.submit_patch to avoid emitting unchanged source.", parameters: object({ changes: { type: "object", additionalProperties: { type: "string" } }, hypothesis }) };
-export const EXPERIMENT_PATCH_TOOL = { name: "test.submit_patch", description: "Submit small exact replacements against the accepted files. Each nonempty before span must match exactly once, in order. Use an empty before string only to fill an empty declared file; this can be combined with ordinary edits. Prefer this over repeating a large file.", parameters: object({
-  edits: { type: "array", minItems: 1, maxItems: 32, items: object({ path: { type: "string", minLength: 1, maxLength: 240 }, before: { type: "string", maxLength: 262144 }, after: { type: "string", maxLength: 262144 } }) }, hypothesis,
-}) };
+const optional = (schema, ...names) => ({ ...schema, required: schema.required.filter(name => !names.includes(name)) });
+const sweepLabel = { type: "string", minLength: 1, maxLength: EXPERIMENT_SWEEP_LIMITS.labelChars, description: "The value this variant uses, as given in sweep.values." };
+const sweepVariants = "Only when the context carries sweep: the same edit once per further value in sweep.values, each complete against the same source as the main edit and differing from it only in that value. The main edit uses the first value.";
+export const EXPERIMENT_CANDIDATE_TOOL = { name: "test.submit_candidate", description: "Compatibility option for edits unsuitable for targeted replacements. Return only changed declared files and their hypothesis. Prefer test.submit_patch to avoid emitting unchanged source.", parameters: optional(object({ changes: { type: "object", additionalProperties: { type: "string" } }, hypothesis,
+  variants: { type: "array", maxItems: EXPERIMENT_SWEEP_LIMITS.values - 1, description: sweepVariants, items: object({ label: sweepLabel, changes: { type: "object", additionalProperties: { type: "string" } } }) } }), "variants") };
+const patchEdits = { type: "array", minItems: 1, maxItems: 32, items: object({ path: { type: "string", minLength: 1, maxLength: 240 }, before: { type: "string", maxLength: 262144 }, after: { type: "string", maxLength: 262144 } }) };
+export const EXPERIMENT_PATCH_TOOL = { name: "test.submit_patch", description: "Submit small exact replacements against the accepted files. Each nonempty before span must match exactly once, in order. Use an empty before string only to fill an empty declared file; this can be combined with ordinary edits. Prefer this over repeating a large file.", parameters: optional(object({
+  edits: patchEdits, hypothesis,
+  variants: { type: "array", maxItems: EXPERIMENT_SWEEP_LIMITS.values - 1, description: sweepVariants, items: object({ label: sweepLabel, edits: patchEdits }) },
+}), "variants") };
 export const EXPERIMENT_DECLINE_TOOL = { name: "test.decline_candidate", description: "Decline this preparation when source evidence is insufficient or no supported improvement is available. Return a concise reason; never invent an unsafe edit to satisfy a lookup limit.", parameters: object({ reason: toolText }) };
 export const EXPERIMENT_REVIEW_TOOL = { name: "test.review_candidate", description: "Review whether the proposed general change follows the approved plan and can be tested. This does not score the candidate.", parameters: object({ approved: { type: "boolean" }, reason: toolText }) };
-export const EXPERIMENT_READ_TOOL = { name: "test.read", description: "Read a bounded range of a declared accepted or candidate payload file. Use when a diff is truncated or additional source context is needed.", parameters: object({
+export const EXPERIMENT_READ_TOOL = { name: "test.read", description: "Read a bounded range of a declared accepted or candidate payload file. One range only: when two or more ranges or searches are needed, use test.lookup_batch instead, in one turn.", parameters: object({
   path: { type: "string", minLength: 1, maxLength: 240 }, version: { enum: ["accepted", "candidate"] }, start_line: count(1000000), line_count: count(200),
 }) };
 export const EXPERIMENT_SEARCH_TOOL = { name: "test.search", description: "Find declarations or literal source anchors only in the declared snapshot. Returns file digests and line ranges for test.read and targeted test.prepare. Uses Atlas buffer parsing when available, with explicit lexical fallback. No host repository search.", parameters: {
@@ -73,9 +93,18 @@ export const EXPERIMENT_SEARCH_TOOL = { name: "test.search", description: "Find 
     limit: count(EXPERIMENT_SOURCE_LIMITS.results), offset: { type: "integer", minimum: 0, maximum: 1000000 },
   },
 } };
-export const EXPERIMENT_LOOKUP_BATCH_TOOL = { name: "test.lookup_batch", description: "After checking prefetch, fetch up to eight independent missing source ranges or symbol searches in one turn. Snapshot-only test.read/test.search operations; no arbitrary tools or repository access. Results preserve request order and per-item errors under one byte cap. Use individual reads for truncated ranges requiring more detail.", parameters: object({
+export const EXPERIMENT_LOOKUP_BATCH_TOOL = { name: "test.lookup_batch", description: "The default way to look anything up: after checking what you already hold, fetch every missing source range and symbol search (up to eight) in one turn instead of one per turn. Snapshot-only test.read/test.search operations; no arbitrary tools or repository access. Results preserve request order and per-item errors under one byte cap. Use individual reads for truncated ranges requiring more detail.", parameters: object({
   requests: { type: "array", minItems: 1, maxItems: EXPERIMENT_SOURCE_LIMITS.batchItems, items: { oneOf: [EXPERIMENT_READ_TOOL, EXPERIMENT_SEARCH_TOOL].map(tool => object({ name: { const: tool.name }, arguments: tool.parameters })) } },
 }) };
+// A role with further read-only lookups (case scores, case lists, relic
+// listings) may batch those with its source reads. Image results stay single.
+export function experimentLookupBatchTool(tools = []) {
+  if (!tools.length) return EXPERIMENT_LOOKUP_BATCH_TOOL;
+  const items = [EXPERIMENT_READ_TOOL, EXPERIMENT_SEARCH_TOOL, ...tools].map(tool => object({ name: { const: tool.name }, arguments: tool.parameters }));
+  return { ...EXPERIMENT_LOOKUP_BATCH_TOOL,
+    description: `After checking what you already hold, fetch up to eight independent lookups in one turn: test.read, test.search, ${tools.map(tool => tool.name).join(", ")}. Batch whenever more than one lookup is needed; each batch costs one lookup turn. Results preserve request order and per-item errors under one byte cap. Image views cannot be batched.`,
+    parameters: { ...EXPERIMENT_LOOKUP_BATCH_TOOL.parameters, properties: { ...EXPERIMENT_LOOKUP_BATCH_TOOL.parameters.properties, requests: { type: "array", minItems: 1, maxItems: EXPERIMENT_SOURCE_LIMITS.batchItems, items: { oneOf: items } } } } };
+}
 // Each role retains only its own concise facts, never an editor/reviewer transcript.
 for (const tool of [EXPERIMENT_READ_TOOL, EXPERIMENT_SEARCH_TOOL, EXPERIMENT_LOOKUP_BATCH_TOOL]) {
   tool.parameters.properties.notes = { type: "string", maxLength: 1200, description: "Replace concise working notes: verified interface facts and remaining uncertainty. Notes survive source eviction within this role only." };
@@ -83,6 +112,10 @@ for (const tool of [EXPERIMENT_READ_TOOL, EXPERIMENT_SEARCH_TOOL, EXPERIMENT_LOO
 const prepareParameters = object({ instructions: toolText, targets: { type: "array", minItems: 1, maxItems: EXPERIMENT_SOURCE_LIMITS.targets, items: object({
   path: text(240), sha256: { type: "string", pattern: "^[a-f0-9]{64}$" }, start_line: count(1000000), line_count: count(200), change: text(400),
 }) } });
+prepareParameters.properties.sweep_values = { type: "array", minItems: 2, maxItems: EXPERIMENT_SWEEP_LIMITS.values, uniqueItems: true, items: { type: "string", minLength: 1, maxLength: EXPERIMENT_SWEEP_LIMITS.labelChars },
+  description: "Only where the context offers sweeps: values of the one setting this idea changes, most promising first. Each is measured as its own candidate for the cost of one iteration." };
+prepareParameters.properties.set = { type: "array", minItems: 1, maxItems: EXPERIMENT_DIRECT_EDIT_LIMITS.keys, items: object({ path: text(240), key: text(EXPERIMENT_DIRECT_EDIT_LIMITS.keyChars), value: { type: "string", minLength: 1, maxLength: EXPERIMENT_DIRECT_EDIT_LIMITS.valueChars } }, ["path", "key", "value"]),
+  description: "Only where the context offers direct edits: the complete change, as new values for top-level keys of an editable JSON file. value is JSON text (0.6, false, \"name\"). The harness applies it exactly and no writer is called, so give it whenever the idea is only a change of settings. With sweep_values, name one key; the sweep values are its values." };
 prepareParameters.required = ["instructions"];
 export const EXPERIMENT_PROPOSALS_TOOL = { name: "test.propose_batch", description: "Queue up to five ranked, independent improvement briefs against the current accepted snapshot. Each proposal requires structured targets with current file digests and exact line ranges for writer prefetch. Include an editable file; read-only dependencies may accompany it without gaining edit permission; naming locations only in prose is insufficient. Supply intent, never code or a proposed diff. Rejection advances the queue; acceptance invalidates it. Use fewer ideas when evidence or remaining iterations do not justify five.", parameters: object({
   proposals: { type: "array", minItems: 1, maxItems: EXPERIMENT_IDEA_LIMITS.proposals, items: { ...prepareParameters, required: ["instructions", "targets"] } },
@@ -90,16 +123,16 @@ export const EXPERIMENT_PROPOSALS_TOOL = { name: "test.propose_batch", descripti
 // The same queue under diagnosis: entries survive an acceptance and are
 // triaged on measured evidence instead of being discarded or blindly kept.
 export const EXPERIMENT_DIAGNOSED_PROPOSALS_TOOL = { ...EXPERIMENT_PROPOSALS_TOOL,
-  description: "Queue up to five ranked, independent improvement briefs, each tied to the diagnosis findings it addresses. Each proposal requires structured targets with current file digests and exact line ranges for writer prefetch. Include an editable file; read-only dependencies may accompany it without gaining edit permission; naming locations only in prose is insufficient. Supply intent, never code or a proposed diff. New briefs join the existing queue; after every measured result a diagnosis keeps, reorders, amends or drops queued briefs. Do not repeat or vary an idea the graveyard already disproved.",
-  parameters: object({ proposals: { type: "array", minItems: 1, maxItems: EXPERIMENT_IDEA_LIMITS.proposals, items: { ...prepareParameters,
+  description: "Queue up to five ranked, independent improvement briefs, each tied to the diagnosis findings it addresses. Each proposal requires structured targets with current file digests and exact line ranges for writer prefetch. Include an editable file; read-only dependencies may accompany it without gaining edit permission; naming locations only in prose is insufficient. Supply intent, never code or a proposed diff. New briefs join the existing queue; after every measured result a diagnosis keeps, reorders, amends or drops queued briefs. Do not repeat or vary an idea the graveyard already disproved. When ideas are already queued and you have nothing new that differs from them, submit an empty list: the queue then continues unchanged.",
+  parameters: object({ proposals: { type: "array", minItems: 0, maxItems: EXPERIMENT_IDEA_LIMITS.proposals, items: { ...prepareParameters,
     properties: { ...prepareParameters.properties, addresses: { type: "array", minItems: 1, maxItems: 4, uniqueItems: true, items: count(EXPERIMENT_DIAGNOSIS_LIMITS.findings), description: "Ids of the diagnosis findings this brief addresses. Required once a diagnosis is present." } },
     required: ["instructions", "targets"] } } }) };
 const finding = object({
   category: { ...text(300), description: "A general failure pattern. Never a case position, coordinate, resource name or answer value." },
-  cases: { type: "integer", minimum: 0, maximum: 1000, description: "Studied cases showing this pattern." },
+  cases: { type: "integer", minimum: 0, maximum: EXPERIMENT_SANDBOX_LIMITS.cases, description: "Studied cases showing this pattern." },
   groups: { type: "array", maxItems: 16, items: text(128), description: "Declared groups where it occurs; empty when no groups are declared." },
   evidence: { ...text(600), description: "What was measured or viewed that shows it: counts, scores, groups." },
-  reachable: { enum: ["yes", "no", "unknown"], description: "Whether an edit to the declared editable files can reach this failure, judged from their source and instructions." },
+  reachable: { enum: ["yes", "no", "unknown"], description: "Can editing the declared editable files fix this failure? yes: an edit there can change the behaviour that causes it. no: the cause lies outside them, such as fixed input data, read-only code or information the program never receives. unknown: the source and evidence do not settle it." },
 });
 const triage = { ...object({ id: count(1000000), action: { enum: ["keep", "amend", "drop"] }, reason: text(400),
   evidence_iteration: { ...count(1000), description: "Required for drop: the measured iteration whose result disproves this idea." },
@@ -111,8 +144,8 @@ export const EXPERIMENT_DIAGNOSIS_TOOL = { name: "test.diagnosis", description: 
   order: { type: "array", maxItems: EXPERIMENT_DIAGNOSIS_LIMITS.queue, uniqueItems: true, items: count(1000000), description: "Kept queue ids, best first." },
   needs_ideas: { type: "boolean", description: "True when the queue is empty or a finding has no queued idea addressing it." },
 }), required: ["findings", "needs_ideas"] } };
-export const EXPERIMENT_CASE_SCORES_TOOL = { name: "test.case_scores", description: "Page per-case scores on the cases you may study: the latest measured version beside the version it was compared with, per-field scores and declared group tags. No labels, expected answers or held-out cases. Pass case_index to the corpus inspection tools to view a case.", parameters: { ...object({
-  order: { enum: ["worst", "changed", "index"] }, group: text(128), offset: { type: "integer", minimum: 0, maximum: 1000 },
+export const EXPERIMENT_CASE_SCORES_TOOL = { name: "test.case_scores", description: "Page per-case scores on the cases you may study: the latest measured version beside the version it was compared with, per-field scores and declared group tags. Every page also carries summary: per declared group, how many studied cases score zero, partly or fully, how many improved or regressed against the compared version and, where the scorer counts returned items, how many of the cases below a full score returned nothing. returned is the number of items the candidate itself returned per set or object field. No labels, expected answers, expected counts or held-out cases. Pass case_index to the corpus inspection tools to view a case.", parameters: { ...object({
+  order: { enum: ["worst", "changed", "index"] }, group: text(128), offset: { type: "integer", minimum: 0, maximum: EXPERIMENT_SANDBOX_LIMITS.cases },
 }), required: ["order"] } };
 export const EXPERIMENT_RUNNER_TOOLS = [
   { name: "test.prepare", description: "Dispatch the writer and independent assessor, then stage the reviewed candidate. Prefer a concise edit brief with optional targets from test.search/read: current file digest, line range, and intended change. Targets must include an editable file and may include read-only dependencies for prefetch; they never expand edit permission. Consumes one iteration only after review passes.", parameters: prepareParameters },

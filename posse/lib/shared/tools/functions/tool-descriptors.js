@@ -10,6 +10,7 @@ import { TOOL_GIT_HISTORY } from "../../../catalog/tools/git-history.js";
 import { atlasBackendLabel } from "../../../domains/integrations/functions/atlas-label.js";
 import { atlasDescriptorSchemaForAction } from "../../../domains/atlas/functions/v2/contracts/tool-schemas.js";
 import { TOOL_CUSTOM_TOOLS } from "../../../catalog/custom-tools.js";
+import { EXPERIMENT_AGENT_READ_TOOLS, isExperimentAgentRole } from "../../../catalog/experiment-roles.js";
 import { TOOL_ATTACHMENT_BY_PROVIDER } from "../../../catalog/tool-surface/provider-attachments.js";
 import { getToolBatchingClass, TOOL_BATCHING_CLASSES } from "../../../catalog/tool-surface/batching.js";
 import { projectAgentToolDefinition, projectAgentToolSchema } from "./agent-schema.js";
@@ -660,6 +661,7 @@ export function roleUsesDeterministicReadMcp(role) {
     || role === "artificer"
     || role === "assessor"
     || role === "researcher"
+    || isExperimentAgentRole(role)
     // Coordination-only agents still receive an MCP gate dependency. Their
     // role contract is intentionally empty; attachment is not authorization.
     || role === "preflight";
@@ -696,6 +698,9 @@ export function getDeterministicMcpToolNames(role, {
   if (role === "subagent") return ["sub_agent_next_input", "agent_handoff"];
   if (!roleUsesDeterministicReadMcp(role)) return [];
   if (role === "preflight") return [];
+  // Experiment roles carry exactly their read list: no handoff, custom tools,
+  // Atlas or helper is added for them below.
+  if (isExperimentAgentRole(role)) return [...EXPERIMENT_AGENT_READ_TOOLS];
   const tools = DETERMINISTIC_READ_TOOLS.filter((name) => !["planner", "dev", "fix"].includes(role) || name !== "hash_file");
   if (customTools) tools.unshift("custom_tools");
   if (roleUsesDeterministicWriteMcp(role)) {
