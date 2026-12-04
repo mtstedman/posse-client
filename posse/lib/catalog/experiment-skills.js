@@ -25,7 +25,10 @@ export const IMAGE_OPERATIONS = [
   { name: 'perspective', description: 'Rectify a convex quad ordered top-left, top-right, bottom-right, bottom-left into the requested rectangle. Coordinates refer to the current image.', parameters: object({ corners: quad, width: integer(2, 8192), height: integer(2, 8192) }) },
   { name: 'mask', description: 'Keep pixels inside a convex quad and replace the outside with an explicit RGBA background.', parameters: object({ corners: quad, background: { type: 'array', minItems: 4, maxItems: 4, items: integer(0, 255) } }) },
 ];
-export const IMAGE_SOURCE_SCHEMA = { oneOf: [object({ case_index: integer(0, 999), alias: { type: 'string', pattern: '^[a-z][a-z0-9_]{0,63}$' } }), object({ artifact: { type: 'string', pattern: '^[a-f0-9]{64}$' } })] };
+// region: the part of a large corpus image to work on. An image beyond inputPixels or maxSide is never decoded
+// whole; the region is cut from it first.
+export const IMAGE_SOURCE_SCHEMA = { oneOf: [object({ case_index: integer(0, 999), alias: { type: 'string', pattern: '^[a-z][a-z0-9_]{0,63}$' },
+  region: { type: 'array', minItems: 4, maxItems: 4, items: integer(0, 1000000), description: '[x, y, width, height] in the image\'s own pixels. Required for an image too large to decode whole; optional otherwise.' } }, ['case_index', 'alias']), object({ artifact: { type: 'string', pattern: '^[a-f0-9]{64}$' } })] };
 export const IMAGE_TOOLS = [
   { name: 'image.tools', description: 'Discover image operations and their parameter schemas. No pixel data or answers.', parameters: object({}) },
   { name: 'image.transform', description: 'Step parameter schemas are included below; no discovery call is required. Compare up to four recipes from one original corpus image or a session artifact. Returns immutable artifact hashes, recipes, geometry and optional pixel previews; never rewrites corpus resources or scores.', parameters: object({ source: IMAGE_SOURCE_SCHEMA, notes: { type: 'string', maxLength: 2000, description: 'Carry forward concise visual findings before replacing a preview.' }, revisit_reason: { type: 'string', minLength: 20, maxLength: 240, description: 'Specific unresolved visual question requiring a previously inspected recipe whose pixels are no longer retained.' },

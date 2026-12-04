@@ -14,7 +14,7 @@ export const EXPERIMENT_REPORT_STATUSES = Object.freeze(["completed", "failed", 
 export const EXPERIMENT_OPERATIONS = Object.freeze({ SCHEMA: "experiment.schema", VALIDATE: "experiment.validate",
   SETUP_SCHEMA: "experiment.setup_schema", SETUP_VALIDATE: "experiment.setup_validate", LAUNCH: "experiment.launch", INTEGRATE: "experiment.integrate", INTEGRATION_LOG: "experiment.integration_log", CASE_RESULTS: "experiment.case_results", RELICS: "experiment.relics", STOP: "experiment.stop",
   CREATE: "experiment.create", GET: "experiment.get", LIST: "experiment.list", STAGE: "experiment.stage",
-  RUN: "experiment.run", DECIDE: "experiment.decide", FILES: "experiment.files", REPORT: "experiment.report", PROGRESS: "experiment.progress", CANCEL: "experiment.cancel" });
+  RUN: "experiment.run", DECIDE: "experiment.decide", FILES: "experiment.files", REPORT: "experiment.report", REVIEW: "experiment.review", PROGRESS: "experiment.progress", CANCEL: "experiment.cancel" });
 export const EXPERIMENT_OBJECTS = Object.freeze({ CAMPAIGNS: "experiment_campaigns", SNAPSHOTS: "experiment_snapshots", REQUESTS: "experiment_requests", RUNNERS: "experiment_runners", INTEGRATIONS: "experiment_integrations", CASE_RESULTS: "experiment_case_results" });
 export const EXPERIMENT_STATES = Object.freeze({ BASELINE: "baseline_required", READY: "ready", STAGED: "staged", RUNNING: "running", REVIEW: "awaiting_decision", GOAL: "goal_met", EXHAUSTED: "iterations_exhausted", BLOCKED: "blocked", CANCELLED: "cancelled" });
 export const EXPERIMENT_ACCEPTANCE_MODES = Object.freeze(["human", "automatic"]);
@@ -30,7 +30,7 @@ export const EXPERIMENT_RUNNER_ROLES = Object.freeze(["coordinator", "writer", "
 export const EXPERIMENT_DIAGNOSTIC_ROLE = "diagnostic";
 export const EXPERIMENT_RUNNER_STATES = Object.freeze({ RUNNING: "running", REVIEW: "awaiting_decision", COMPLETE: "completed", BUDGET: "budget_exhausted", INTERRUPTED: "interrupted", ERROR: "error", CANCELLED: "cancelled" });
 export const EXPERIMENT_NUMERIC_SCORERS = Object.freeze(["absolute_error", "squared_error", "exact_match"]);
-export const EXPERIMENT_SANDBOX_LIMITS = Object.freeze({ cpus: 2, memoryMB: 8192, scratchMB: 4096, defaultScratchMB: 16, wallSeconds: 1800, cases: EXPERIMENT_MAX_CASES, payloadBytes: 262144, evaluationBytes: 1048576, corpusEvaluationBytes: 8 * 1024 * 1024 });
+export const EXPERIMENT_SANDBOX_LIMITS = Object.freeze({ cpus: 2, memoryMB: 8192, scratchMB: 4096, defaultScratchMB: 16, wallSeconds: 1800, cases: EXPERIMENT_MAX_CASES, payloadBytes: 1048576, evaluationBytes: 1048576, corpusEvaluationBytes: 8 * 1024 * 1024 });
 export const EXPERIMENT_PAYLOAD_API = Object.freeze({
   protocol: "jsonl.numeric.v1", input: { case_id: "opaque case identifier", input: "JSON value" },
   output: { case_id: "same case identifier", prediction: "finite number" },
@@ -73,6 +73,7 @@ export const EXPERIMENT_PLAN_JSON_SCHEMA = object({
   build: { ...object({ command: { type: "array", minItems: 1, maxItems: EXPERIMENT_BUILD_LIMITS.args, items: text(400) }, artifact: text(240),
     wall_seconds: count(EXPERIMENT_BUILD_LIMITS.wallSeconds), scratch_mb: count(EXPERIMENT_SANDBOX_LIMITS.scratchMB) }), description: "Compiles each candidate before it is checked or measured. command runs in the runtime image from the payload directory, with no network, as an unprivileged user, on a read-only filesystem with scratch_mb of executable scratch at /tmp. It must leave one file at artifact (absolute, or relative to the payload directory); that file is mounted read-only at /build/<its name> for measurement. A failed build goes back to the writer as check feedback. The image needs /bin/sh." },
   direct_edits: { ...object({ review: { type: "boolean" } }), description: "Lets a brief name new values for keys of an editable JSON file (set). The harness applies them exactly, with no writer call; the fixed candidate checks still run. review false also skips the assessor for such candidates: use it only where the fixed checks validate the file." },
+  development: { ...object({ rounds: { type: "integer", minimum: 1, maximum: 4 } }), description: "Lets one idea be developed over several measurements. A candidate that is measured and not kept returns to the writer with its result, up to this many rounds per idea, before the next idea is taken up. Each round is a measured candidate and counts against max_iterations. 1, or leaving this out, measures each idea once." },
   sweep: { ...object({ max_values: { type: "integer", minimum: 2, maximum: EXPERIMENT_SWEEP_LIMITS.values } }), description: "Lets one idea be measured at several values of a single setting. The writer submits the same edit once per value; each extra value is measured without a model call and does not count against max_iterations, but takes a full measurement's time." },
   evaluation: reference,
   baseline: object({ mode: { enum: ["capture", "import"] }, reference }, ["mode"]),

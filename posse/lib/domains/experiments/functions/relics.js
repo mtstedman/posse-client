@@ -37,7 +37,8 @@ export function relicPlanErrors(plan) {
     if (item.id === EXPERIMENT_RETURNED_RELIC.id || seen.has(item.id)) errors.push(`/relics/${index}: relic ids are unique and "returned" is reserved.`);
     seen.add(item.id);
     if (item.media === 'annotations' && (!item.resource || item.scope !== 'case')) errors.push(`/relics/${index}: an annotations relic is case-scoped and names the resource its shapes are drawn on.`);
-    if (item.media !== 'annotations' && item.resource) errors.push(`/relics/${index}: only an annotations relic names a resource.`);
+    if (item.media !== 'annotations' && (item.resource || item.resource_parts)) errors.push(`/relics/${index}: only an annotations relic names a resource.`);
+    if (item.resource_parts?.includes(item.resource)) errors.push(`/relics/${index}: resource_parts names the parts of the resource, not the resource itself.`);
     if (item.preload && (item.scope !== 'run' || item.media !== 'text')) errors.push(`/relics/${index}: only a run-scoped text relic can be preloaded.`);
   }
   return errors;

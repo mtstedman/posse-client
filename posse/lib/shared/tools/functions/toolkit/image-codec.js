@@ -754,6 +754,39 @@ function explicitConverterArgs(converter, format, srcPath, destPath, transform =
   ];
 }
 
+// libjpeg cuts a region on whole coding blocks; no standard JPEG has blocks larger than this.
+const JPEG_CUT_ALIGNMENT = 32;
+// A region this size or smaller is cut straight from the compressed file when jpegtran is installed.
+const JPEG_CUT_MAX_SIDE = 16384;
+
+/** Whether jpegtran, which cuts a region from a JPEG without decoding the rest, is installed. */
+export function jpegRegionCutterAvailable() {
+  return commandExists("jpegtran");
+}
+
+/**
+ * Cut the blocks that hold a region out of a JPEG, losslessly and without decoding the rest of the picture.
+ * ImageMagick and ffmpeg decode the whole file first and refuse very large pictures; this does not.
+ * Returns the region's position inside the cut, or null when the cut was not made.
+ * srcPath and cutPath are harness-chosen paths; the region is four harness-validated integers.
+ * @returns {Promise<{ region: number[] } | null>}
+ */
+async function cutJpegRegion(srcPath, cutPath, region, { cwd, timeoutMs }) {
+  const [x, y, width, height] = region;
+  if (![x, y, width, height].every(Number.isSafeInteger) || x < 0 || y < 0 || width < 1 || height < 1) return null;
+  const left = x - (x % JPEG_CUT_ALIGNMENT), top = y - (y % JPEG_CUT_ALIGNMENT);
+  const cutWidth = width + x - left, cutHeight = height + y - top;
+  if (cutWidth > JPEG_CUT_MAX_SIDE || cutHeight > JPEG_CUT_MAX_SIDE) return null;
+  try { fs.rmSync(cutPath, { force: true }); } catch { /* best effort */ }
+  const result = await runConverter("jpegtran", ["-crop", `${cutWidth}x${cutHeight}+${left}+${top}`, "-copy", "none", "-outfile", cutPath, srcPath], { cwd, timeoutMs });
+  if (!result.ok) return null;
+  let dims = null;
+  try { dims = readJpegDimensions(fs.readFileSync(cutPath)); } catch { dims = null; }
+  // The cut must hold the whole region where it was asked for; anything else falls back to the converters.
+  if (!dims || dims.width < cutWidth || dims.height < cutHeight) return null;
+  return { region: [x - left, y - top, width, height] };
+}
+
 function runConverter(command, args, { cwd, timeoutMs }) {
   return new Promise((resolve) => {
     execFile(command, args, {
@@ -800,6 +833,23 @@ export async function convertImageFileToPngExplicit(srcPath, destPath, format, {
   }
   const startedAt = Date.now();
   const attempts = [];
+  // A region of a JPEG is first cut from the compressed file, so a picture too large for the converters
+  // to open can still be worked on by region. Without jpegtran, or when the cut fails, they read it whole.
+  const cutPath = `${destPath}.cut.jpg`;
+  let cutNote = "";
+  if (format === "jpeg" && transform?.region) {
+    if (!jpegRegionCutterAvailable()) cutNote = "; jpegtran (libjpeg-turbo) is not installed, and without it a region cannot be cut from a JPEG too large for these converters to open";
+    else {
+      const cut = await cutJpegRegion(srcPath, cutPath, transform.region, { cwd, timeoutMs: Math.min(timeoutMs, IMAGE_CONVERTER_TIMEOUT_MS) });
+      if (cut) { srcPath = cutPath; transform = { ...transform, region: cut.region }; }
+    }
+  }
+  try {
+    return await convertWith();
+  } finally {
+    try { fs.rmSync(cutPath, { force: true }); } catch { /* best effort */ }
+  }
+  async function convertWith() {
   for (const converter of converters) {
     const remaining = timeoutMs - (Date.now() - startedAt);
     if (remaining <= 0) {
@@ -822,5 +872,6 @@ export async function convertImageFileToPngExplicit(srcPath, destPath, format, {
     if (result.ok && produced) return { ok: true, converter };
     attempts.push(`${converter}: ${result.ok ? "no PNG output" : result.detail}`);
   }
-  return { ok: false, error: `could not decode the ${format.toUpperCase()} image (${attempts.join("; ")})` };
+  return { ok: false, error: `could not decode the ${format.toUpperCase()} image (${attempts.join("; ")}${cutNote})` };
+  }
 }

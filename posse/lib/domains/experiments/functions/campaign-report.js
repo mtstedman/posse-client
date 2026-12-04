@@ -1,6 +1,6 @@
 import { decisionTables } from "./agent-context.js";
 import { iterationsUsed } from './sweeps.js';
-import { groupReport } from "./case-groups.js";
+import { groupReport, agentGroupScores } from "./case-groups.js";
 import { EXPERIMENT_CAMPAIGN_REPORT_SCHEMA } from "../../../catalog/experiments.js";
 
 export function campaignReport(c) {
@@ -32,6 +32,28 @@ export function campaignReport(c) {
         percent_complete: live?.percent_complete ?? (row.status === "completed" ? 100 : null),
         values: Object.fromEntries(c.plan.metrics.map(metric => [metric.id, row.metrics?.[metric.id] ?? live?.metrics.find(item => item.id === metric.id)?.current ?? null])) };
     }),
+  };
+}
+
+// What an agent supervising tests may read about a campaign: decisions and their reasons, the runner's
+// own health, and group evidence over the cases agents may study. Nothing per case, and nothing computed
+// over held-out cases beyond each measurement's overall metrics, so it can inform the next setup.
+export function campaignReview(c, { runner = null, integration = null, diagnosis = null, misses = null } = {}) {
+  const clip = (value, limit) => typeof value === 'string' ? value.slice(0, limit) : undefined;
+  const groups = agentGroupScores(c);
+  return {
+    campaign_id: c.id, objective: c.plan.objective, state: c.state, acceptance_mode: c.plan.acceptance?.mode || 'human', max_iterations: c.plan.max_iterations,
+    ...(c.starting_baseline.failure_reason ? { baseline_failure_reason: c.starting_baseline.failure_reason } : {}),
+    metrics: c.plan.metrics.map(metric => ({ id: metric.id, role: metric.role, direction: metric.direction, ...(metric.target === undefined ? {} : { target: metric.target }),
+      baseline: c.starting_baseline.metrics?.[metric.id] ?? null, accepted: c.current_baseline.metrics?.[metric.id] ?? null })),
+    iterations: c.iterations.map(row => ({ number: row.number, status: row.status, hypothesis: clip(row.hypothesis, 400),
+      decision: row.decision?.value ?? (row.status === 'completed' ? 'pending' : 'none'), ...(row.assessment?.reason ? { reason: clip(row.assessment.reason, 400) } : {}),
+      ...(row.unchanged_scores ? { unchanged_scores: true } : {}), ...(row.unchanged_outputs ? { identical_output: true } : {}),
+      ...(row.build && row.build.ok === false ? { build_failed: true } : {}),
+      values: Object.fromEntries(c.plan.metrics.map(metric => [metric.id, row.metrics?.[metric.id] ?? null])) })),
+    ...(groups ? { studied_groups: groups } : {}), ...(misses ? { miss_breakdown: misses } : {}), ...(diagnosis ? { diagnosis } : {}),
+    runner, integration,
+    note: 'Group scores, the miss breakdown and the diagnosis cover only the cases the test roles may study; held-out cases are excluded. Metric values are overall. No per-case data is available here.',
   };
 }
 

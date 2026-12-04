@@ -61,11 +61,14 @@ export async function viewRelic({ plan, evaluation, store, runs }, args, options
   }
   // annotations: the shapes of every studied case on the same resource, drawn
   // on that resource, optionally with a second version beside them.
-  const binding = Object.hasOwn(item.resources, relic.resource) && item.resources[relic.resource];
-  if (!validResourceBinding(binding) || !evaluation.resources[binding.resource_id]) throw new Error('The relic\'s resource is not available for that case.');
+  // A picture over the resource size limit is carried as parts; joined in order they are the picture.
+  const names = Object.hasOwn(item.resources, relic.resource) ? [relic.resource] : relic.resource_parts || [];
+  const bindings = names.map(name => Object.hasOwn(item.resources, name) && item.resources[name]);
+  if (!bindings.length || bindings.some(part => !validResourceBinding(part) || !evaluation.resources[part.resource_id])) throw new Error('The relic\'s resource is not available for that case.');
+  const binding = bindings[0];
   const own = normalAnnotations(JSON.parse(bytes.toString('utf8')));
   if (!own) throw new Error('The kept relic is not readable.');
-  const sharing = evaluation.cases.filter(other => other.resources[relic.resource]?.resource_id === binding.resource_id).slice(0, L.overlayCases);
+  const sharing = evaluation.cases.filter(other => other.resources[names[0]]?.resource_id === binding.resource_id).slice(0, L.overlayCases);
   const layer = run => {
     const seen = new Set(), shapes = [];
     for (const other of sharing) {
@@ -78,7 +81,11 @@ export async function viewRelic({ plan, evaluation, store, runs }, args, options
   const versions = [args.version, ...(args.compare !== undefined && args.compare !== args.version ? [args.compare] : [])];
   const layers = versions.map(version => layer(kept(store, runs, version).runId));
   let image;
-  try { image = await readCorpusResource(evaluation.resources[binding.resource_id]); } catch { throw new Error('Corpus resource is unavailable or failed integrity checks.'); }
+  try {
+    const read = options.readResource || readCorpusResource, parts = [];
+    for (const part of bindings) parts.push(await read(evaluation.resources[part.resource_id]));
+    image = parts.length === 1 ? parts[0] : Buffer.concat(parts);
+  } catch { throw new Error('Corpus resource is unavailable or failed integrity checks.'); }
   const region = args.region || own.view || undefined;
   const shown = await previewImageBytes(image, { region, detail: args.detail, annotate: { layers }, ...options });
   return { result: { ...described, resource: relic.resource, shapes_for_case: own.shapes.length,

@@ -8,16 +8,19 @@ export function corpusCaseReport(evaluation, observations, { campaignID, runID, 
   const byID = new Map(observations.map(item => [item.case_id, item]));
   // Returned item counts per set/object field, when the scorer recorded them.
   const counted = observations.some(item => item.detail?.returned);
+  // How object fields missed, per case. Owner-side: it counts the expected objects, so roles only ever get
+  // it summed over a group (see missBreakdown).
+  const missed = observations.some(item => item.detail?.misses);
   return { campaign_id: campaignID, run_id: runID, corpus_id: evaluation.corpus_id, corpus_revision: evaluation.corpus_revision,
     ...(timed ? { measurement: EXPERIMENT_LATENCY_DEFINITION } : {}),
     field_summary: corpusFieldSummary(evaluation.contract, observations),
-    columns: ['label', 'tags', 'score', ...fields, ...(timed ? [LATENCY] : []), 'resources', 'case_id', ...(held.size ? ['holdout'] : []), ...(counted ? ['returned'] : [])],
+    columns: ['label', 'tags', 'score', ...fields, ...(timed ? [LATENCY] : []), 'resources', 'case_id', ...(held.size ? ['holdout'] : []), ...(counted ? ['returned'] : []), ...(missed ? ['misses'] : [])],
     rows: evaluation.cases.map(item => {
       const observation = byID.get(item.id);
       if (!observation?.detail) throw new Error('Missing verified case details.');
       if (timed && (!Number.isFinite(observation.values?.[LATENCY]) || observation.values[LATENCY] < 0)) throw new Error('Missing verified case latency.');
       return [String(item.label || 'Unlabeled case').slice(0, 240), (item.tags || []).slice(0, 16).map(tag => tag.slice(0, 64)),
-        observation.detail.score, ...fields.map(field => observation.detail.values[field] ?? null), ...(timed ? [observation.values[LATENCY]] : []), item.resource_labels || {}, item.id, ...(held.size ? [held.has(item.id)] : []), ...(counted ? [observation.detail.returned || {}] : [])];
+        observation.detail.score, ...fields.map(field => observation.detail.values[field] ?? null), ...(timed ? [observation.values[LATENCY]] : []), item.resource_labels || {}, item.id, ...(held.size ? [held.has(item.id)] : []), ...(counted ? [observation.detail.returned || {}] : []), ...(missed ? [observation.detail.misses || {}] : [])];
     }) };
 }
 export function corpusCaseSummary(report) {

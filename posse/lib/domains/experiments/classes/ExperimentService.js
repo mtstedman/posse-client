@@ -5,13 +5,13 @@ import { EXPERIMENT_CORPUS_OPERATIONS } from '../../../catalog/experiment-corpus
 import { CORPUS_RESULT_SELECTORS } from '../../../catalog/experiment-corpus-prep.js';
 import { EXPERIMENT_CORPUS_EVALUATION_SCHEMA } from '../../../catalog/experiment-corpus.js';
 import { corpusCaseReport, corpusCaseSummary, corpusFieldSummary } from '../functions/corpus-report.js';
-import { holdoutCaseIds, splitMetrics } from '../functions/holdout.js';
-import { groupMetrics, unchangedCaseScores } from '../functions/case-groups.js';
+import { holdoutCaseIds, splitMetrics, visibleEvaluation } from '../functions/holdout.js';
+import { groupMetrics, unchangedCaseScores, missBreakdown } from '../functions/case-groups.js';
 import { EXPERIMENT_OPERATIONS as O, EXPERIMENT_OBJECTS as K, EXPERIMENT_STATES as S } from "../../../catalog/experiments.js";
 import { ExperimentCampaigns } from "./ExperimentCampaigns.js";
 import { ExperimentProgress } from "./ExperimentProgress.js";
 import { validateNumericEvaluation } from "../functions/evaluation.js";
-import { campaignReport, campaignProgress } from "../functions/campaign-report.js";
+import { campaignReport, campaignProgress, campaignReview } from "../functions/campaign-report.js";
 import { ExperimentRunner } from "./ExperimentRunner.js";
 import { experimentSetupContract, validateExperimentSetup } from "../functions/setup.js";
 import { experimentDigest } from "../functions/snapshots.js";
@@ -37,7 +37,7 @@ export class ExperimentService {
     if (Object.values(EXPERIMENT_CORPUS_OPERATIONS).includes(operation)) return this.corpora.request(operation, args);
     const keys = {
       [O.SETUP_SCHEMA]: [], [O.SETUP_VALIDATE]: ["setup"], [O.LAUNCH]: ["setup", "setup_digest", "idempotency_key"], [O.STOP]: ["id"], [O.INTEGRATE]: ["id", "snapshot_digest", "integration", "idempotency_key"], [O.INTEGRATION_LOG]: ["id", "stage", "check"], [O.CASE_RESULTS]: ["id", "which"], [O.RELICS]: ["id", "which"],
-      [O.CREATE]: ["idempotency_key", "plan", "files"], [O.GET]: ["id"], [O.LIST]: [], [O.FILES]: ["id"], [O.REPORT]: ["id"], [O.PROGRESS]: ["id"],
+      [O.CREATE]: ["idempotency_key", "plan", "files"], [O.GET]: ["id"], [O.LIST]: [], [O.FILES]: ["id"], [O.REPORT]: ["id"], [O.REVIEW]: ["id"], [O.PROGRESS]: ["id"],
       [O.STAGE]: ["id", "idempotency_key", "expected_revision", "changes", "hypothesis"],
       [O.RUN]: ["id", "idempotency_key", "expected_revision", "snapshot_digest"],
       [O.DECIDE]: ["id", "idempotency_key", "expected_revision", "snapshot_digest", "decision", "reason"], [O.CANCEL]: ["id", "run_id"],
@@ -62,6 +62,7 @@ export class ExperimentService {
       const manual = this.runner.load(args.id)?.setup.integration?.automatic === false;
       return { ...campaignReport(this.campaigns.load(args.id)), runner: this.runner.status(args.id), integration: this.integration.status(args.id), ...(manual ? { integration_mode: 'manual' } : {}), ...(cases ? { case_summary: corpusCaseSummary(cases) } : {}) };
     }
+    if (operation === O.REVIEW) return this.review(args.id);
     if (operation === O.PROGRESS) return { ...campaignProgress(this.campaigns.load(args.id)), runner: this.runner.status(args.id), integration: this.integration.status(args.id) };
     if (operation === O.STAGE) return this.campaigns.stage(args);
     if (operation === O.DECIDE) { const result = this.campaigns.decide(args); this.runner.resume(args.id); return result; }
@@ -83,6 +84,16 @@ export class ExperimentService {
     return { version: which, run_id: runID, directory: manifest ? this.relics.directory(runID) : null, runs,
       relics: manifest ? Object.fromEntries(Object.entries(manifest.relics).map(([relic, value]) => [relic, { scope: value.scope, media: value.media, source: value.source, entries: Object.keys(value.entries).length, bytes: value.bytes }])) : null,
       rejected: manifest?.rejected ?? null };
+  }
+  // The supervising agent's view of a campaign: see campaignReview.
+  review(id) {
+    const c = this.campaigns.load(id), record = this.runner.load(id);
+    const evaluation = this.evaluations[c.plan.evaluation?.ref], cases = this.caseResults(id, 'latest');
+    const visible = evaluation ? visibleEvaluation(c.plan, evaluation) : null, found = record?.diagnoses?.findLast(item => item.findings);
+    return campaignReview(c, { runner: this.runner.status(id), integration: this.integration.status(id),
+      misses: visible?.cases && cases ? missBreakdown(c.plan, visible, cases) : null,
+      diagnosis: found ? { after: found.after, findings: found.findings.slice(0, 12).map(item => ({ category: item.category, cases: item.cases, groups: item.groups, reachable: item.reachable, evidence: String(item.evidence || '').slice(0, 600) })),
+        ...(found.delta ? { delta: String(found.delta).slice(0, 600) } : {}) } : null });
   }
   caseResults(id, which) {
     if (!CORPUS_RESULT_SELECTORS.includes(which)) throw new Error('Select latest, accepted, or baseline case results.');

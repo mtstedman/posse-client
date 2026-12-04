@@ -5,7 +5,7 @@ import { IMAGE_TOOLS, IMAGE_OPERATIONS, IMAGE_TOOL_LIMITS as L } from '../../../
 import { validateToolArguments } from '../../../shared/tools/functions/schema-validation.js';
 import { encodeRgbaToPngAsync, resolveExplicitImageConverters } from '../../../shared/tools/functions/toolkit/image-codec.js';
 import { readCorpusResource, validResourceBinding } from '../functions/corpus-inputs.js';
-import { decodeSkillImage } from '../functions/image-decode.js';
+import { decodeSkillImage, cutSkillImageRegion, skillImageDecodesWhole } from '../functions/image-decode.js';
 import { applyImageOperation } from '../functions/image-operations.js';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -14,8 +14,8 @@ const dimensions = image => ({ width: image.width, height: image.height });
 // Volatile derived images, scoped to one agent and its pinned corpus. No host
 // path tool, no answer lookup, no corpus mutation and no sandbox-input injection.
 export class ExperimentImageTools {
-  constructor(evaluation, { decode = decodeSkillImage, load = readCorpusResource } = {}) {
-    this.evaluation = evaluation; this.decode = decode; this.load = load;
+  constructor(evaluation, { decode = decodeSkillImage, load = readCorpusResource, cut = cutSkillImageRegion } = {}) {
+    this.evaluation = evaluation; this.decode = decode; this.load = load; this.cut = cut;
     this.artifacts = new Map(); this.bytes = 0; this.inspections = new Map(); this.previewDigest = null;
   }
   clear() { this.artifacts.clear(); this.bytes = 0; this.inspections.clear(); this.previewDigest = null; }
@@ -38,7 +38,15 @@ export class ExperimentImageTools {
     let bytes;
     try { bytes = await this.load(resource); } catch { throw Error('Corpus image is unavailable or failed integrity checks.'); }
     signal?.throwIfAborted();
-    return { bytes, id: hash(bytes), root: { case_index: source.case_index, alias: source.alias, sha256: hash(bytes) } };
+    // A large image is never decoded whole: the role names the region it wants and only that is cut out.
+    const whole = hash(bytes);
+    if (!source.region) {
+      const fits = skillImageDecodesWhole(bytes);
+      if (!fits.ok && fits.dims) throw Error(`The image is ${fits.dims.width}x${fits.dims.height} pixels, too large to work on whole. Pass source.region [x, y, width, height] inside it: at most ${L.inputPixels} pixels and ${L.maxSide} a side.`);
+      if (!fits.ok) throw Error('The resource is too large to work on whole and is not a readable image on its own; it may be one part of a picture. Use a relic view of the case instead.');
+    } else bytes = await this.cut(bytes, source.region, signal);
+    signal?.throwIfAborted();
+    return { bytes, id: hash(bytes), root: { case_index: source.case_index, alias: source.alias, sha256: whole, ...(source.region ? { region: source.region } : {}) } };
   }
   async execute(call, signal) {
     const tool = IMAGE_TOOLS.find(tool => tool.name === call.name);

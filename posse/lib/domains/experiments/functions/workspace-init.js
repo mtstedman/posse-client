@@ -68,10 +68,10 @@ export function applyInitPolicyDefaults(plan, partial, evaluation) {
   if (partial.holdout === null) delete plan.holdout; // An explicit null opts out.
   if (!partial.acceptance) {
     const primary = plan.metrics.find(m => m.role === 'goal');
-    // One case's worth of a mean score: a smaller gain cannot be told from fitting a single case.
-    const scored = corpus && primary?.aggregation === 'mean' && primary.direction === 'higher' && primary.id !== EXPERIMENT_LATENCY_METRIC;
+    // Any gain is kept: scoring is deterministic, so a bar filters no noise, and the hold-out check and
+    // the group guard are what stop a gain bought on a few cases. A bar only stops small gains stacking.
     const timed = plan.metrics.filter(m => m.role === 'goal' && m.id === EXPERIMENT_LATENCY_METRIC && m.id !== primary?.id);
-    plan.acceptance = { mode: 'automatic', primary_metric: primary?.id, min_improvement: scored ? 1 / evaluation.cases.length : 0,
+    plan.acceptance = { mode: 'automatic', primary_metric: primary?.id, min_improvement: 0,
       ...(timed.length ? { regression_tolerance: timed.map(m => ({ id: m.id, relative: D.latency_tolerance })) } : {}) };
   }
   return plan;
@@ -82,8 +82,8 @@ export function applyInitPolicyDefaults(plan, partial, evaluation) {
 export function initPolicyWarnings(plan, evaluation) {
   const warnings = [], cases = evaluation?.cases || [], acceptance = plan.acceptance || {};
   const primary = plan.metrics.find(m => m.id === acceptance.primary_metric);
-  if (acceptance.mode === 'automatic' && cases.length && primary?.aggregation === 'mean' && acceptance.min_improvement > 1 / cases.length + 1e-12)
-    warnings.push(`acceptance.min_improvement ${acceptance.min_improvement} is ${(acceptance.min_improvement * cases.length).toFixed(1)} cases' worth of ${primary.id}; the default is one case (${(1 / cases.length).toPrecision(4)}). A smaller real gain is rejected and later ideas do not build on it.`);
+  if (acceptance.mode === 'automatic' && cases.length && primary?.aggregation === 'mean' && acceptance.min_improvement > 0)
+    warnings.push(`acceptance.min_improvement ${acceptance.min_improvement} is ${(acceptance.min_improvement * cases.length).toFixed(1)} cases' worth of ${primary.id}; the default is 0, which keeps any gain that passes the hold-out check and the group guard. A smaller real gain is rejected and later ideas do not build on it.`);
   if (acceptance.groups && cases.length > 1) {
     const universal = universalGroups(plan, cases);
     if (universal.length) warnings.push(`Tags carried by every case are not treated as groups: ${universal.slice(0, 8).join(', ')}.`);

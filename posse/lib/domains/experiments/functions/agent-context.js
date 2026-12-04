@@ -6,14 +6,32 @@ import { EXPERIMENT_SOURCE_LIMITS as L } from "../../../catalog/experiment-runne
 const brief = (value, limit) => String(value || "").replace(/\s+/g, " ").slice(0, limit);
 
 // Column names occur once per table; raw evidence remains in the owner store.
+// Which declared groups a measured candidate moved against the version it was built on, over the cases
+// agents may study: largest total effect first. A candidate that helped one group and hurt another shows both.
+export function groupMoves(campaign, row, limit = 6) {
+  if (!row.groups || !campaign.starting_baseline?.groups) return null;
+  const parent = row.parent_snapshot === campaign.starting_baseline.snapshot_digest ? campaign.starting_baseline.groups
+    : campaign.iterations.find(item => item.decision?.value === "accept" && item.snapshot_digest === row.parent_snapshot)?.groups;
+  if (!parent) return null;
+  const moves = row.groups.rows.flatMap(([group, , cases, , value]) => {
+    const before = parent.rows.find(item => item[0] === group)?.[4];
+    return cases > 0 && typeof value === "number" && typeof before === "number" && Math.abs(value - before) > 1e-9 ? [{ group, cases, change: Number((value - before).toPrecision(3)) }] : [];
+  }).sort((a, b) => Math.abs(b.change) * b.cases - Math.abs(a.change) * a.cases);
+  const side = sign => moves.filter(move => Math.sign(move.change) === sign).slice(0, limit).map(move => `${move.group} ${move.change > 0 ? "+" : ""}${move.change} (${move.cases} cases)`);
+  return moves.length ? { helped: side(1), hurt: side(-1) } : null;
+}
+
 export function decisionTables(campaign, limit = 8) {
   const metrics = campaign.plan.metrics.map(metric => metric.id);
+  // Per group, so a rejected candidate's useful part is not lost with its harmful part.
+  const grouped = !!campaign.starting_baseline?.groups;
   const table = (decision, reason) => {
     const all = campaign.iterations.filter(row => row.decision?.value === decision);
     const selected = all.slice(-limit);
-    return { columns: ["iteration", "change", ...metrics, ...(reason ? ["reason"] : [])],
+    return { columns: ["iteration", "change", ...metrics, ...(reason ? ["reason"] : []), ...(grouped ? ["groups_helped", "groups_hurt"] : [])],
       rows: selected.map(row => [row.number, brief(row.hypothesis, 240), ...metrics.map(id => row.metrics?.[id] ?? null),
-        ...(reason ? [brief(row.decision.reason || row.assessment?.reason, 240)] : [])]), omitted: all.length - selected.length };
+        ...(reason ? [brief(row.decision.reason || row.assessment?.reason, 240)] : []), ...(grouped ? [groupMoves(campaign, row)?.helped ?? [], groupMoves(campaign, row)?.hurt ?? []] : [])]), omitted: all.length - selected.length,
+      ...(grouped ? { groups_note: "groups_helped and groups_hurt: mean score change per declared group over the cases you may study, against the version the candidate was built on. A rejected candidate that helped a group holds a part worth keeping; one that hurt a group shows what to leave out." } : {}) };
   };
   return { accepted: table("accept", false), rejected: table("reject", true) };
 }

@@ -88,6 +88,32 @@ export function unchangedCaseScores(previous, report) {
   return true;
 }
 
+// How object fields miss, summed per declared group over the cases a role may study. A group smaller than
+// minCases is left out: its sums would be close to the answers of single cases. Means are over the objects
+// of each kind; offsets and ratios are relative to the expected object's own size.
+export function missBreakdown(plan, visible, report, minCases = 5) {
+  const at = report?.columns.indexOf('misses') ?? -1, id = report?.columns.indexOf('case_id');
+  if (at < 0) return null;
+  const byCase = new Map(report.rows.map(row => [row[id], row[at]])), grouped = !!plan.acceptance?.groups;
+  const universal = grouped ? universalGroups(plan, visible.cases) : [], sums = new Map();
+  for (const item of visible.cases) {
+    const misses = byCase.get(item.id);
+    if (!misses) continue;
+    for (const group of ['all', ...(grouped ? caseGroups(plan, item).filter(tag => !universal.includes(tag)) : [])]) for (const [field, values] of Object.entries(misses)) {
+      const key = `${field}\0${group}`, entry = sums.get(key) || { field, group, cases: 0 };
+      entry.cases++; for (const [name, value] of Object.entries(values)) entry[name] = (entry[name] || 0) + value;
+      sums.set(key, entry);
+    }
+  }
+  const share = (part, whole) => whole ? rounded(part / whole) : null;
+  const rows = [...sums.values()].filter(entry => entry.cases >= minCases).sort((a, b) => (b.expected - b.matched) - (a.expected - a.matched)).slice(0, L.reportedGroups)
+    .map(entry => [entry.field, entry.group, entry.cases, entry.expected, entry.returned, entry.matched, entry.below_threshold, entry.beside, entry.absent, entry.extra,
+      share(entry.below_iou, entry.below_threshold), share(entry.below_short_ratio, entry.below_threshold), share(entry.below_long_ratio, entry.below_threshold), share(entry.beside_offset, entry.beside)]);
+  return rows.length ? { columns: ['field', 'group', 'cases', 'expected', 'returned', 'matched', 'below_threshold', 'beside', 'absent', 'extra',
+    'mean_iou_below_threshold', 'mean_short_side_ratio_below_threshold', 'mean_long_side_ratio_below_threshold', 'mean_beside_offset'], rows,
+    note: 'How object fields miss, summed over the cases you may study, largest shortfall first. Each expected object is one of: matched; below_threshold (a returned object overlaps it, too little to count: the ratios say whether the returned one is narrower, wider, shorter or longer than it); beside (no returned object overlaps it, but one runs along it, mean_beside_offset of its own short sides away: a consistent offset means the right thing is found in the wrong place); absent (nothing near). extra counts returned objects that matched nothing.' } : null;
+}
+
 // Per declared group (or over every studied case): how the scores are
 // distributed, how many cases moved against the compared version, and how
 // many cases returned no item at all. One table instead of paging every case.

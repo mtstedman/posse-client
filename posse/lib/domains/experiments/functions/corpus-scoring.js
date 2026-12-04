@@ -67,7 +67,30 @@ function assignment(weights) {
   return p.slice(1).flatMap((row, column) => row ? [[row - 1, column]] : []);
 }
 
-function fieldScore(field, expected, prediction) {
+// How an object field missed, for one case: counts and plain geometry, never a position. An expected object
+// is matched, overlapped below the threshold, beside a returned object (none overlaps it, but one runs along
+// it within three of its own short sides), or absent. Offsets are in units of the expected object's short side.
+function objectMisses(field, expected, prediction, matched) {
+  const short = b => Math.min(b[2], b[3]), long = b => Math.max(b[2], b[3]), wide = b => b[2] >= b[3];
+  const out = { expected: expected.length, returned: prediction.length, matched: matched.size, below_threshold: 0, beside: 0, absent: 0,
+    extra: prediction.length - matched.size, below_iou: 0, below_short_ratio: 0, below_long_ratio: 0, beside_offset: 0 };
+  expected.forEach((item, index) => {
+    if (matched.has(index)) return;
+    const a = item.box; let best = null, overlap = 0;
+    for (const other of prediction) { const value = iou(a, other.box); if (value > overlap) { overlap = value; best = other.box; } }
+    if (best) { out.below_threshold++; out.below_iou += overlap; out.below_short_ratio += short(best) / short(a); out.below_long_ratio += long(best) / long(a); return; }
+    let nearest = Infinity;
+    for (const other of prediction) {
+      const b = other.box, along = wide(a) ? Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]) : Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]);
+      if (along < 0.5 * Math.min(long(a), wide(a) ? b[2] : b[3])) continue;
+      const across = wide(a) ? Math.abs(b[1] + b[3] / 2 - a[1] - a[3] / 2) : Math.abs(b[0] + b[2] / 2 - a[0] - a[2] / 2);
+      nearest = Math.min(nearest, across / short(a));
+    }
+    if (nearest <= 3) { out.beside++; out.beside_offset += nearest; } else out.absent++;
+  });
+  return out;
+}
+function fieldScore(field, expected, prediction, detail = null) {
   if (field.kind === 'exact') {
     const accepted = object(expected) && Array.isArray(expected.accepted) ? expected.accepted : [expected];
     if (!accepted.length || accepted.some(value => !equal(value, value))) throw new Error(`Invalid exact key: ${field.id}`);
@@ -96,15 +119,16 @@ function fieldScore(field, expected, prediction) {
     expected = expected.filter(item => !thin(item));
     prediction = prediction.filter(item => !thin(item) && !ignored.some(other => inside(item.box, other.box) >= 0.5));
   }
-  if (!expected.length) return prediction.length ? 0 : 1;
+  if (!expected.length) { if (detail) detail.misses = objectMisses(field, expected, prediction, new Set()); return prediction.length ? 0 : 1; }
   const weights = expected.map(a => prediction.map(b => { const overlap = iou(a.box, b.box); return overlap >= field.iou_threshold ? overlap : 0; }));
   const matches = assignment(weights).filter(([a, b]) => weights[a][b] > 0);
+  if (detail) detail.misses = objectMisses(field, expected, prediction, new Set(matches.map(([a]) => a)));
   const credit = matches.reduce((sum, [a, b]) => sum + (field.attributes ? scoreFields(field.attributes, expected[a], prediction[b], true).score : 1), 0);
   return credit / Math.max(expected.length, prediction.length);
 }
 
 function scoreFields(fields, expected, prediction, allowUnknownAttributes = false) {
-  const values = {}, diagnostics = {}, returned = {}; let total = 0, weight = 0;
+  const values = {}, diagnostics = {}, returned = {}, misses = {}; let total = 0, weight = 0;
   for (const field of fields) {
     const answer = read(expected, field.path);
     if (answer === undefined) { diagnostics[field.id] = 'unknown'; continue; }
@@ -112,7 +136,8 @@ function scoreFields(fields, expected, prediction, allowUnknownAttributes = fals
       diagnostics[field.id] = 'not_applicable'; continue;
     }
     const received = read(prediction, field.path);
-    const scored = fieldScore(field, answer, received);
+    const detail = {}, scored = fieldScore(field, answer, received, detail);
+    if (detail.misses) misses[field.id] = detail.misses;
     // How many items the candidate returned: its own output, never the key.
     if (['set', 'objects'].includes(field.kind) && Array.isArray(received)) returned[field.id] = received.length;
     // A dependency without an answer key in this case cannot be judged, so it
@@ -127,7 +152,7 @@ function scoreFields(fields, expected, prediction, allowUnknownAttributes = fals
     if (allowUnknownAttributes) return { score: 1, values, diagnostics }; // The matched box is known; its attributes are not.
     throw new Error('Answer key has no scoreable fields.');
   }
-  return { score: total / weight, values, diagnostics, ...(Object.keys(returned).length ? { returned } : {}) };
+  return { score: total / weight, values, diagnostics, ...(Object.keys(returned).length ? { returned } : {}), ...(Object.keys(misses).length ? { misses } : {}) };
 }
 
 export function scoreCorpusAnswer(contract, expected, prediction) {

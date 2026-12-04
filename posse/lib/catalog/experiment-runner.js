@@ -26,12 +26,16 @@ export const EXPERIMENT_BUDGET_GRACE = Object.freeze({ factor: 1.25, graceSecond
 // Lookups past a role's allowance stay possible under pressure for this share
 // of the allowance before the lookup tools are withdrawn.
 export const EXPERIMENT_LOOKUP_OVERTIME = 0.5;
+// The rule for a role turn that runs as an agent session and reads source with its granted file tools.
+export const EXPERIMENT_SESSION_LOOKUP_RULE = "Read and search source with your file tools, inside this turn: they cost no lookup turn. Ask for independent reads and searches together rather than one at a time, and read a whole file or a wide range rather than many small ranges. Nothing your file tools return is carried into a later turn, so read what you need and give your final answer in this same turn whenever you can. The caller-executed lookups listed here (case scores, relics, images) each still send this whole context again: batch them in ONE test.lookup_batch.";
 export const EXPERIMENT_LOOKUP_RULE = "Each lookup turn sends this whole context again and uses one of your turns. Decide everything you still need first, then ask for all of it in ONE test.lookup_batch (several reads and searches together). A single test.read or test.search is right only when exactly one thing is missing. Never ask for lines listed in source_held.";
 export const EXPERIMENT_IDEA_EXHAUSTED = "idea_attempts_exhausted";
 // Diagnosis runs before the first idea and after every measured result. Its
 // lookups are capped separately so one diagnosis stays a few calls, not a
 // writer-sized source exploration.
-export const EXPERIMENT_DIAGNOSIS_LIMITS = Object.freeze({ lookups: 6, findings: 12, queue: 8, graveyard: 24, history: 8, casePage: 40 });
+// views: how many of the worst cases a diagnosis is shown, as pictures, before it reasons. No more than one
+// request can carry (AGENT_INPUT_IMAGES.maxCount).
+export const EXPERIMENT_DIAGNOSIS_LIMITS = Object.freeze({ lookups: 6, findings: 12, queue: 8, graveyard: 24, history: 8, casePage: 40, views: 4 });
 export const EXPERIMENT_SCOPE_UNREACHABLE = "scope_unreachable";
 // The experiment repository cannot be initialized to hold the prompt log.
 export const EXPERIMENT_PROMPT_LOG_UNAVAILABLE = "prompt_log_unavailable";
@@ -98,11 +102,12 @@ export const EXPERIMENT_LOOKUP_BATCH_TOOL = { name: "test.lookup_batch", descrip
 }) };
 // A role with further read-only lookups (case scores, case lists, relic
 // listings) may batch those with its source reads. Image results stay single.
-export function experimentLookupBatchTool(tools = []) {
+export function experimentLookupBatchTool(tools = [], { source = true } = {}) {
   if (!tools.length) return EXPERIMENT_LOOKUP_BATCH_TOOL;
-  const items = [EXPERIMENT_READ_TOOL, EXPERIMENT_SEARCH_TOOL, ...tools].map(tool => object({ name: { const: tool.name }, arguments: tool.parameters }));
+  // A role that reads source with its own file tools batches only its other lookups.
+  const items = [...(source ? [EXPERIMENT_READ_TOOL, EXPERIMENT_SEARCH_TOOL] : []), ...tools].map(tool => object({ name: { const: tool.name }, arguments: tool.parameters }));
   return { ...EXPERIMENT_LOOKUP_BATCH_TOOL,
-    description: `After checking what you already hold, fetch up to eight independent lookups in one turn: test.read, test.search, ${tools.map(tool => tool.name).join(", ")}. Batch whenever more than one lookup is needed; each batch costs one lookup turn. Results preserve request order and per-item errors under one byte cap. Image views cannot be batched.`,
+    description: `After checking what you already hold, fetch up to eight independent lookups in one turn: ${[...(source ? ["test.read", "test.search"] : []), ...tools.map(tool => tool.name)].join(", ")}. Batch whenever more than one lookup is needed; each batch costs one lookup turn. Results preserve request order and per-item errors under one byte cap. Image views cannot be batched.`,
     parameters: { ...EXPERIMENT_LOOKUP_BATCH_TOOL.parameters, properties: { ...EXPERIMENT_LOOKUP_BATCH_TOOL.parameters.properties, requests: { type: "array", minItems: 1, maxItems: EXPERIMENT_SOURCE_LIMITS.batchItems, items: { oneOf: items } } } } };
 }
 // Each role retains only its own concise facts, never an editor/reviewer transcript.

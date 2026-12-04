@@ -20,6 +20,6 @@ export function snapshotFiles(plan, supplied, parent = null) {
     files[name] = content;
   }
   if (plan.files.some(file => !Object.hasOwn(files, file.path))) throw new Error("Every declared file needs initial content.");
-  if (Buffer.byteLength(JSON.stringify(files)) > EXPERIMENT_SANDBOX_LIMITS.payloadBytes) throw new Error("Payload exceeds 256 KiB.");
+  if (Buffer.byteLength(JSON.stringify(files)) > EXPERIMENT_SANDBOX_LIMITS.payloadBytes) throw new Error("Payload exceeds 1 MiB.");
   return { digest: experimentDigest(files), files };
 }
