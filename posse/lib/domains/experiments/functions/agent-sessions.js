@@ -7,13 +7,17 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { automationDataDir } from "../../automation/functions/paths.js";
+import { getAccountSettingsPathForDisplay } from "../../settings/functions/account-settings.js";
 import { EXPERIMENT_AGENT_SESSION as S, isExperimentAgentRole } from "../../../catalog/experiment-roles.js";
 
 const ID = new RegExp(S.idPattern);
 
+// The root is the same for every process of this user, whatever data directory an owner was started with:
+// the agent tool server that checks a session is a different process from the owner that opened it, and it
+// does not inherit the owner's environment. POSSE_EXPERIMENT_AGENT_SESSIONS_DIR is for tests only.
 export function experimentAgentSessionsRoot() {
-  return path.join(automationDataDir(), S.directory);
+  const configured = String(process.env.POSSE_EXPERIMENT_AGENT_SESSIONS_DIR || "").trim();
+  return configured ? path.resolve(configured) : path.join(path.dirname(getAccountSettingsPathForDisplay()), S.directory);
 }
 
 function sessionDirectory(id) {

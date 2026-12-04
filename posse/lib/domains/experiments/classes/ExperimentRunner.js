@@ -150,17 +150,24 @@ export class ExperimentRunner {
         messages, tools, allow_tool_batching: false, ...(images.length ? { images } : {}) };
       recordContextUsage(record, role, request); this.save(record);
       const options = { signal: AbortSignal.any([signal, limit]), prompt_log: promptLog };
-      const workspace = this.sessionWorkspace(record, role, config);
+      // Inline images travel only on a single decision request: a turn that carries them does not use a session.
+      const workspace = images.length ? null : this.sessionWorkspace(record, role, config);
+      if (images.length && this.sessionWorkspace(record, role, config)) record.agent_sessions = { ...record.agent_sessions, image_turns: (record.agent_sessions?.image_turns || 0) + 1 };
       if (workspace) {
         try {
           result = await this.sessions.run({ runId: record.id, runnerRole: role, providerName: workspace.provider, files: workspace.files }, session =>
             this.dispatch({ ...request, system_prompt: `${request.system_prompt}\n\n${SESSION_RULE}` }, { ...options, session }));
-          record.agent_sessions = { ...record.agent_sessions, available: true, used: (record.agent_sessions?.used || 0) + 1 };
+          record.agent_sessions = { ...record.agent_sessions, available: true, used: (record.agent_sessions?.used || 0) + 1, failed_in_a_row: 0 };
         } catch (error) {
-          if (!error.sessionUnavailable || signal.aborted) throw error;
-          // No session could be set up (for example Remote issued no grant for the role): this and every
-          // later turn of the run use single decision requests, and the status says why.
-          record.agent_sessions = { ...record.agent_sessions, available: false, reason: String(error.code || error.message || error).slice(0, 300) }; this.save(record);
+          // A turn that reported usage ran; its failure is the turn's own. Anything else failed before the
+          // model answered: the session could not be set up, or its tools could not be declared.
+          if ((!error.sessionUnavailable && usageKnown(error.stats)) || signal.aborted || limit.aborted) throw error;
+          // This turn falls back to a single decision request. Sessions are switched off for the rest of the
+          // run when none could be set up at all (for example Remote issued no grant for the role) or two in
+          // a row failed; the status says why.
+          const failed = (record.agent_sessions?.failed_in_a_row || 0) + 1, reason = [error.code, error.message].filter(Boolean).join(": ").slice(0, 300) || String(error).slice(0, 300);
+          record.agent_sessions = { ...record.agent_sessions, failed_in_a_row: failed, failures: (record.agent_sessions?.failures || 0) + 1, reason,
+            ...(error.sessionUnavailable || failed >= 2 ? { available: false } : {}) }; this.save(record);
           result = await this.dispatch(request, options);
         }
       } else result = await this.dispatch(request, options);
