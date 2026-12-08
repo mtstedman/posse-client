@@ -177,9 +177,9 @@ export const RESEARCH_REPAIR_REASONS = Object.freeze({
 });
 
 export const SUB_AGENT_EVIDENCE_SAFE_NATIVE_TOOLS = Object.freeze([
-  "tools.read_file",
+  "tools.read",
   "tools.list_files",
-  "tools.search_files",
+  "tools.search",
   "tools.git_history",
   "tools.inspect_file",
   "tools.hash_file",
@@ -254,8 +254,8 @@ export const SUB_AGENT_ROUTING_MIN_TARGETS = 2;
 export const SUB_AGENT_ROUTING_MIN_MATERIALIZED_CHARS = 3000;
 
 export const SUB_AGENT_ROUTING_EVIDENCE_TOOLS = readonlySet([
-  "tools.read_file",
-  "tools.search_files",
+  "tools.read",
+  "tools.search",
   "tools.chain_read",
   "atlas.code.window",
   "atlas.code.survey",

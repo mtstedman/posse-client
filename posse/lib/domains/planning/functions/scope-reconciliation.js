@@ -7,6 +7,7 @@ import path from "node:path";
 import { listIgnoredRepoPathsSync } from "../../git/functions/ignored-paths.js";
 import { isInsideSubRepository } from "../../git/functions/sub-repositories.js";
 import { AGENT_HANDOFF_PROFILES } from "../../../catalog/handoff.js";
+import { outsideLinkOnPath } from "../../runtime/functions/fs-safety.js";
 
 function pathEntryExists(target) {
   try {
@@ -16,6 +17,10 @@ function pathEntryExists(target) {
     return false;
   }
 }
+
+// A symlink leading out of the repository is not part of it: no job can
+// change or commit what lies behind it, so such a path is trimmed from scope.
+const OUTSIDE_LINK_REASON = "the path lies behind a symlink that leads outside the repository";
 
 function scopePathKey(value) {
   const normalized = String(value || "").trim().replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
@@ -182,7 +187,15 @@ function validateNodes(nodes, projectDir, context) {
         continue;
       }
       const resolved = resolveRepoScopePath(projectDir, filePath);
-      if (resolved && ignoredPathKeys.has(key) && !ancestorCreates.has(key)) {
+      if (resolved && outsideLinkOnPath(projectDir, resolved)) {
+        issues.push({
+          taskIndex: node.index,
+          taskId: node.id,
+          path: filePath,
+          declaredKind: "files_to_modify",
+          reason: OUTSIDE_LINK_REASON,
+        });
+      } else if (resolved && ignoredPathKeys.has(key) && !ancestorCreates.has(key)) {
         issues.push({
           taskIndex: node.index,
           taskId: node.id,
@@ -205,7 +218,15 @@ function validateNodes(nodes, projectDir, context) {
       const key = scopePathKey(filePath);
       if (modifyKeys.has(key)) continue;
       const resolved = resolveRepoScopePath(projectDir, filePath);
-      if (resolved && pathEntryExists(resolved) && !ancestorDeletes.has(key)) {
+      if (resolved && outsideLinkOnPath(projectDir, resolved)) {
+        issues.push({
+          taskIndex: node.index,
+          taskId: node.id,
+          path: filePath,
+          declaredKind: "files_to_create",
+          reason: OUTSIDE_LINK_REASON,
+        });
+      } else if (resolved && pathEntryExists(resolved) && !ancestorDeletes.has(key)) {
         issues.push({
           taskIndex: node.index,
           taskId: node.id,
@@ -336,6 +357,9 @@ export function repairPlannerPacketFileKinds(packet, projectDir, { maxPasses = 3
         if (exists) scope.files_to_create = scopeListWithout(scope.files_to_create, issue.path);
         else scope.files_to_modify = scopeListWithout(scope.files_to_modify, issue.path);
         action = exists ? "file_kind_kept_modify" : "file_kind_kept_create";
+      } else if (issue.reason === OUTSIDE_LINK_REASON) {
+        scope[issue.declaredKind] = scopeListWithout(scope[issue.declaredKind], issue.path);
+        action = "file_kind_path_trimmed";
       } else if (issue.declaredKind === "files_to_modify" && /does not exist/.test(issue.reason)) {
         const creatorId = addDependencies ? dependableSiblingCreator(packet.handoffs, issue.taskIndex, issue.path) : null;
         if (creatorId != null) {

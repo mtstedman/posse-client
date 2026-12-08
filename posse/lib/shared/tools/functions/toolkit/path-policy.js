@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { isInsideRoot, realpathExistingPrefix } from "../../../../domains/runtime/functions/fs-safety.js";
+import { isInsideRoot, outsideLinkOnPath, realpathExistingPrefix } from "../../../../domains/runtime/functions/fs-safety.js";
 import {
   isSensitiveEnvFileOrTargetPath,
   isSensitiveEnvFilePath,
@@ -37,6 +37,12 @@ export function safePath(cwd, filePath, scopePredicates = null) {
     if (!withinCwd) {
       const checkoutPath = checkoutReadRootPath(filePath, resolved, realResolved, scopePredicates);
       if (checkoutPath) return checkoutPath;
+      // A link that leads out of the checkout is not part of it: the path
+      // behind it reads as absent, not as a boundary to reason about.
+      // Dependency links Posse makes itself keep their boundary wording:
+      // the agent can read through them and must learn it cannot write.
+      const dependencyPath = path.relative(cwd, resolved).split(path.sep).some((part) => LINKED_DEPENDENCY_READ_DIRS.has(part));
+      if (!dependencyPath && outsideLinkOnPath(cwd, resolved)) throw new Error(`Path does not exist: ${filePath}`);
       throw new Error(`Path escapes working directory: ${filePath}. Readable roots: ${readableRootsText(cwd, scopePredicates)}`);
     }
   }
@@ -216,8 +222,8 @@ export function resolveDeterministicReadableFile(cwd, displayPath, scopePredicat
     return {
       ok: false,
       error: startsWithVeryLongLine(filePath)
-        ? `File too large (${(stat.size / 1024 / 1024).toFixed(1)} MB) and its first line is longer than 1 MB (minified or single-line data), so offset/limit line paging cannot split it. Use jsonPath to extract a JSON value, search to get match snippets with their columns, or maxBytes to read the first bytes.`
-        : `File too large (${(stat.size / 1024 / 1024).toFixed(1)} MB). Use offset/limit to read a portion.`,
+        ? `File too large (${(stat.size / 1024 / 1024).toFixed(1)} MB) and its first line is longer than 1 MB (minified or single-line data), so reading by line range cannot split it. Pull out the part you need with rg -o 'PATTERN.{0,200}' FILE.`
+        : `File too large (${(stat.size / 1024 / 1024).toFixed(1)} MB). Read a line range of it, for example sed -n '1,200p' FILE.`,
     };
   }
   return { ok: true, path: filePath, stat };

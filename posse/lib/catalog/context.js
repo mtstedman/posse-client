@@ -28,7 +28,7 @@ export const CONTEXT_PRESSURE_THRESHOLDS = Object.freeze({
 // the generic line digest.
 export const CONTEXT_BOUNDING_DIGEST_KINDS = Object.freeze([
   "generic",
-  "search_files",
+  "search",
   "list_files",
   "symbol_card",
   "code_structure",
@@ -39,11 +39,11 @@ export const CONTEXT_BOUNDING_DIGEST_KINDS = Object.freeze([
 export const CONTEXT_CODE_STRUCTURE_DIGEST_FILE_LIMIT = 20;
 
 export const CONTEXT_BOUNDING_POLICIES = Object.freeze({
-  search_files: Object.freeze({
+  search: Object.freeze({
     capChars: 8000,
     headChars: 5200,
     tailChars: 1000,
-    digest: "search_files",
+    digest: "search",
   }),
   list_files: Object.freeze({
     capChars: 6000,

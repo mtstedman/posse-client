@@ -31,79 +31,79 @@ agent call. Prefetch support does not remove its callable definition.
 
 ### `artificer`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.agent_handoff`, `tools.bash`, `tools.clean_image`, `tools.compose_sprite_sheet`, `tools.custom_tools`, `tools.download_file`, `tools.edit_file`, `tools.extract_image_text`, `tools.generate_image`, `tools.git_history`, `tools.hash_file`, `tools.inspect_file`, `tools.list_files`, `tools.make_dir`, `tools.move_file`, `tools.prune_artifact_output`, `tools.read_file`, `tools.read_image_metadata`, `tools.search_files`, `tools.sub_agent`, `tools.validate_artifact_output`, `tools.write_file`.
+Deterministic: `tools.ack_operator_feedback`, `tools.agent_handoff`, `tools.bash`, `tools.clean_image`, `tools.compose_sprite_sheet`, `tools.custom_tools`, `tools.download_file`, `tools.edit_file`, `tools.extract_image_text`, `tools.generate_image`, `tools.git_history`, `tools.hash_file`, `tools.inspect_file`, `tools.list_files`, `tools.make_dir`, `tools.move_file`, `tools.prune_artifact_output`, `tools.read`, `tools.read_image_metadata`, `tools.search`, `tools.sub_agent`, `tools.validate_artifact_output`, `tools.write_file`.
 
 Atlas: `atlas.traverse_ref`.
 
 ### `assessor`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.agent_handoff`, `tools.bash`, `tools.custom_tools`, `tools.extract_image_text`, `tools.final_review`, `tools.git_history`, `tools.hash_file`, `tools.inspect_environment`, `tools.inspect_file`, `tools.list_files`, `tools.project_db_query`, `tools.read_file`, `tools.read_image_metadata`, `tools.run_scoped_checks`, `tools.run_unit_test`, `tools.search_files`, `tools.validate_artifact_output`, `tools.view_image`.
+Deterministic: `tools.ack_operator_feedback`, `tools.agent_handoff`, `tools.bash`, `tools.custom_tools`, `tools.extract_image_text`, `tools.final_review`, `tools.git_history`, `tools.hash_file`, `tools.inspect_environment`, `tools.inspect_file`, `tools.list_files`, `tools.project_db_query`, `tools.read`, `tools.read_image_metadata`, `tools.run_scoped_checks`, `tools.run_unit_test`, `tools.search`, `tools.validate_artifact_output`, `tools.view_image`.
 
 Atlas: `atlas.code.lens`, `atlas.code.skeleton`, `atlas.code.structure`, `atlas.code.survey`, `atlas.code.window`, `atlas.memory.feedback`, `atlas.memory.get`, `atlas.memory.surface`, `atlas.review.analyze`, `atlas.review.delta`, `atlas.review.risk`, `atlas.symbol.callers`, `atlas.symbol.get`, `atlas.symbol.search`, `atlas.traverse_ref`.
 
 ### `dev`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.agent_handoff`, `tools.custom_tools`, `tools.edit_file`, `tools.extract_image_text`, `tools.final_review`, `tools.git_history`, `tools.inspect_environment`, `tools.inspect_file`, `tools.install_dependencies`, `tools.list_files`, `tools.make_dir`, `tools.move_file`, `tools.project_db_query`, `tools.prune_artifact_output`, `tools.read_file`, `tools.read_image_metadata`, `tools.request_scope`, `tools.run_unit_test`, `tools.search_files`, `tools.setup_database`, `tools.sub_agent`, `tools.validate_artifact_output`.
+Deterministic: `tools.ack_operator_feedback`, `tools.agent_handoff`, `tools.custom_tools`, `tools.edit_file`, `tools.extract_image_text`, `tools.final_review`, `tools.git_history`, `tools.inspect_environment`, `tools.inspect_file`, `tools.install_dependencies`, `tools.list_files`, `tools.make_dir`, `tools.move_file`, `tools.project_db_query`, `tools.prune_artifact_output`, `tools.read`, `tools.read_image_metadata`, `tools.request_scope`, `tools.run_unit_test`, `tools.search`, `tools.setup_database`, `tools.sub_agent`, `tools.validate_artifact_output`.
 
 Atlas: `atlas.code.lens`, `atlas.code.skeleton`, `atlas.code.structure`, `atlas.code.survey`, `atlas.code.window`, `atlas.memory.feedback`, `atlas.memory.get`, `atlas.memory.surface`, `atlas.symbol.callers`, `atlas.symbol.get`, `atlas.symbol.search`, `atlas.traverse_ref`.
 
 ### `experiment-assessor`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read_file`, `tools.search_files`.
+Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read`, `tools.search`.
 
 Atlas: none.
 
 ### `experiment-corpus-prep`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read_file`, `tools.search_files`.
+Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read`, `tools.search`.
 
 Atlas: none.
 
 ### `experiment-diagnostic`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read_file`, `tools.search_files`.
+Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read`, `tools.search`.
 
 Atlas: none.
 
 ### `experiment-idea`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read_file`, `tools.search_files`.
+Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read`, `tools.search`.
 
 Atlas: none.
 
 ### `experiment-integration`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read_file`, `tools.search_files`.
+Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read`, `tools.search`.
 
 Atlas: none.
 
 ### `experiment-proctor`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read_file`, `tools.search_files`.
+Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read`, `tools.search`.
 
 Atlas: none.
 
 ### `experiment-setup`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read_file`, `tools.search_files`.
+Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read`, `tools.search`.
 
 Atlas: none.
 
 ### `experiment-writer`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read_file`, `tools.search_files`.
+Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read`, `tools.search`.
 
 Atlas: none.
 
 ### `planner`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.agent_handoff`, `tools.custom_tools`, `tools.dispatch_agent`, `tools.get_brief`, `tools.git_history`, `tools.inspect_environment`, `tools.inspect_file`, `tools.list_files`, `tools.project_db_query`, `tools.read_file`, `tools.request_clarification`, `tools.run_unit_test`, `tools.search_files`, `tools.setup_environment`.
+Deterministic: `tools.ack_operator_feedback`, `tools.agent_handoff`, `tools.custom_tools`, `tools.dispatch_agent`, `tools.get_brief`, `tools.git_history`, `tools.inspect_environment`, `tools.inspect_file`, `tools.list_files`, `tools.project_db_query`, `tools.read`, `tools.request_clarification`, `tools.run_unit_test`, `tools.search`, `tools.setup_environment`.
 
 Atlas: `atlas.code.lens`, `atlas.code.skeleton`, `atlas.code.structure`, `atlas.code.survey`, `atlas.memory.feedback`, `atlas.memory.get`, `atlas.memory.surface`, `atlas.symbol.callers`, `atlas.symbol.get`, `atlas.symbol.search`, `atlas.traverse_ref`.
 
 ### `researcher`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.agent_claim`, `tools.agent_handoff`, `tools.chain_read`, `tools.chain_verdict`, `tools.custom_tools`, `tools.dispatch_agent`, `tools.git_history`, `tools.hash_file`, `tools.inspect_file`, `tools.list_files`, `tools.read_file`, `tools.search_files`, `tools.sub_agent`, `tools.web_research_handoff`.
+Deterministic: `tools.ack_operator_feedback`, `tools.agent_claim`, `tools.agent_handoff`, `tools.chain_read`, `tools.chain_verdict`, `tools.custom_tools`, `tools.dispatch_agent`, `tools.git_history`, `tools.hash_file`, `tools.inspect_file`, `tools.list_files`, `tools.read`, `tools.search`, `tools.sub_agent`, `tools.web_research_handoff`.
 
 Atlas: `atlas.code.lens`, `atlas.code.skeleton`, `atlas.code.structure`, `atlas.code.survey`, `atlas.code.window`, `atlas.fetch_ref`, `atlas.memory.feedback`, `atlas.memory.get`, `atlas.memory.surface`, `atlas.symbol.callers`, `atlas.symbol.get`, `atlas.symbol.search`, `atlas.traverse_ref`.
 
@@ -675,7 +675,7 @@ Remote roles: `artificer`, `assessor`, `dev`, `experiment-assessor`, `experiment
 | Parallel calls | Yes |
 | System-prefetch capable | No |
 
-Inspect git history deterministically (log, show, blame, diff) without shell access. show accepts a commit revision and reports commit changes; it does not return file contents. Revision:path selectors (for example HEAD:src/app.js) are unsupported. Use path to filter history/diffs, and the issued read_file/chain_read tool or code.window for current source. Historical file blobs are not exposed by this tool.
+Inspect git history deterministically (log, show, blame, diff) without shell access. show accepts a commit revision and reports commit changes; it does not return file contents. Revision:path selectors (for example HEAD:src/app.js) are unsupported. Use path to filter history/diffs, and the issued read/chain_read tool or code.window for current source. Historical file blobs are not exposed by this tool.
 
 | Parameter | Type | Requirement | Constraints | Description |
 |---|---|---|---|---|
@@ -948,31 +948,26 @@ Remove non-deliverable sidecar files from a scoped artifact output directory whi
 | `remove_empty_dirs` | `boolean` | Optional |  | Remove empty directories left behind after pruning. Default: true. |
 | `task_mode` | `string` | Optional | values "image", "report", "content", "intake_processing" | Artifact task mode used to derive allowed formats. Default: image. |
 
-### `tools.read_file`
+### `tools.read`
 
 Remote roles: `artificer`, `assessor`, `dev`, `experiment-assessor`, `experiment-corpus-prep`, `experiment-diagnostic`, `experiment-idea`, `experiment-integration`, `experiment-proctor`, `experiment-setup`, `experiment-writer`, `planner`, `researcher`.
 
 | Contract field | Value |
 |---|---|
-| Canonical name | `read_file` |
-| Tool reference token | `tools.read_file` |
+| Canonical name | `read` |
+| Tool reference token | `tools.read` |
 | Provider callable name | Resolved from this token against the actual issued surface. |
 | Access | `read` |
 | Batchable input | No |
 | Parallel calls | Yes |
 | System-prefetch capable | No |
 
-Read the contents of a file. Returns numbered lines for precise references. Use offset/limit for large files. Optional search/jsonPath/maxBytes returns a structured JSON result.
+Read files with cat, head, tail or sed -n 'A,Bp', written as in a shell: `sed -n '120,180p' lib/a.js`. Reading one file returns its lines numbered. Output can be piped into head, tail, wc, sort, uniq, cut, tr or grep. Paths are relative to the working directory. No shell runs, so no other program is available.
 
 | Parameter | Type | Requirement | Constraints | Description |
 |---|---|---|---|---|
-| `jsonPath` | `string` | Optional |  | Dot-separated JSON path to extract from a JSON file. |
-| `limit` | `integer` | Optional |  | Maximum number of lines to read. Default: 2000; researcher reads with Atlas use the issued per-call bounds. |
-| `maxBytes` | `integer` | Optional |  | Maximum bytes to return in structured mode. |
-| `offset` | `integer` | Optional |  | Starting line number, 1-based. Default: 1 |
-| `path` | `string` | Required |  | File path (absolute or relative to working directory) |
-| `search` | `string` | Optional | max length 200 | Case-insensitive regex pattern to search within the selected line range. Unsafe nested-quantifier patterns are treated as literal text; results are capped at 100 matches. |
-| `searchContext` | `integer` | Optional | min 0 | Context lines around each search match in structured mode. Used only with search; default 2. |
+| `command` | `string` | Optional |  | One command line. |
+| `commands` | `array<string>` | Optional | min items 1; max items 10 | Several command lines in one call, in place of command. Each result comes back under its own `$ command` line. |
 
 ### `tools.read_image_metadata`
 
@@ -1149,35 +1144,26 @@ Run one unit-test file using Posse's fixed adapter for its language. The path mu
 |---|---|---|---|---|
 | `path` | `string` | Required | min length 1; max length 500 | Repository-relative unit-test file under a test* directory. |
 
-### `tools.search_files`
+### `tools.search`
 
 Remote roles: `artificer`, `assessor`, `dev`, `experiment-assessor`, `experiment-corpus-prep`, `experiment-diagnostic`, `experiment-idea`, `experiment-integration`, `experiment-proctor`, `experiment-setup`, `experiment-writer`, `planner`, `researcher`.
 
 | Contract field | Value |
 |---|---|
-| Canonical name | `search_files` |
-| Tool reference token | `tools.search_files` |
+| Canonical name | `search` |
+| Tool reference token | `tools.search` |
 | Provider callable name | Resolved from this token against the actual issued surface. |
 | Access | `read` |
 | Batchable input | No |
 | Parallel calls | Yes |
 | System-prefetch capable | No |
 
-Search file contents deterministically with ripgrep (rg), using regex or literal modes. Returns a self-bounded ranked result with at most one context line, matchesTotal, and file/count output modes; it does not return continuation pages. Content matches are grouped under one `File: path` header, then `line:match`, `line-before` and `line+after` rows.
+Search file contents with rg (ripgrep) or grep, written as in a shell: `rg -n 'createJob\(' lib -g '*.js' \| head -20`. Every rg option works; `rg --files -g 'PATTERN'` finds files by name. Output can be piped into head, tail, wc, sort, uniq, cut, tr or another grep. Paths are relative to the working directory. No shell runs, so no other program is available.
 
 | Parameter | Type | Requirement | Constraints | Description |
 |---|---|---|---|---|
-| `after_context` | `integer` | Optional |  | Lines of context after each content match. |
-| `before_context` | `integer` | Optional |  | Lines of context before each content match. |
-| `case_insensitive` | `boolean` | Optional |  | Match case-insensitively. Default: false. |
-| `context` | `integer` | Optional |  | Lines of context before and after each match. |
-| `head_limit` | `integer` | Optional |  | Maximum returned rows after offset. Default: 100, max: 500. |
-| `include` | `string` | Optional |  | Glob pattern to filter files, e.g. '*.js', '*.{ts,tsx}' |
-| `literal` | `boolean` | Optional |  | Treat pattern as literal text. Default: false, which enables regex interpretation. |
-| `multiline` | `boolean` | Optional |  | Allow regex to match across newlines. Default: false. |
-| `output_mode` | `string` | Optional | values "content", "files_with_matches", "count" | Result format. Default: content. |
-| `path` | `string` | Optional |  | File or directory to search in. Default: working directory |
-| `pattern` | `string` | Required |  | Search pattern. Interpreted as a regex unless literal is true. |
+| `command` | `string` | Optional |  | One command line. |
+| `commands` | `array<string>` | Optional | min items 1; max items 10 | Several command lines in one call, in place of command. Each result comes back under its own `$ command` line. |
 
 ### `tools.setup_database`
 
@@ -1482,7 +1468,6 @@ compatibility. The agent projection removes them.
 - `atlas.code.survey`: `sessionId`, `symbols`
 - `atlas.code.window`: `autoFill`, `identifiersToFind`, `sessionId`, `sliceContext`, `symbolId`
 - `atlas.fetch_ref`: `hashes`, `refs`
-- `tools.search_files`: `offset`
 - `atlas.symbol.callers`: `indexVersion`, `minConfidence`, `projection`, `symbolId`
 - `atlas.symbol.get`: `identifiersToFind`, `items`, `maxTokens`, `symbolId`, `symbolRef`
 - `atlas.symbol.search`: `entities`, `fileLexicalOverlapWeight`, `filterDeclarationFiles`, `filterToolingPaths`, `genericSymbolFrequencyThreshold`, `hierarchicalFileLimit`, `monorepoPackagePriors`, `semanticQueryNormalization`, `sessionId`, `taskText`, `taskType`, `vectorCandidateLimit`, `vectorEvidenceWeight`, `withinFileSymbolRerank`

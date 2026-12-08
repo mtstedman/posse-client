@@ -218,7 +218,7 @@ export class ToolGate {
   }
 
   isFileDiscovered(filePath, { cwd = null } = {}) {
-    return nativeIndexedReadTargets("read_file", { path: filePath }, { cwd })
+    return nativeIndexedReadTargets("read", { path: filePath }, { cwd })
       .some((target) => this.discoveredFiles.has(target.toLowerCase()));
   }
 
@@ -229,7 +229,7 @@ export class ToolGate {
     // Text search discovers addresses; it does not deliver a governing body.
     // Keep it on the evidence/telemetry rails while allowing it before an
     // ATLAS call. Exact source reads remain subject to the ATLAS-first gate.
-    if (toolName === "search_files") {
+    if (toolName === "search") {
       return { allowed: true, reason: "search_discovery" };
     }
     if (toolName === "chain_verdict") {
@@ -237,7 +237,7 @@ export class ToolGate {
     }
 
     const indexedReadTargets = nativeIndexedReadTargets(toolName, args, { cwd });
-    const exactReadTool = toolName === "read_file" || toolName === "chain_read";
+    const exactReadTool = toolName === "read" || toolName === "chain_read";
     if (indexedReadTargets.length > 0) {
       const gatedTargets = indexedReadTargets
         .filter((target) => !isEmptySourceFileForGate(target, { cwd }));

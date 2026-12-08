@@ -110,7 +110,7 @@ function normalizeContractShape(contract = {}) {
 }
 
 const EXACT_NAME_EXAMPLE_PREFERENCE = Object.freeze({
-  tools: ["read_file", "search_files", "list_files"],
+  tools: ["read", "search", "list_files"],
   atlas: ["symbol.get", "code.window", "symbol.search"],
 });
 

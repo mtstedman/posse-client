@@ -385,7 +385,7 @@ export async function runAtlasWarmJob(worker, job, wrappedJob, {
       return;
     }
 
-    const baselineBranch = payload._atlas_repository && payload.purpose === "main-full" && payload.branch
+    const baselineBranch = payload._atlas_repository && ATLAS_MAIN_GENERATION_PURPOSES.includes(payload.purpose) && payload.branch
       ? payload.branch : await resolveAtlasWarmBaselineBranch(repoRoot);
     const branch = typeof payload.branch === "string" ? payload.branch : (purpose === "wi" ? null : baselineBranch);
 

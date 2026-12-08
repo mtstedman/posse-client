@@ -517,7 +517,8 @@ export function cancelQueuedBranchWarmJobs(branch, reason = "branch_retired") {
   let canceled = 0;
   for (const row of rows) {
     const payload = parseJsonObject(row.payload_json, {});
-    if (payload.purpose !== "main-incremental" || String(payload.branch || "") !== target) continue;
+    // A sub-repository's branch of the same name is not this branch.
+    if (payload._atlas_repository || payload.purpose !== "main-incremental" || String(payload.branch || "") !== target) continue;
     canceled += update.run(
       ts,
       JSON.stringify({ skipped: reason, retired_by_atlas: true }),

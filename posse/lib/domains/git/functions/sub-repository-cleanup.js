@@ -5,9 +5,12 @@ import { disposeWorkItemAtlasGraph } from "../../integrations/functions/atlas.js
 import { isAbortError } from "../../runtime/functions/yield.js";
 import { gitProjectPrefix } from "./project-paths.js";
 import { isSubRepositoryCheckout, listSubRepositories, listSubRepositoriesAsync } from "./sub-repositories.js";
-import { subRepositoryMergeJournal } from "./sub-repository-merge.js";
+import { archiveSubRepositoryMerge, subRepositoryMergeJournal } from "./sub-repository-merge.js";
 import { deleteBranchPreservingTipAsync } from "./worktree-branch-ops.js";
 import { gitExecAsync } from "./utils.js";
+
+/** A mount holds work, or is not this project's: its worktree must stay. */
+export const SUB_REPOSITORY_MOUNT_KEPT = "SUB_REPOSITORY_MOUNT_KEPT";
 
 export function unmountSubRepositoriesForCleanup(git, projectDir, worktreePath) {
   const prefix = gitProjectPrefix(git, projectDir);
@@ -17,10 +20,10 @@ export function unmountSubRepositoriesForCleanup(git, projectDir, worktreePath) 
     const primary = path.join(projectDir, repository.path);
     const commonDir = cwd => fs.realpathSync(path.resolve(cwd, git(["rev-parse", "--git-common-dir"], cwd)));
     if (!isSubRepositoryCheckout(projectDir, repository.path) || commonDir(mount) !== commonDir(primary)) {
-      throw new Error(`Sub-repository worktree ${mount} does not belong to ${primary}`);
+      throw Object.assign(new Error(`Sub-repository worktree ${mount} does not belong to ${primary}`), { code: SUB_REPOSITORY_MOUNT_KEPT });
     }
     if (git(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"], mount)) {
-      throw new Error(`Sub-repository worktree ${mount} has uncommitted changes`);
+      throw Object.assign(new Error(`Sub-repository worktree ${mount} has uncommitted changes`), { code: SUB_REPOSITORY_MOUNT_KEPT });
     }
     return [{ mount, primary }];
   });
@@ -36,6 +39,8 @@ export function cleanupMergedSubRepositoryBranches({ projectDir, workItemId, bra
       targetBranch: entry.target, wiId: workItemId, reason: "sub-repository-merge-cleanup",
     });
     if (!result.ok) return false;
+    // The branch is gone; a later branch of the same name starts a new record.
+    archiveSubRepositoryMerge(workItemId, entry.path, branch);
     disposeWorkItemAtlasGraph({ projectDir: cwd, workItemId });
   }
   return true;
@@ -65,7 +70,10 @@ export async function gcSubRepositoryBranchesAsync(projectDir, onMsg, signal) {
         const result = await deleteBranchPreservingTipAsync(cwd, branch, {
           targetBranch, wiId, reason: "sub-repository-gc", signal, onMsg,
         });
-        if (result.ok) disposeWorkItemAtlasGraph({ projectDir: cwd, workItemId: wiId });
+        if (result.ok) {
+          if (entry) archiveSubRepositoryMerge(wiId, repository.path, branch);
+          disposeWorkItemAtlasGraph({ projectDir: cwd, workItemId: wiId });
+        }
         else onMsg(`GC: could not clean ${repository.path} branch ${branch}: ${result.error || result.reason}`);
       }
     } catch (error) {

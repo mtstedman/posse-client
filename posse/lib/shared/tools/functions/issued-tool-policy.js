@@ -43,7 +43,7 @@ const WRITE_TOOL_NAMES = new Set([
 // Tools that fetch external content need the remote web policy's asset
 // fetching grant in addition to their tool-surface issuance.
 const ASSET_FETCH_TOOL_NAMES = new Set(["download_file"]);
-const INTERNAL_DETERMINISTIC_TOOL_NAMES = new Set(["copy_file"]);
+const INTERNAL_DETERMINISTIC_TOOL_NAMES = new Set(["copy_file", "read_file_archived", "search_files_archived"]);
 const RESEARCHER_ATLAS_LOCKED_GENERIC_TOOLS = new Set([
   "chain_read",
   "chain_verdict",

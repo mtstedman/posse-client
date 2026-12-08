@@ -99,7 +99,8 @@ export function readRepoFileResult(repoRoot, repoRelPath, { targetSource = "file
   }
 
   if (!realAbs.startsWith(realRoot + path.sep) && realAbs !== realRoot) {
-    return failure("invalid_path", `Could not read ${relPath}: resolved path leaves the active repository`, "rejected", "symlink_outside_repo");
+    // A link leading out of the repository is not part of it.
+    return failure("file_not_found", `Could not read ${relPath}: the path does not exist in the active checkout`, "rejected", "not_found");
   }
 
   let stat;

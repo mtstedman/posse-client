@@ -1,4 +1,5 @@
-import { cleanupMergedSubRepositoryBranches, unmountSubRepositoriesForCleanup } from "./sub-repository-cleanup.js";
+import { isNativePulseColdError } from "./native/invoke.js";
+import { cleanupMergedSubRepositoryBranches, SUB_REPOSITORY_MOUNT_KEPT, unmountSubRepositoriesForCleanup } from "./sub-repository-cleanup.js";
 // lib/domains/git/functions/workflow-cleanup.js
 // Worktree GC, snapshot removal, and WI branch cleanup helpers.
 
@@ -142,7 +143,15 @@ export function createCleanupWorkflowHelpers(context, { guardStartupDirtyTreeAsy
       return false;
     }
 
-    unmountSubRepositoriesForCleanup(gitExec, cwd, target);
+    // A mount with uncommitted work, or one that is not this project's, keeps
+    // the worktree: the removal is reported as not done. A native
+    // authorization failure is the caller's to see. Any other failure to list
+    // mounts leaves the removal to Git, which refuses what it cannot remove.
+    try { unmountSubRepositoriesForCleanup(gitExec, cwd, target); }
+    catch (error) {
+      if (error?.code === SUB_REPOSITORY_MOUNT_KEPT) return false;
+      if (isNativePulseColdError(error)) throw error;
+    }
     const registered = gitWorktreeIsRegistered(target, cwd);
     if (registered) {
       try {

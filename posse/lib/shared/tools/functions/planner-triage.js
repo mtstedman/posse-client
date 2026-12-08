@@ -197,7 +197,7 @@ export function appendPlannerTriageNotice(response, session, policy, requested, 
 export function __testPlannerTriageSequence({
   role = "planner",
   researchInvestigation = true,
-  tools = ["dispatch_agent", "agent_handoff", "read_file"],
+  tools = ["dispatch_agent", "agent_handoff", "read"],
   agentCallId = null,
 } = {}, calls = []) {
   const session = { bootConfig: { role, researchInvestigation, agentCallId } };

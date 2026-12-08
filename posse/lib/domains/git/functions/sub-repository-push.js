@@ -5,6 +5,7 @@ import { gitPushWithGitHubCliFallback } from "./git-push-auth.js";
 import { adminGitExec } from "./admin-git-exec.js";
 import { isSubRepositoryCheckout, listSubRepositories } from "./sub-repositories.js";
 import { gitProjectPrefix } from "./project-paths.js";
+import { landedSubRepositoryCommits } from "./sub-repository-merge.js";
 
 function optional(git, args, cwd) {
   try { return git(args, cwd); }
@@ -29,13 +30,20 @@ export function collectSubRepositoryPushes(projectDir, git) {
       ? optional(git, ["config", "--get", `branch.${branch}.merge`], cwd).replace(/^refs\/heads\//u, "") || branch
       : branch;
     const upstream = remote && optional(git, ["rev-parse", "--verify", "--quiet", `refs/remotes/${remote}/${upstreamBranch}`], cwd);
-    const ahead = remote ? Number(git(["rev-list", "--count", upstream ? `${upstream}..${head}` : head], cwd)) : 0;
-    return [{ ...repository, cwd, head, branch, remote, upstreamBranch, upstream, ahead }];
+    // Only work Posse landed is Posse's to publish. A nested checkout that is
+    // ahead for the operator's own reasons is left alone.
+    const landed = landedSubRepositoryCommits(repository.path);
+    const unpublished = remote && landed.length
+      ? git(["rev-list", "--max-count=5000", upstream ? `${upstream}..${head}` : head], cwd).split("\n").filter(Boolean) : [];
+    const ahead = landed.some(commit => unpublished.includes(commit)) ? unpublished.length : 0;
+    return [{ ...repository, cwd, head, branch, remote, upstreamBranch, upstream, ahead, landedHere: landed.length > 0 }];
   });
 }
 
 function verifyPublishedPointer({ git, repository, projectDir, candidate, mainUpstream }) {
-  if (!POINTER_SUB_REPOSITORY_KINDS.has(repository.kind)) return;
+  // A repository Posse never landed work in is the operator's to publish, and
+  // one without a remote has nowhere to publish to: it is reported instead.
+  if (!POINTER_SUB_REPOSITORY_KINDS.has(repository.kind) || !repository.landedHere || !repository.remote) return;
   const relative = `${gitProjectPrefix(git, projectDir)}${repository.path}`;
   const pointer = optional(git, ["rev-parse", "--verify", `${candidate}:${relative}`], projectDir);
   if (!pointer) return;

@@ -19,7 +19,10 @@ import { redactComplementaryReadResult } from "./deterministic-mcp/read-file-red
 import { createScopedMutationTools } from "./deterministic-mcp/scoped-mutations.js";
 import { ResearchSessionStore } from "../classes/ResearchSessionStore.js";
 import { redactComplementarySearchRows } from "./deterministic-mcp/search-file-redaction.js";
-import { TOOL_HASH_FILE, TOOL_LIST_FILES, TOOL_READ_FILE, TOOL_WRITE_FILE, TOOL_EDIT_FILE, TOOL_REQUEST_SCOPE, TOOL_READ_IMAGE_METADATA, TOOL_VALIDATE_ARTIFACT_OUTPUT, TOOL_PRUNE_ARTIFACT_OUTPUT, TOOL_CLEAN_IMAGE, TOOL_EXTRACT_IMAGE_TEXT, TOOL_RUN_UNIT_TEST, TOOL_SEARCH_FILES, TOOL_GIT_HISTORY, TOOL_INSPECT_FILE, TOOL_BASH, TOOL_AGENT_FEEDBACK, TOOL_GET_OPERATOR_FEEDBACK, TOOL_ACK_OPERATOR_FEEDBACK, TOOL_MOVE_FILE, TOOL_COPY_FILE, TOOL_MAKE_DIR, TOOL_CHAIN_READ, TOOL_CHAIN_VERDICT, TOOL_GENERATE_IMAGE, TOOL_GET_BRIEF, buildScopePredicates, createDeterministicToolkit, createBashExecutor, safePath } from "../../../shared/tools/functions/toolkit/index.js";
+import { commandToolCalls, createCommandTool } from "../../../shared/tools/functions/toolkit/command-tool.js";
+import { redactSecrets } from "../../atlas/functions/v2/retrieval/redaction.js";
+import { scrubSecretText } from "../../../shared/telemetry/functions/logging/scrub-secret-text.js";
+import { TOOL_HASH_FILE, TOOL_LIST_FILES, TOOL_READ, TOOL_SEARCH, TOOL_READ_FILE, TOOL_WRITE_FILE, TOOL_EDIT_FILE, TOOL_REQUEST_SCOPE, TOOL_READ_IMAGE_METADATA, TOOL_VALIDATE_ARTIFACT_OUTPUT, TOOL_PRUNE_ARTIFACT_OUTPUT, TOOL_CLEAN_IMAGE, TOOL_EXTRACT_IMAGE_TEXT, TOOL_RUN_UNIT_TEST, TOOL_SEARCH_FILES, TOOL_GIT_HISTORY, TOOL_INSPECT_FILE, TOOL_BASH, TOOL_AGENT_FEEDBACK, TOOL_GET_OPERATOR_FEEDBACK, TOOL_ACK_OPERATOR_FEEDBACK, TOOL_MOVE_FILE, TOOL_COPY_FILE, TOOL_MAKE_DIR, TOOL_CHAIN_READ, TOOL_CHAIN_VERDICT, TOOL_GENERATE_IMAGE, TOOL_GET_BRIEF, buildScopePredicates, createDeterministicToolkit, createBashExecutor, safePath } from "../../../shared/tools/functions/toolkit/index.js";
 import { TOOL_PROJECT_DB_QUERY, TOOL_AGENT_CLAIM, TOOL_REPORT_CLAIMS, TOOL_SUB_AGENT, TOOL_SUB_AGENT_NEXT_INPUT, TOOL_WEB_RESEARCH_HANDOFF, TOOL_DOWNLOAD_FILE, TOOL_COMPOSE_SPRITE_SHEET, TOOL_VIEW_IMAGE } from "../../../catalog/native-tools.js";
 import { downloadFilesWithinScope } from "../../web-research/functions/download-files.js";
 import { composeSpriteSheetWithinScope } from "../../../shared/tools/functions/toolkit/sprite-sheet.js";
@@ -466,7 +469,7 @@ let effectiveScopePredicates = scopeParseState.invalid
   : scopePredicates;
 
 // Tight-loop duplicate read guard:
-// Short-circuit identical read_file calls against unchanged files.
+// Short-circuit identical file reads against unchanged files.
 const READ_DEDUPE_WINDOW_MS = 8000;
 
 function gatewayScopeState(scopeKey = gateScopeKey, { gateConfiguration = null } = {}) {
@@ -1094,18 +1097,18 @@ function issuedAtlasActionsForModelText() {
   return catalog && Array.isArray(catalog.tools) ? new Set(remoteAtlasRouteTools(catalog)) : null;
 }
 
-// Issuance withdraws read_file from a role once ATLAS is issued; blame would
+// Issuance withdraws read from a role once ATLAS is issued; blame would
 // otherwise return the same indexed source line by line.
 async function execGitHistoryForRole(args = {}) {
   const output = await execGitHistory(args, workspaceCwd, effectiveScopePredicates);
   const op = String(args?.op || "").trim();
   if (op === "show" && args?.path && roleName === "planner" && !String(output).startsWith("Error:")) {
     const issuedAtlasActions = issuedAtlasActionsForModelText();
-    return `${output}\n\nContent note: git_history show does not return current worktree file content. Use read_file for a non-indexed file, or ${issuedIndexedSourceReadPhrase(issuedAtlasActions)} for indexed source.`;
+    return `${output}\n\nContent note: git_history show does not return current worktree file content. Use read for a non-indexed file, or ${issuedIndexedSourceReadPhrase(issuedAtlasActions)} for indexed source.`;
   }
   if (op !== "blame") return output;
   const issuedAtlasActions = issuedAtlasActionsForModelText();
-  if (!(issuedAtlasActions?.size > 0) || !atlasReplacesNativeTool("read_file", roleName)) return output;
+  if (!(issuedAtlasActions?.size > 0) || !atlasReplacesNativeTool("read", roleName)) return output;
   return blameWithoutLineText(output);
 }
 
@@ -1157,7 +1160,7 @@ const {
 } = createDeterministicToolkit({
   safePath,
   skipObservationLogging: true,
-  transformSearchRows: (rows, context) => (atlasAvailable && atlasNativeToolIsComplementary("search_files", roleName)
+  transformSearchRows: (rows, context) => (atlasAvailable && atlasNativeToolIsComplementary("search", roleName)
     ? redactComplementarySearchRows(rows, context, {
       onFallback: (error) => appendToolLog({ event: "search_files_redaction_fallback", error }),
     })
@@ -1246,8 +1249,8 @@ function _statReadTarget(args = {}) {
 }
 
 async function dedupeReadFile(args = {}) {
-  const complementary = atlasAvailable && atlasNativeToolIsComplementary("read_file", roleName);
-  const normalizedArgs = complementary ? boundForwardedReadArgs("read_file", args) : args || {};
+  const complementary = atlasAvailable && atlasNativeToolIsComplementary("read", roleName);
+  const normalizedArgs = complementary ? boundForwardedReadArgs("read", args) : args || {};
   const now = Date.now();
   const key = _buildReadDedupeKey(normalizedArgs);
   const stat = _statReadTarget(normalizedArgs);
@@ -1264,7 +1267,7 @@ async function dedupeReadFile(args = {}) {
     && lastReadMeta.mtimeMs === stat.mtimeMs
   ) {
     const elapsed = Math.max(0, now - lastReadMeta.atMs);
-    return `${NATIVE_DUPLICATE_READ_SUPPRESSED_PREFIX} ${normalizedArgs.path} (same range, unchanged file, ${elapsed}ms since last read). Reuse the previous read result or change offset/limit.`;
+    return `${NATIVE_DUPLICATE_READ_SUPPRESSED_PREFIX} ${normalizedArgs.path} (same range, unchanged file, ${elapsed}ms since last read). Reuse the previous read result or read a different line range.`;
   }
 
   let result = execReadFile(normalizedArgs, workspaceCwd, effectiveScopePredicates);
@@ -1289,6 +1292,57 @@ async function dedupeReadFile(args = {}) {
     state.lastReadMeta = null;
   }
   return result;
+}
+
+// Which of `search` and `read` this call's role was issued, carried on the
+// call's own arguments from the dispatch that knows it to the executor.
+const COMMAND_TOOL_ISSUED = Symbol("commandToolIssued");
+
+// A `search` call that only reads, or a `read` call that only searches, is the
+// other tool's call when the role holds it: every limit and record keyed on
+// the tool then follows what the call does, not which name carried it.
+function routeCommandToolCall(toolName, args, allowedNames) {
+  const issued = (name) => (!allowedNames || allowedNames.has(name)) && TOOL_SCHEMA_MAP.has(name);
+  const kinds = { read: issued("read"), search: issued("search") };
+  if (args && typeof args === "object") {
+    Object.defineProperty(args, COMMAND_TOOL_ISSUED, { value: kinds, enumerable: false, configurable: true });
+  }
+  // A name the role was not issued is refused as itself, whatever it carries.
+  if (!kinds[toolName]) return toolName;
+  const called = new Set(commandToolCalls(args).map((call) => call.kind));
+  const only = called.size === 1 ? [...called][0] : null;
+  return (only === "read" || only === "search") && only !== toolName && kinds[only] ? only : toolName;
+}
+
+async function redactCommandToolOutput(text) {
+  try {
+    return await redactSecrets(text);
+  } catch (err) {
+    appendToolLog({ event: "command_tool_redaction_fallback", error: scrubSecretText(String(err?.message || err || "unknown redaction error")).slice(0, 500) });
+    return scrubSecretText(text);
+  }
+}
+
+// `search` and `read`: the command lines are carried out by command-tool.js;
+// a read of one file goes through the same reader, limits and duplicate check
+// as ever. Roles that read beside Atlas keep its per-read line limits and
+// secret masking on everything else a command returns.
+async function runCommandToolForRole(toolName, args = {}) {
+  const issued = args?.[COMMAND_TOOL_ISSUED] || { read: toolName === "read", search: toolName === "search" };
+  const complementary = atlasAvailable && atlasNativeToolIsComplementary(toolName, roleName);
+  const run = createCommandTool({
+    readFile: (request) => dedupeReadFile(request),
+    kinds: {
+      read: issued.read,
+      search: issued.search,
+      readElsewhere: TOOL_SCHEMA_MAP.has("chain_read") ? "Read a file with chain_read." : "",
+    },
+    ...(complementary ? {
+      redactOutput: redactCommandToolOutput,
+      lineCap: (file) => (file ? nativeReadMaxLines({ path: file }) : ATLAS_CHAIN_READ_MAX_LINES),
+    } : {}),
+  });
+  return run(args, workspaceCwd, effectiveScopePredicates);
 }
 
 // Shape of a planner handoff's `tasks` argument for telemetry: enough to
@@ -1477,9 +1531,9 @@ const ALL_NATIVE_TOOL_NAMES = Object.freeze(registeredToolNames());
 
 function legacyToolNamesForUnscopedRole() {
   return [
-    "read_file",
+    "read",
     "list_files",
-    "search_files",
+    "search",
     "git_history",
     "inspect_file",
     "hash_file",
@@ -1547,28 +1601,14 @@ function addToolSchema(schema) {
   }
 }
 
-function readFileSchemaForCurrentBoot() {
-  if (!atlasAvailable) return TOOL_READ_FILE;
-  if (atlasNativeToolIsComplementary("read_file", roleName)) {
-    // Roles that keep read_file beside Atlas (researcher, dev, fix) read
-    // indexed source at the wider allowance; non-indexed files keep the
-    // chain-read cap.
-    const maxLines = ATLAS_RESEARCHER_READ_MAX_LINES;
-    return {
-      ...TOOL_READ_FILE,
-      description: `Read source or text from a known file as numbered lines. Use offset and limit for a precise range; indexed source returns at most ${ATLAS_RESEARCHER_READ_MAX_LINES} lines per call and non-indexed files at most ${ATLAS_CHAIN_READ_MAX_LINES}.`,
-      parameters: {
-        ...TOOL_READ_FILE.parameters,
-        properties: {
-          path: TOOL_READ_FILE.parameters.properties.path,
-          offset: TOOL_READ_FILE.parameters.properties.offset,
-          limit: { type: "integer", minimum: 1, maximum: maxLines,
-            description: `Maximum lines to return; indexed source defaults to ${ATLAS_RESEARCHER_READ_MAX_LINES}, while non-indexed files remain capped at ${ATLAS_CHAIN_READ_MAX_LINES}.` },
-        },
-      },
-    };
-  }
-  return TOOL_READ_FILE;
+function readSchemaForCurrentBoot() {
+  if (!atlasAvailable || !atlasNativeToolIsComplementary("read", roleName)) return TOOL_READ;
+  // Roles that keep read beside Atlas (researcher, dev, fix) read indexed
+  // source at the wider allowance; non-indexed files keep the chain-read cap.
+  return {
+    ...TOOL_READ,
+    description: `${TOOL_READ.description} One read returns at most ${ATLAS_RESEARCHER_READ_MAX_LINES} lines of indexed source and ${ATLAS_CHAIN_READ_MAX_LINES} of any other file; read the next range for more.`,
+  };
 }
 
 function compactAgentHandoffIssued() {
@@ -1613,21 +1653,21 @@ addToolSchema(getToolSchemaForRole("dispatch_agent", roleName, {
 addToolSchema(TOOL_WEB_RESEARCH_HANDOFF);
 addToolSchema(getToolSchemaForRole("final_review", roleName));
 
-// Atlas-active researchers use the ordinary bounded read_file fallback. The
+// Atlas-active researchers use the ordinary bounded read fallback. The
 // chain ledger remains available only when Atlas is absent.
 // Owner-hot mode keeps every tool implementation loaded; per-session shims/owner
 // gates decide which of these schemas an agent sees and may call.
 if (ownerHotGateway || hasVerifiedToolContract()) {
-  addToolSchema(readFileSchemaForCurrentBoot());
+  addToolSchema(readSchemaForCurrentBoot());
   addToolSchema(TOOL_CHAIN_READ);
   addToolSchema(TOOL_CHAIN_VERDICT);
 } else if (isResearcherRole && !atlasAvailable) {
   addToolSchema(TOOL_CHAIN_READ);
   addToolSchema(TOOL_CHAIN_VERDICT);
 } else {
-  addToolSchema(readFileSchemaForCurrentBoot());
+  addToolSchema(readSchemaForCurrentBoot());
 }
-for (const schema of [TOOL_LIST_FILES, TOOL_SEARCH_FILES, TOOL_GIT_HISTORY, TOOL_INSPECT_FILE, TOOL_HASH_FILE]) {
+for (const schema of [TOOL_LIST_FILES, TOOL_SEARCH, TOOL_GIT_HISTORY, TOOL_INSPECT_FILE, TOOL_HASH_FILE, TOOL_READ_FILE, TOOL_SEARCH_FILES]) {
   addToolSchema(schema);
 }
 addToolSchema(TOOL_AGENT_FEEDBACK);
@@ -2387,10 +2427,12 @@ mcpToolRegistry.attach("sub_agent_next_input", (args) => executeSubAgentNextInpu
 mcpToolRegistry.attach("dispatch_agent", (args) => executeDispatchAgentTool(args || {}));
 mcpToolRegistry.attach("web_research_handoff", (args) => executeWebResearchHandoffTool(args || {}));
 mcpToolRegistry.attach("final_review", () => executeFinalReviewTool());
-mcpToolRegistry.attach("read_file", (args) => dedupeReadFile(args || {}));
+mcpToolRegistry.attach("read", (args) => runCommandToolForRole("read", args || {}));
+mcpToolRegistry.attach("read_file_archived", (args) => execReadFile(args || {}, workspaceCwd, effectiveScopePredicates));
 mcpToolRegistry.attach("get_brief", (args) => execGetBrief(args || {}, workspaceCwd, effectiveScopePredicates));
 mcpToolRegistry.attach("list_files", (args) => execListFiles(args || {}, workspaceCwd, effectiveScopePredicates));
-mcpToolRegistry.attach("search_files", (args) => execSearchFiles(args || {}, workspaceCwd, effectiveScopePredicates));
+mcpToolRegistry.attach("search", (args) => runCommandToolForRole("search", args || {}));
+mcpToolRegistry.attach("search_files_archived", (args) => execSearchFiles(args || {}, workspaceCwd, effectiveScopePredicates));
 mcpToolRegistry.attach("git_history", (args) => execGitHistoryForRole(args || {}));
 mcpToolRegistry.attach("inspect_file", (args) => execInspectFile(args || {}, workspaceCwd, effectiveScopePredicates));
 mcpToolRegistry.attach("hash_file", (args) => execHashFile(args || {}, workspaceCwd, effectiveScopePredicates));
@@ -2574,16 +2616,16 @@ function rebuildNativeToolSchemas() {
   addToolSchema(TOOL_WEB_RESEARCH_HANDOFF);
   addToolSchema(getToolSchemaForRole("final_review", roleName));
   if (ownerHotGateway || hasVerifiedToolContract()) {
-    addToolSchema(readFileSchemaForCurrentBoot());
+    addToolSchema(readSchemaForCurrentBoot());
     addToolSchema(TOOL_CHAIN_READ);
     addToolSchema(TOOL_CHAIN_VERDICT);
   } else if (isResearcherRole && !atlasAvailable) {
     addToolSchema(TOOL_CHAIN_READ);
     addToolSchema(TOOL_CHAIN_VERDICT);
   } else {
-    addToolSchema(readFileSchemaForCurrentBoot());
+    addToolSchema(readSchemaForCurrentBoot());
   }
-  for (const schema of [TOOL_LIST_FILES, TOOL_SEARCH_FILES, TOOL_GIT_HISTORY, TOOL_INSPECT_FILE, TOOL_HASH_FILE]) {
+  for (const schema of [TOOL_LIST_FILES, TOOL_SEARCH, TOOL_GIT_HISTORY, TOOL_INSPECT_FILE, TOOL_HASH_FILE, TOOL_READ_FILE, TOOL_SEARCH_FILES]) {
     addToolSchema(schema);
   }
   addToolSchema(TOOL_AGENT_FEEDBACK);
@@ -2625,10 +2667,12 @@ function attachToolExecutorsForCurrentBoot() {
   mcpToolRegistry.attach("dispatch_agent", (args) => executeDispatchAgentTool(args || {}));
   mcpToolRegistry.attach("web_research_handoff", (args) => executeWebResearchHandoffTool(args || {}));
   mcpToolRegistry.attach("final_review", () => executeFinalReviewTool());
-  mcpToolRegistry.attach("read_file", (args) => dedupeReadFile(args || {}));
+  mcpToolRegistry.attach("read", (args) => runCommandToolForRole("read", args || {}));
+  mcpToolRegistry.attach("read_file_archived", (args) => execReadFile(args || {}, workspaceCwd, effectiveScopePredicates));
 mcpToolRegistry.attach("get_brief", (args) => execGetBrief(args || {}, workspaceCwd, effectiveScopePredicates));
   mcpToolRegistry.attach("list_files", (args) => execListFiles(args || {}, workspaceCwd, effectiveScopePredicates));
-  mcpToolRegistry.attach("search_files", (args) => execSearchFiles(args || {}, workspaceCwd, effectiveScopePredicates));
+  mcpToolRegistry.attach("search", (args) => runCommandToolForRole("search", args || {}));
+  mcpToolRegistry.attach("search_files_archived", (args) => execSearchFiles(args || {}, workspaceCwd, effectiveScopePredicates));
   mcpToolRegistry.attach("git_history", (args) => execGitHistoryForRole(args || {}));
   mcpToolRegistry.attach("inspect_file", (args) => execInspectFile(args || {}, workspaceCwd, effectiveScopePredicates));
   mcpToolRegistry.attach("hash_file", (args) => execHashFile(args || {}, workspaceCwd, effectiveScopePredicates));
@@ -2933,13 +2977,13 @@ async function runNativeToolThroughGate(toolName, args, handler) {
       attempt_id: mcpAttemptId,
       agent_call_id: mcpAgentCallId,
     },
-    ...(atlasAvailable && toolName === "read_file"
+    ...(atlasAvailable && toolName === "read"
       && atlasNativeToolIsComplementary(toolName, roleName) ? { minChars: 1 } : {}),
   });
 }
 
 function boundForwardedReadArgs(toolName, args = {}) {
-  if (toolName !== "read_file") return args;
+  if (toolName !== "read") return args;
   const maxLines = nativeReadMaxLines(args);
   const requested = Number(args?.limit);
   return {
@@ -2951,7 +2995,7 @@ function boundForwardedReadArgs(toolName, args = {}) {
 }
 
 function nativeReadMaxLines(args = {}) {
-  return atlasNativeToolIsComplementary("read_file", roleName)
+  return atlasNativeToolIsComplementary("read", roleName)
     && isIndexableSourcePath(args?.path, { cwd: workspaceCwd })
     ? ATLAS_RESEARCHER_READ_MAX_LINES
     : ATLAS_CHAIN_READ_MAX_LINES;
@@ -3383,7 +3427,7 @@ async function handleRequest(msg) {
     const requestedToolName = String(params?.name || "");
     const normalizedRequestToolName = _normalizeGatewayToolRequestName(requestedToolName);
     const requestedAtlasTool = normalizedRequestToolName.startsWith("atlas.") || normalizedRequestToolName.startsWith("atlas_");
-    const toolName = requestedAtlasTool ? normalizedRequestToolName : _stripToolsPrefix(normalizedRequestToolName);
+    let toolName = requestedAtlasTool ? normalizedRequestToolName : _stripToolsPrefix(normalizedRequestToolName);
     let args = params?.arguments || {};
     const start = Date.now();
     let nativeAllowedToolNames;
@@ -3397,6 +3441,7 @@ async function handleRequest(msg) {
       sendRemoteToolCatalogError(id, err, "tools/call");
       return;
     }
+    if (toolName === "read" || toolName === "search") toolName = routeCommandToolCall(toolName, args, nativeAllowedToolNames);
     appendToolLog({
       event: "tool_call",
       requestId: id ?? null,
@@ -3607,7 +3652,7 @@ async function handleRequest(msg) {
           role: roleName,
           reason: "fallback_only_atlas_tool",
         });
-        const deniedText = `ATLAS tool ${toolName} is intentionally not exposed. Use ${issuedIndexedSourceReadPhrase(issuedAtlasActionsForModelText())} for indexed source. Use the issued deterministic ${isResearcherRole && !atlasAvailable ? "chain_read" : "read_file"} tool for exact file content.`;
+        const deniedText = `ATLAS tool ${toolName} is intentionally not exposed. Use ${issuedIndexedSourceReadPhrase(issuedAtlasActionsForModelText())} for indexed source. Use the issued deterministic ${isResearcherRole && !atlasAvailable ? "chain_read" : "read"} tool for exact file content.`;
         recordRejectedToolCall({ toolName, args, text: deniedText, reason: "fallback_only_atlas_tool" });
         sendMessage(jsonRpcSuccess(id, {
           content: [{

@@ -4,6 +4,7 @@ import { ToolCatalog } from "../../../../shared/tools/classes/ToolCatalog.js";
 import { OPERATOR_FEEDBACK_DELIVERY_MARKER } from "../../../../catalog/operator-feedback.js";
 import { canonicalAtlasToolUseActionName, formatAtlasToolUseDisplayName } from "../../../../shared/tools/functions/mcp-surface.js";
 import { atlasSummaryHint } from "../../../observability/functions/observations.js";
+import { commandToolText, withCommandToolTargets } from "../../../../shared/tools/functions/command-tool-calls.js";
 
 export function truncateToolResultPreservingFeedback(result, maxChars = 100000) {
   const text = String(result ?? "");
@@ -77,8 +78,10 @@ const OBSERVED_TOOL_FORMATTERS = {
   web_research_handoff(input = {}) {
     return { target: input.protocol || "", summary: `WebResearchHandoff: ${(input.findings || []).length} finding(s)` };
   },
-  read_file(input = {}) {
-    return { target: input.path || "", summary: `Read: ${input.path || "?"}` };
+  read(rawInput = {}) {
+    const input = withCommandToolTargets("read", rawInput);
+    const target = input.path || input.file_path || commandToolText(input);
+    return { target, summary: `Read: ${target || "?"}` };
   },
   write_file(input = {}) {
     return { target: input.path || "", summary: `Write: ${input.path || "?"}` };
@@ -89,8 +92,9 @@ const OBSERVED_TOOL_FORMATTERS = {
   list_files(input = {}) {
     return { target: input.path || "", summary: `List: ${input.path || "."}` };
   },
-  search_files(input = {}) {
-    const pattern = input.pattern || "?";
+  search(rawInput = {}) {
+    const input = withCommandToolTargets("search", rawInput);
+    const pattern = input.pattern || commandToolText(input) || "?";
     return { target: pattern, summary: `Search: "${pattern}"` };
   },
   inspect_file(input = {}) {

@@ -14,7 +14,9 @@ export const TOOLS_SUITE = [
   { name: "web_research_handoff", mutatesWorktree: false, budgetExempt: true, advertise: ["function", "mcp"] },
   // Dev/fix close-out: the owner runs the declared tests and a reviewer agent.
   { name: "final_review", mutatesWorktree: false, budgetExempt: true, advertise: ["function", "mcp"] },
-  { name: "read_file", mutatesWorktree: false, advertise: ["function", "mcp"] },
+  { name: "read", mutatesWorktree: false, advertise: ["function", "mcp"] },
+  // Archived: the executor stays registered, and no transport offers it.
+  { name: "read_file_archived", mutatesWorktree: false, advertise: [] },
   { name: "get_brief", mutatesWorktree: false, advertise: ["function", "mcp"] },
   { name: "agent_feedback", mutatesWorktree: false, budgetExempt: true, advertise: ["function", "mcp"] },
   // Recovery executor retained for interrupted transports, but never issued to
@@ -24,7 +26,8 @@ export const TOOLS_SUITE = [
   { name: "write_file", mutatesWorktree: true, advertise: ["function", "mcp"] },
   { name: "edit_file", mutatesWorktree: true, advertise: ["function", "mcp"] },
   { name: "list_files", mutatesWorktree: false, advertise: ["function", "mcp"] },
-  { name: "search_files", mutatesWorktree: false, advertise: ["function", "mcp"] },
+  { name: "search", mutatesWorktree: false, advertise: ["function", "mcp"] },
+  { name: "search_files_archived", mutatesWorktree: false, advertise: [] },
   { name: "git_history", mutatesWorktree: false, advertise: ["function", "mcp"] },
   { name: "inspect_file", mutatesWorktree: false, advertise: ["function", "mcp"] },
   { name: "hash_file", mutatesWorktree: false, advertise: ["function", "mcp"] },

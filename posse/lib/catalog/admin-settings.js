@@ -444,7 +444,7 @@ export const ADMIN_SETTING_DESCRIPTION_OVERRIDES = Object.freeze({
   atlas_view_layer_merge: "Build ATLAS views from separate per-source symbol layers. Turn off only to fall back to the older single-table views.",
   // Debug · tool ablation
   atlas_tools_disabled: "Comma-separated ATLAS actions to hide from new agent sessions (for example code.survey,symbol.card).",
-  agent_tools_disabled: "Comma-separated tools to hide from new agent sessions. Plain names (read_file) are native tools; dotted names (code.lens) are ATLAS actions; prefix with a role (dev:code.lens) to target one role. agent_handoff is always kept.",
+  agent_tools_disabled: "Comma-separated tools to hide from new agent sessions. Plain names (read) are native tools; dotted names (code.lens) are ATLAS actions; prefix with a role (dev:code.lens) to target one role. agent_handoff is always kept.",
   // Debug · ATLAS internals
   atlas_usage_telemetry: "Record ATLAS action counts and latency in a per-repository telemetry store. Off stops recording; tool results are unaffected.",
   atlas_live_buffers: "Send developer file writes and edits to the live ATLAS index as they happen.",

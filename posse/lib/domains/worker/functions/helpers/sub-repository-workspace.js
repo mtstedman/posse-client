@@ -1,3 +1,4 @@
+import path from "node:path";
 import { ensureSubRepositoryAtlasWarm } from "./sub-repository-atlas.js";
 // lib/domains/worker/functions/helpers/sub-repository-workspace.js
 //
@@ -13,11 +14,13 @@ import { logEvent } from "../../../queue/functions/index.js";
 import { isAbortError } from "../../../runtime/functions/yield.js";
 import { listProjectSubRepositoriesForWorkspaceAsync, normalizeRepositoryPath } from "../../../git/functions/sub-repositories.js";
 import {
+  attachDetachedSubRepositoryAsync,
   ensureSubRepositoryMountAsync,
   recordSubRepositoryPointerAsync,
   subRepositoryMountPath,
 } from "../../../git/functions/sub-repository-worktrees.js";
 import { withWorktreeLockAsync } from "../../../git/functions/worktree-locks.js";
+import { resolveSharedTrunkConfig, SharedTrunkConfigError } from "../../../git/functions/shared-trunk-config.js";
 
 function firstLine(error) {
   return String(error?.message || error).split("\n")[0];
@@ -38,6 +41,18 @@ async function recordMovedPointersAsync(worker, job, { workItemId, mainWorktree,
       if (isAbortError(error)) throw error;
       worker.emit(job.id, `${C.yellow}[system] WI#${workItemId} could not record ${subRepository.path}'s commit on the work item branch: ${firstLine(error)}${C.reset}`);
     }
+  }
+}
+
+/**
+ * Whether the project's merges publish through a shared trunk. A setting that
+ * is on but invalid still counts: the merge would go that way once repaired.
+ */
+export function sharedTrunkPublishesProject(projectDir, options = {}) {
+  try {
+    return resolveSharedTrunkConfig(projectDir, options).enabled === true;
+  } catch (error) {
+    return error instanceof SharedTrunkConfigError;
   }
 }
 
@@ -69,11 +84,22 @@ export async function mountJobSubRepositoriesAsync(worker, job, { workItemId, ma
       code: "SUB_REPOSITORY_MISSING",
     });
   }
+  // Shared-trunk publication lands one repository; a merge with nested
+  // repository work is refused there. Say so before the job runs.
+  if (ownRepository && sharedTrunkPublishesProject(worker.projectDir)) {
+    throw Object.assign(new Error(`This job works in the ${repository} sub-repository, and this project publishes through a shared trunk, which cannot land nested repositories. Turn shared-trunk publication off for this project, or make the change in ${repository} outside this work item`), {
+      code: "SUB_REPOSITORY_SHARED_TRUNK",
+    });
+  }
   if (subRepositories.length === 0) return null;
   let own = null;
   for (const subRepository of subRepositories) {
     const isOwn = subRepository === ownRepository;
     try {
+      if (isOwn) {
+        const attached = await attachDetachedSubRepositoryAsync(path.join(worker.projectDir, subRepository.path), { signal });
+        if (attached) worker.emit(job.id, `${C.yellow}[system] WI#${workItemId} ${subRepository.path} had a detached HEAD; checked out ${attached}, which names the same commit, so its work has a branch to land on${C.reset}`);
+      }
       const mount = await withWorktreeLockAsync(subRepositoryMountPath(mainWorktree, subRepository.path), worker.projectDir, () =>
         ensureSubRepositoryMountAsync({
           projectDir: worker.projectDir, mainWorktree, subRepository, branchName, createBranch: isOwn, signal,

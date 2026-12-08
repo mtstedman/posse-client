@@ -1229,7 +1229,7 @@ export function materializeAgentHandoffEvidenceSelector(selectorValue, context, 
   let lineSemantics = lineage.line_semantics;
   if (lineSemantics === "materialized"
     && selector.start != null && coordinateSpace !== "materialized"
-    && ["read_file", "chain_read", "inspect_file"].includes(entry.metadata?.tool || entry.descriptor?.tool || entry.object_type)
+    && ["read", "read_file", "chain_read", "inspect_file"].includes(entry.metadata?.tool || entry.descriptor?.tool || entry.object_type)
     && lines.some((line) => /^\s*\d+\t/.test(line))) {
     fail("AGENT_HANDOFF_EVIDENCE_RANGE_INVALID",
       `Evidence ${selector.ref} contains numbered source without source-coordinate provenance; request a different source window before citing source lines`);

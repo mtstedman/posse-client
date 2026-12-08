@@ -1,7 +1,8 @@
 import { assertSubRepositoryPathsPreserved, inspectSubRepositoryMerge, landSubRepositorySquashes, mountSubRepositoryCandidates,
-  prepareSubRepositorySquashes, stageSubRepositoryPointers } from "./sub-repository-merge.js";
+  prepareSubRepositorySquashes, stageSubRepositoryPointers, subRepositoryMergeHeads, subRepositoryMergeHeadsUnchanged } from "./sub-repository-merge.js";
 import { isSubRepositoryStatePorcelainLine } from "./sub-repositories.js";
 import { parseJobPayload } from "../../queue/functions/payload.js";
+import { warmSubRepositoryAtlasAfterLanding } from "../../worker/functions/helpers/sub-repository-atlas.js";
 import { acceptanceMergeDeferral, rebindAcceptanceDecisionsAfterRefresh } from "../../queue/functions/acceptance.js";
 import { implicitTypechecks } from "../../verification/functions/implicit-typechecks.js";
 import { isNativePulseColdError } from "./native/invoke.js";
@@ -283,7 +284,7 @@ export function createMergeWorkflowHelpers(context, {
     }
   }
 
-  function recordDeterministicMergeFailure(wiId, branch, targetBranch, heads, error, files = []) {
+  function recordDeterministicMergeFailure(wiId, branch, targetBranch, heads, error, files = [], subRepositories = []) {
     if (wiId == null || !heads?.branchHead || !heads?.targetHead) return;
     const metadata = workItemMetadata(wiId);
     metadata[DETERMINISTIC_MERGE_FAILURE_KEY] = {
@@ -293,6 +294,8 @@ export function createMergeWorkflowHelpers(context, {
       target_head: heads.targetHead,
       error: String(error || "").slice(0, 1000),
       files: (Array.isArray(files) ? files : []).slice(0, 50),
+      // A merge across repositories also depends on each nested repository's heads.
+      ...(subRepositories.length ? { sub_repositories: subRepositories } : {}),
       recorded_at: new Date().toISOString(),
     };
     updateWorkItemMetadata(wiId, metadata);
@@ -1183,7 +1186,8 @@ export function createMergeWorkflowHelpers(context, {
         message,
       };
     };
-    const memoBlocksSquash = mergeFailureHeadsUnchanged(priorDeterministicFailure, initialHeads);
+    const memoBlocksSquash = mergeFailureHeadsUnchanged(priorDeterministicFailure, initialHeads)
+      && subRepositoryMergeHeadsUnchanged(gitMergeExec, projectDir, branch, priorDeterministicFailure?.sub_repositories);
     // An automatic attempt honours the memo. A re-approval runs the close-out
     // refresh below instead: it can move the branch, which lifts the memo.
     if (memoBlocksSquash && !retryDeterministicConflict) return unchangedConflictResult();
@@ -1429,8 +1433,10 @@ export function createMergeWorkflowHelpers(context, {
         .filter(line => {
           const activePointerMoved = line.startsWith(" M ")
             && repositories.some(entry => entry.active && entry.pointer && line.slice(3) === entry.relative);
-          return !activePointerMoved && !(line.startsWith("??")
-            && isSubRepositoryStatePorcelainLine(cwd, line, file => repoPathToProjectPath(file, projectPrefix)));
+          // A nested checkout ahead of its recorded gitlink, or an untracked
+          // clone, is that repository's state, not uncommitted main work.
+          return !activePointerMoved
+            && !isSubRepositoryStatePorcelainLine(cwd, line, file => repoPathToProjectPath(file, projectPrefix));
         })
         .map((line) => line.trim())
         .filter(Boolean)
@@ -1993,9 +1999,10 @@ export function createMergeWorkflowHelpers(context, {
             .split("\n").map((line) => line.trim()).filter(Boolean);
         } catch { /* the merge error remains authoritative */ }
         const hasUnmergedFiles = unmergedFiles.length > 0;
-        const deterministicConflict = !hasSubRepositoryWork && !timedOut
+        const subRepositoryConflict = finalMergeErr?.subRepositoryConflict || null;
+        const deterministicConflict = !timedOut
           && !resolverTransientFailure
-          && (!!conflictError || hasUnmergedFiles);
+          && (!!conflictError || hasUnmergedFiles || !!subRepositoryConflict);
         if (timedOut) {
           const recovered = recoverTimedOutMerge(branch, cwd, log, onPhase, {
             step: mergeStep,
@@ -2046,9 +2053,10 @@ export function createMergeWorkflowHelpers(context, {
           : null;
         const failureHeads = mergeHeads(branch, targetBranch, cwd);
         const conflictFiles = !deterministicConflict ? []
+          : subRepositoryConflict ? subRepositoryConflict.files
           : unmergedFiles.length > 0 ? unmergedFiles : conflictFilesFromMergeError(error);
         if (deterministicConflict) {
-          recordDeterministicMergeFailure(wiId, branch, targetBranch, failureHeads, error, conflictFiles);
+          recordDeterministicMergeFailure(wiId, branch, targetBranch, failureHeads, error, conflictFiles, subRepositoryMergeHeads(repositories));
         }
         const landedRepositories = repositories.filter(entry => entry.landed).map(entry => entry.path);
         const partial = landedRepositories.length ? `; already landed: ${landedRepositories.join(", ")}. Retry to finish landing; completed repository commits remain in place` : "";
@@ -2095,6 +2103,17 @@ export function createMergeWorkflowHelpers(context, {
       recordReviewedSourceMerge({ workItemId: wiId, sourceHead: acceptedSourceHead, mergeHash, cwd, git: gitMergeExec });
       clearDeterministicMergeFailure(wiId);
       if (mergeCreated) recordMergeGateOutcome({ wiId, mergeHash, targetBranch, outcome: gateOutcome });
+      if (!suppressPostMergeEffects) {
+        for (const entry of repositories) {
+          // Only a repository this merge moved needs a new index.
+          if (!entry.active || !entry.landed || !entry.commit || entry.commit === entry.targetHead) continue;
+          try {
+            warmSubRepositoryAtlasAfterLanding({ projectDir, repository: entry.path, branch: entry.target, gitOid: entry.commit, git: gitMergeExec });
+          } catch (error) {
+            log(`Could not queue the Atlas warm for ${entry.path}: ${firstGitLine(error)}`);
+          }
+        }
+      }
       if (!suppressPostMergeEffects && (mergeCreated || (preMergeHead && mergeHash && mergeHash !== preMergeHead))) {
         emitAtlasMainAdvancedAfterMerge({
           wiId,

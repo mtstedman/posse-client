@@ -1,5 +1,5 @@
 // ATLAS owns source retrieval when available; directory browsing stays native.
-export const ATLAS_REPLACED_NATIVE_TOOLS = Object.freeze(["read_file", "search_files"]);
+export const ATLAS_REPLACED_NATIVE_TOOLS = Object.freeze(["read", "search"]);
 
 // Literal occurrence search complements semantic Atlas retrieval for research.
 // The developer (and the fix role, which runs on the dev surface) keeps exact
@@ -8,9 +8,9 @@ export const ATLAS_REPLACED_NATIVE_TOOLS = Object.freeze(["read_file", "search_f
 // not indexed (operator decision 2026-10-19). This retains an existing Remote
 // grant; it never creates one locally.
 export const ATLAS_COMPLEMENTARY_NATIVE_TOOLS_BY_ROLE = Object.freeze({
-  researcher: Object.freeze(["search_files", "read_file"]),
-  dev: Object.freeze(["search_files", "read_file"]),
-  fix: Object.freeze(["search_files", "read_file"]),
+  researcher: Object.freeze(["search", "read"]),
+  dev: Object.freeze(["search", "read"]),
+  fix: Object.freeze(["search", "read"]),
 });
 
 export function atlasNativeToolIsComplementary(name, role = "") {
@@ -23,7 +23,7 @@ export function atlasReplacesNativeTool(name, role = "") {
     && !atlasNativeToolIsComplementary(name, role);
 }
 
-// read_file size policy, in bytes.
+// File-read size policy, in bytes.
 export const READ_FILE_LIMITS = Object.freeze({
   // jsonPath/search/maxBytes reads parse or scan the whole file, so they get a
   // bounded ceiling above the plain-read limit: an 8.9 MB single-line JSON file

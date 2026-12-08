@@ -13,7 +13,7 @@ import { withWorktreeLock, withWorktreeLockAsync } from "./worktree.js";
 import { withBranchLock, withBranchLockAsync } from "./worktree-locks.js";
 import { log } from "../../../shared/telemetry/functions/logging/logger.js";
 import { listActiveFileLocks } from "../../queue/functions/file-locks.js";
-import { isInsideRoot } from "../../runtime/functions/fs-safety.js";
+import { isInsideRoot, outsideLinkOnPath } from "../../runtime/functions/fs-safety.js";
 import { ThreadManager } from "../../../shared/concurrency/classes/ThreadManager.js";
 import { getGitAtlasPostCommitHookTimeoutMs } from "../../settings/functions/tunables.js";
 import { isUnderRoot, normalizeRoots } from "../../../shared/scope/functions/path.js";
@@ -941,6 +941,8 @@ function gitCommitAllUnlocked(message, cwd, scope = null, opts = {}) {
       if (!normalized || actualDirtyByFold.has(normalized) || trackedByFold.has(normalized) || deletedTracked.has(normalized)) {
         return false;
       }
+      // Git cannot stage a path beyond a link that leaves the checkout.
+      if (outsideLinkOnPath(cwd, file)) return true;
       const caseResolved = resolveCaseInsensitivePath(cwd, file);
       if (caseResolved) return false;
       return !fs.existsSync(path.resolve(cwd, file));

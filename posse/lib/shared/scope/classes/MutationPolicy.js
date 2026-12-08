@@ -406,6 +406,12 @@ const PROTECTED_SEARCH_EXCLUDES = {
   rg: [...PRIVATE_BASH_PATH_PARTS, ...SENSITIVE_ENV_BASENAME_GLOBS].map((part) => `--iglob='!${part}'`),
 };
 
+// The same exclusions as ripgrep arguments, for a search the command tools
+// build themselves and so can place after every filter the search adds.
+export function protectedRipgrepExcludeArgs() {
+  return [...PRIVATE_BASH_PATH_PARTS, ...SENSITIVE_ENV_BASENAME_GLOBS].map((part) => `--iglob=!${part}`);
+}
+
 // The command the executor runs for an authorized read-only `command`: each
 // rg, and each grep that can recurse (-r, -d recurse and every long spelling
 // carry an r or d), gets PROTECTED_SEARCH_EXCLUDES twice. The first copy goes
@@ -499,7 +505,7 @@ function isNoopCdToCwd(policy, sub) {
 // to the previous one so removed segments can be dropped and the survivors
 // re-joined verbatim (used to strip a no-op `cd <cwd>` from the command that is
 // actually executed).
-function splitShellSubcommandsWithJoins(command) {
+export function splitShellSubcommandsWithJoins(command) {
   const text = String(command || "");
   const parts = [];
   let current = "";
@@ -584,6 +590,16 @@ function searchFollowsSymlinks(cmdName, token) {
     if (SEARCH_SHORT_FLAGS[cmdName].valued.includes(token[i])) return false;
   }
   return false;
+}
+
+// find -L/-H/-follow, du -L/-D/--dereference and ls -L/-H/--dereference walk
+// or describe what a symlink leads to, which no command-line word names.
+function listingFollowsSymlinks(cmdName, token) {
+  if (cmdName === "find") return token === "-L" || token === "-H" || token === "-follow";
+  if (cmdName !== "du" && cmdName !== "ls") return false;
+  if (token.startsWith("--")) return /^--dereference/.test(token);
+  if (!token.startsWith("-")) return false;
+  return (cmdName === "du" ? /[LDH]/ : /[LH]/).test(token.slice(1));
 }
 
 // Where a path spelled `value` really leads. The kernel resolves the spelling,
@@ -724,6 +740,27 @@ function expandShellGlob(pattern, cwd) {
   return current;
 }
 
+// One authorized subcommand as the argument list a shell would hand its
+// program: quotes removed, and each unquoted pathname pattern replaced by the
+// paths it matches, spelled as the shell spells them (a pattern that matches
+// nothing stays as written). The command tools run programs from this list,
+// so no shell ever reads the agent's text.
+export function shellSubcommandArgv(subcommand, cwd) {
+  const { tokens, expandable } = shellWordsDetailed(subcommand);
+  const argv = [];
+  for (const [index, token] of tokens.entries()) {
+    if (!expandable[index] || index === 0 || process.platform === "win32") { argv.push(token); continue; }
+    let matches = [];
+    try { matches = expandShellGlob(token, cwd); } catch { matches = []; }
+    if (matches.length === 0) { argv.push(token); continue; }
+    const prefix = `${cwd}/`;
+    argv.push(...matches
+      .map((match) => (!token.startsWith("/") && match.startsWith(prefix) ? match.slice(prefix.length) : match))
+      .sort());
+  }
+  return argv;
+}
+
 // Why an unquoted pattern's expansion may not be read, checking each path it
 // expands to by spelling and by real path. On win32 PowerShell expands it, so
 // fs.globSync vets it as before.
@@ -787,6 +824,8 @@ function readonlyBashPathReason(policy, command) {
   const explicitPatternSource = isSearch && words.slice(1, preDashDash).some((token) =>
     /^--(?:reg|rege|regex|regexp|fil|file|files)(?:=|$)/.test(token)
     || (/^-[A-Za-z0-9]*[ef]/.test(token) && !token.startsWith("--")));
+  const followingListing = words.slice(1, preDashDash).find((token) => listingFollowsSymlinks(cmdName, token));
+  if (followingListing) return `listing that follows symbolic links cannot be vetted: ${followingListing}`;
   if (isSearch) {
     const follows = words.slice(1, preDashDash).find((token) => searchFollowsSymlinks(cmdName, token));
     if (follows) return `recursive search that follows symbolic links cannot be vetted: ${follows}; use -r, which does not follow them`;
@@ -1526,7 +1565,10 @@ export class MutationPolicy {
   // redirects stripped, a no-op `cd <cwd>` removed) and `repairs` lists the
   // repair kinds applied. On denial it returns `{ ok:false, error, reasonClass }`
   // so audits can separate real denials from false positives.
-  authorizeBash(command) {
+  // `inProcess` names extra programs the caller carries out itself instead of
+  // running (the command tools' sort and sed): they pass the allowlist, and
+  // every other check still applies to them.
+  authorizeBash(command, { inProcess = null } = {}) {
     const original = String(command || "");
     if (!original || typeof command !== "string") {
       return { ok: false, error: "Error: No command provided.", reasonClass: "empty" };
@@ -1640,7 +1682,7 @@ export class MutationPolicy {
         }
         continue;
       }
-      if (!READONLY_BASH_ALLOWLIST.test(sub)) {
+      if (!READONLY_BASH_ALLOWLIST.test(sub) && !(inProcess && inProcess.has(shellCommandName(shellWords(sub)[0])))) {
         return { ok: false, error: `Error: Command not in allowlist - bash is restricted to read-only inspection utilities. Use the issued frozen-test or scoped-check tools for execution: ${sub.slice(0, 100)}`, reasonClass: "not_allowlisted" };
       }
     }

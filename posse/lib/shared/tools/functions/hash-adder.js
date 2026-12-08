@@ -70,6 +70,7 @@ import { contextForHashRefs, hasHashRefScope, recordHashSurfaceFailure } from ".
 import { boundingPolicyFor, boundedResultSlices, normalizeObjectType, overflowDigest, renderBoundedResult } from "./result-bounding.js";
 import { boundSourceWindowEnvelope, packAdditionalSourceWindows } from "./source-window-budget.js";
 import { AGENT_HANDOFF_CLAIM_CITATION_FIELDS } from "../../../catalog/handoff.js";
+import { withCommandToolTargets } from "./command-tool-calls.js";
 
 // Ambient-stamping experiment (2026-07-16) is FLAG-GATED after the run28
 // lesson: changing the stamp floor globally mid-experiment shifted agent
@@ -93,7 +94,7 @@ const EVIDENCE_REF_TOOLS = new Set([
   "tree.branch",
   "tree.expand",
   "file.read",
-  "read_file",
+  "read",
 ]);
 const DEFAULT_MATERIALIZE_CHAR_CAP = CONTEXT_HASH_REF_MATERIALIZE_CHAR_CAP;
 const HASH_ADDER_BLOCKED_TOOLS = new Set(["fetch_ref", "traverse_ref", "create_ref"]);
@@ -197,7 +198,7 @@ function surfaceMinCharsFor(toolName, { ambient = null } = {}) {
   // hash threshold. In particular, chain_read has its own observation type;
   // its wrapper-inclusive log count cannot substitute for source custody.
   const sourceTool = String(toolName || "").toLowerCase().replace(/^(?:atlas|tools)[.:]/, "");
-  if (["code.lens", "read_file", "chain_read", "inspect_file"].includes(sourceTool)) {
+  if (["code.lens", "read", "chain_read", "inspect_file"].includes(sourceTool)) {
     return EVIDENCE_REF_SURFACE_MIN_CHARS;
   }
   if (!(ambient ?? ambientStampingEnabled())) return DEFAULT_SURFACE_MIN_CHARS;
@@ -1328,7 +1329,7 @@ function mergeSourceWindows(windows) {
 function structuredSourceMetadata(toolName, payload, args = {}, context = {}) {
   const sourcePathFor = (value) => toolEvidenceSourcePath(value, context.cwd || context.projectDir);
   const normalizedTool = String(toolName || "").toLowerCase().replace(/^tools[.:]/, "");
-  const isRead = ["read_file", "chain_read", "inspect_file"].includes(normalizedTool);
+  const isRead = ["read", "chain_read", "inspect_file"].includes(normalizedTool);
   const isWindow = normalizedTool.endsWith("code.window") || normalizedTool.endsWith("symbol.get");
   const isLens = normalizedTool.endsWith("code.lens");
   const isSkeleton = normalizedTool.endsWith("code.skeleton");
@@ -1491,6 +1492,9 @@ export function appendHashRefIfMajor(toolName, result, {
   };
   const hashContext = contextForHashRefs(context);
   if (!hasHashRefScope(hashContext)) return result;
+  // A read or search command names its file in its words; source provenance
+  // is kept per file, as it was for a path argument.
+  args = withCommandToolTargets(toolName, args) || {};
   if (!shouldSurfaceHashRef(toolName, result, { minChars, ambient })) {
     if (typeof result === "string") {
       recordSample(hashContext, toolName, {

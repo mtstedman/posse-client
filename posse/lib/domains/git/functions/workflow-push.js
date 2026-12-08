@@ -512,7 +512,9 @@ export function createPushWorkflowHelpers(context, { auditWorktreeState, askSing
 
   function printSubRepositoryPushes(state) {
     for (const repository of state?.subRepositories || []) {
-      if (!repository.remote) console.log(`  ${C.dim}${repository.path} has no push target.${C.reset}`);
+      if (!repository.remote) {
+        if (repository.landedHere) console.log(`  ${C.dim}${repository.path} has no push target.${C.reset}`);
+      }
       else if (repository.ahead > 0) console.log(`  ${repository.path}: ${repository.ahead} commit(s) on ${repository.branch} to push to ${repository.remote}/${repository.upstreamBranch}`);
     }
   }

@@ -276,8 +276,14 @@ function viewStats(dbPath, ledger) {
   }
 }
 
+const SUB_REPOSITORY_WARM_PURPOSE = "sub-repository";
+const WARM_PURPOSE_SQL = `CASE WHEN json_extract(payload_json, '$._atlas_repository') IS NOT NULL
+  THEN '${SUB_REPOSITORY_WARM_PURPOSE}' ELSE COALESCE(json_extract(payload_json, '$.purpose'), 'wi') END`;
+
 function warmJobPurpose(job) {
   const payload = parseJsonObject(job?.payload_json, {});
+  // A sub-repository's index is its own: it is not the project's reindex.
+  if (payload._atlas_repository) return SUB_REPOSITORY_WARM_PURPOSE;
   return String(payload.purpose || "wi");
 }
 
@@ -373,13 +379,13 @@ function warmQueueStats({ db, limit }) {
 
     const purposeRows = hostDb.prepare(`
       SELECT
-        COALESCE(json_extract(payload_json, '$.purpose'), 'wi') AS purpose,
+        ${WARM_PURPOSE_SQL} AS purpose,
         status,
         COUNT(*) AS cnt,
         SUM(COALESCE(json_extract(payload_json, '$._atlas_event_count'), 1)) AS event_cnt
       FROM jobs
       WHERE job_type = ?
-      GROUP BY COALESCE(json_extract(payload_json, '$.purpose'), 'wi'), status
+      GROUP BY ${WARM_PURPOSE_SQL}, status
       ORDER BY purpose ASC, status ASC
     `).all(ATLAS_WARM_JOB_TYPE);
     const byPurpose = {};

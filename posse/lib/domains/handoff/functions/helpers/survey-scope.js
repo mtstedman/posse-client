@@ -25,6 +25,7 @@
 
 import path from "node:path";
 import fs from "node:fs";
+import { outsideLinkOnPath } from "../../../runtime/functions/fs-safety.js";
 import {
   resolveVendoredSourcePromotions,
   vendoredPromotionForPath,
@@ -253,6 +254,7 @@ export function defaultSurveyScopeDeps(repoRoot) {
   const root = String(repoRoot || process.cwd());
   const pathKind = (rel) => {
     try {
+      if (outsideLinkOnPath(root, rel)) return null;
       const st = fs.statSync(path.join(root, rel));
       return st.isDirectory() ? "dir" : (st.isFile() ? "file" : null);
     } catch { return null; }

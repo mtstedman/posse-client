@@ -34,7 +34,7 @@ import { normPath, resolvePathWithin } from "../../../scope/functions/path.js";
 const READ_FILE_DEFAULT_LIMIT = 2000;
 const READ_FILE_STREAM_CHUNK_BYTES = 64 * 1024;
 const READ_FILE_LARGE_MAX_SIZE_BYTES = 512 * 1024 * 1024;
-const LONG_LINE_READ_HINT = "use read_file with jsonPath to extract a JSON value, search to get match snippets with their columns, or maxBytes to read the first bytes";
+const LONG_LINE_READ_HINT = "pull out the part you need with rg -o 'PATTERN.{0,200}' FILE";
 const HASH_FILE_MAX_SIZE_BYTES = 512 * 1024 * 1024;
 const EDIT_FILE_MAX_PATTERN_CHARS = 500;
 const EDIT_FILE_REPLACE_PATTERN_TIMEOUT_MS = 2000;
@@ -154,6 +154,7 @@ export {
   TOOL_OPTIMIZE_IMAGE,
   TOOL_PRUNE_ARTIFACT_OUTPUT,
   TOOL_PULL_BRIEF,
+  TOOL_READ,
   TOOL_READ_FILE,
   TOOL_READ_IMAGE_METADATA,
   TOOL_REQUEST_SCOPE,
@@ -161,6 +162,7 @@ export {
   TOOL_RESIZE_IMAGE,
   TOOL_RUN_SCOPED_CHECKS,
   TOOL_RUN_UNIT_TEST,
+  TOOL_SEARCH,
   TOOL_SEARCH_FILES,
   TOOL_VALIDATE_ARTIFACT_OUTPUT,
   TOOL_VIEW_IMAGE,

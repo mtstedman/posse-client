@@ -62,6 +62,7 @@ import {
   markUncitedResearchClaims,
 } from "../functions/research-report.js";
 import { recordObservation } from "../../observability/functions/observations.js";
+import { withCommandToolTargets } from "../../../shared/tools/functions/command-tool-calls.js";
 import {
   safeError, visibleManifest, consumableInputs, cursorEvidenceResponse,
   cursorFailureResponse, coverageForEntry, publicEntry,
@@ -542,7 +543,8 @@ function structuredSourceToolEvidence(parsed, tool, args = {}) {
   };
 }
 
-function deterministicToolEvidence(raw, tool, args = {}) {
+function deterministicToolEvidence(raw, tool, rawArgs = {}) {
+  const args = withCommandToolTargets(tool, rawArgs) || {};
   const rawText = typeof raw === "string" ? raw : JSON.stringify(raw);
   const provenance = { kind: "Tool Result", source: tool, object_type: "tool_result" };
   const structuredText = stripHashRefSurfaceSuffix(rawText);
@@ -569,7 +571,7 @@ function deterministicToolEvidence(raw, tool, args = {}) {
       },
     };
   }
-  if (tool !== "tools.read_file") return { text: rawText, provenance };
+  if (tool !== "tools.read") return { text: rawText, provenance };
 
   const structuredRead = parsed?.ok === true
     && typeof parsed.path === "string"

@@ -123,18 +123,18 @@ export const RESEARCH_EXPLORATION_OBSERVATION_TYPES = Object.freeze([
 // Native tools a research call explores with; each records one of the tool.*
 // exploration observations above. The synthesis gate also holds chain_read.
 export const RESEARCH_NATIVE_EXPLORATION_TOOLS = readonlySet([
-  "read_file",
+  "read",
   "chain_verdict",
   "list_files",
-  "search_files",
+  "search",
   "git_history",
   "inspect_file",
   "hash_file",
 ]);
 export const RESEARCH_NATIVE_SYNTHESIS_GATED_TOOLS = readonlySet([
-  "read_file",
+  "read",
   "chain_read",
-  ...[...RESEARCH_NATIVE_EXPLORATION_TOOLS].filter((tool) => tool !== "read_file"),
+  ...[...RESEARCH_NATIVE_EXPLORATION_TOOLS].filter((tool) => tool !== "read"),
 ]);
 
 // Lookups the research guardrail diagnostics count per call: exploration

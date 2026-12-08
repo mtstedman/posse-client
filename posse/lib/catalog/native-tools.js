@@ -40,9 +40,49 @@ import {
 // families can be imported directly by new, bounded owners.
 export { WORK_ITEM_QUESTION_CHOICE_IDS } from "./tools/interaction.js";
 
+// What `search` and `read` take: command lines as an agent would type them in
+// a shell. No shell runs them (toolkit/command-tool.js does), so the two
+// descriptions name the programs available and nothing else needs teaching.
+const COMMAND_TOOL_PARAMETERS = Object.freeze({
+  type: "object",
+  properties: {
+    command: { type: "string", description: "One command line." },
+    commands: {
+      type: "array",
+      items: { type: "string" },
+      minItems: 1,
+      maxItems: 10,
+      description: "Several command lines in one call, in place of command. Each result comes back under its own `$ command` line.",
+    },
+  },
+  additionalProperties: false,
+});
+
+export const TOOL_READ = {
+  type: "function",
+  name: "read",
+  description:
+    "Read files with cat, head, tail or sed -n 'A,Bp', written as in a shell: `sed -n '120,180p' lib/a.js`. " +
+    "Reading one file returns its lines numbered. Output can be piped into head, tail, wc, sort, uniq, cut, tr or grep. " +
+    "Paths are relative to the working directory. No shell runs, so no other program is available.",
+  parameters: COMMAND_TOOL_PARAMETERS,
+};
+
+export const TOOL_SEARCH = {
+  type: "function",
+  name: "search",
+  description:
+    "Search file contents with rg (ripgrep) or grep, written as in a shell: `rg -n 'createJob\\(' lib -g '*.js' | head -20`. " +
+    "Every rg option works; `rg --files -g 'PATTERN'` finds files by name. Output can be piped into head, tail, wc, sort, uniq, cut, tr or another grep. " +
+    "Paths are relative to the working directory. No shell runs, so no other program is available.",
+  parameters: COMMAND_TOOL_PARAMETERS,
+};
+
+// The structured reader `read` replaced. Kept for its executor, which `read`
+// still runs for a whole-file read; issued to no role.
 export const TOOL_READ_FILE = {
   type: "function",
-  name: "read_file",
+  name: "read_file_archived",
   description:
     "Read the contents of a file. Returns numbered lines for precise references. " +
     "Use offset/limit for large files. Optional search/jsonPath/maxBytes returns a structured JSON result.",
@@ -2156,9 +2196,10 @@ export const TOOL_LIST_FILES = {
   },
 };
 
+// The structured search `search` replaced; issued to no role.
 export const TOOL_SEARCH_FILES = {
   type: "function",
-  name: "search_files",
+  name: "search_files_archived",
   description:
     "Search file contents deterministically with ripgrep (rg), using regex or literal modes. " +
     "Returns a self-bounded ranked result with at most one context line, matchesTotal, and file/count output modes; it does not return continuation pages. Content matches are grouped under one `File: path` header, then `line:match`, `line-before` and `line+after` rows.",

@@ -127,6 +127,58 @@ async function excludeUntrackedMount(projectDir, repository, signal) {
  * @param {AbortSignal | null} [options.signal]
  * @returns {Promise<{ mountPath: string, branch: string | null, created: boolean }>}
  */
+/**
+ * Put a detached sub-repository checkout on the branch its commit belongs to,
+ * so work has a branch to land on. Only a branch that already names the
+ * checked-out commit qualifies, which changes no file: a local branch, else a
+ * remote branch a new local branch can track. Several candidates settle on the
+ * remote's default branch; otherwise the checkout is left detached.
+ *
+ * @returns {Promise<string | null>} the branch now checked out, or null
+ */
+export async function attachDetachedSubRepositoryAsync(subPrimary, { signal = null } = {}) {
+  if (await git(["branch", "--show-current"], subPrimary, signal)) return null;
+  const pointing = async (namespace) => (await git(["for-each-ref", "--points-at", "HEAD", "--format=%(refname)", namespace], subPrimary, signal))
+    .split("\n").filter(Boolean);
+  const remotes = (await pointing("refs/remotes/")).filter((ref) => !ref.endsWith("/HEAD"))
+    .map((ref) => { const [remote, ...rest] = ref.slice("refs/remotes/".length).split("/"); return { remote, name: rest.join("/") }; })
+    .filter((ref) => ref.remote && ref.name);
+  const defaults = new Set();
+  for (const remote of new Set(remotes.map((ref) => ref.remote))) {
+    try {
+      const head = await git(["symbolic-ref", "--quiet", `refs/remotes/${remote}/HEAD`], subPrimary, signal);
+      defaults.add(head.slice(`refs/remotes/${remote}/`.length));
+    } catch (error) {
+      if (isAbortError(error)) throw error;
+    }
+  }
+  const settle = (names) => {
+    if (names.length === 1) return names[0];
+    const preferred = names.filter((name) => defaults.has(name));
+    return preferred.length === 1 ? preferred[0] : null;
+  };
+  const locals = (await pointing("refs/heads/")).map((ref) => ref.slice("refs/heads/".length))
+    .filter((name) => !name.startsWith("posse/"));
+  try {
+    const local = settle(locals);
+    if (local) {
+      await git(["switch", "--quiet", local], subPrimary, signal);
+      return local;
+    }
+    if (locals.length) return null;
+    const name = settle([...new Set(remotes.map((ref) => ref.name))]);
+    const tracked = name && remotes.filter((ref) => ref.name === name);
+    if (!name || tracked.length !== 1 || name.startsWith("posse/")
+      || await gitSucceeds(["rev-parse", "--verify", "--quiet", `refs/heads/${name}`], subPrimary, signal)) return null;
+    await git(["switch", "--quiet", "-c", name, "--track", `${tracked[0].remote}/${name}`], subPrimary, signal);
+    return name;
+  } catch (error) {
+    if (isAbortError(error)) throw error;
+    // The branch is checked out elsewhere, or the switch was refused: stay detached.
+    return null;
+  }
+}
+
 export async function ensureSubRepositoryMountAsync({
   projectDir,
   mainWorktree,
@@ -138,6 +190,11 @@ export async function ensureSubRepositoryMountAsync({
   const subPrimary = path.join(projectDir, subRepository.path);
   if (!isSubRepositoryCheckout(projectDir, subRepository.path)) {
     throw mountError("SUB_REPOSITORY_MISSING", `Sub-repository ${subRepository.path} is no longer a git repository in the project`);
+  }
+  // The work lands on the branch checked out in the sub-repository. Without
+  // one the merge has no target, so refuse before the job spends anything.
+  if (createBranch && !await git(["branch", "--show-current"], subPrimary, signal)) {
+    throw mountError("SUB_REPOSITORY_DETACHED", `Sub-repository ${subRepository.path} has a detached HEAD on a commit no single branch names; check out the branch its work should land on (git -C ${subRepository.path} switch <branch>)`);
   }
   const mountPath = subRepositoryMountPath(mainWorktree, subRepository.path);
   const branchRef = branchName ? `refs/heads/${branchName}` : null;

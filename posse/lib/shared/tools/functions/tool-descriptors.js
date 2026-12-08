@@ -23,9 +23,11 @@ export { TOOL_GIT_HISTORY } from "../../../catalog/tools/git-history.js";
 
 
 // Tool schema definitions are pure data and live in the catalog layer.
-import { TOOL_READ_FILE, TOOL_WRITE_FILE, TOOL_EDIT_FILE, TOOL_REQUEST_SCOPE, TOOL_LIST_FILES, TOOL_SEARCH_FILES, TOOL_HASH_FILE, TOOL_RESIZE_IMAGE, TOOL_READ_IMAGE_METADATA, TOOL_VALIDATE_ARTIFACT_OUTPUT, TOOL_PRUNE_ARTIFACT_OUTPUT, TOOL_OPTIMIZE_IMAGE, TOOL_REENCODE_IMAGE, TOOL_CLEAN_IMAGE, TOOL_EXTRACT_IMAGE_TEXT, TOOL_VIEW_IMAGE, TOOL_BASH, TOOL_AGENT_FEEDBACK, TOOL_GET_OPERATOR_FEEDBACK, TOOL_ACK_OPERATOR_FEEDBACK, TOOL_RUN_SCOPED_CHECKS, TOOL_RUN_UNIT_TEST, TOOL_MOVE_FILE, TOOL_COPY_FILE, TOOL_MAKE_DIR, TOOL_CHAIN_READ, TOOL_CHAIN_VERDICT, TOOL_PULL_BRIEF, TOOL_GET_BRIEF, TOOL_FINAL_REVIEW, TOOL_GENERATE_IMAGE, TOOL_DOWNLOAD_FILE, TOOL_COMPOSE_SPRITE_SHEET, TOOL_PROJECT_DB_QUERY, TOOL_AGENT_HANDOFF, TOOL_AGENT_CLAIM, TOOL_REPORT_CLAIMS, getAgentHandoffToolSchemaForRole, TOOL_SUB_AGENT, TOOL_SUB_AGENT_NEXT_INPUT, TOOL_DISPATCH_AGENT, TOOL_DISPATCH_AGENT_PLANNER, TOOL_FINAL_REVIEW_DEV, TOOL_FINAL_REVIEW_ASSESSOR, TOOL_RUN_SCOPED_CHECKS_ASSESSOR, TOOL_REQUEST_SCOPE_DEV, TOOL_WEB_RESEARCH_HANDOFF } from "../../../catalog/native-tools.js";
+import { TOOL_READ, TOOL_SEARCH, TOOL_READ_FILE, TOOL_WRITE_FILE, TOOL_EDIT_FILE, TOOL_REQUEST_SCOPE, TOOL_LIST_FILES, TOOL_SEARCH_FILES, TOOL_HASH_FILE, TOOL_RESIZE_IMAGE, TOOL_READ_IMAGE_METADATA, TOOL_VALIDATE_ARTIFACT_OUTPUT, TOOL_PRUNE_ARTIFACT_OUTPUT, TOOL_OPTIMIZE_IMAGE, TOOL_REENCODE_IMAGE, TOOL_CLEAN_IMAGE, TOOL_EXTRACT_IMAGE_TEXT, TOOL_VIEW_IMAGE, TOOL_BASH, TOOL_AGENT_FEEDBACK, TOOL_GET_OPERATOR_FEEDBACK, TOOL_ACK_OPERATOR_FEEDBACK, TOOL_RUN_SCOPED_CHECKS, TOOL_RUN_UNIT_TEST, TOOL_MOVE_FILE, TOOL_COPY_FILE, TOOL_MAKE_DIR, TOOL_CHAIN_READ, TOOL_CHAIN_VERDICT, TOOL_PULL_BRIEF, TOOL_GET_BRIEF, TOOL_FINAL_REVIEW, TOOL_GENERATE_IMAGE, TOOL_DOWNLOAD_FILE, TOOL_COMPOSE_SPRITE_SHEET, TOOL_PROJECT_DB_QUERY, TOOL_AGENT_HANDOFF, TOOL_AGENT_CLAIM, TOOL_REPORT_CLAIMS, getAgentHandoffToolSchemaForRole, TOOL_SUB_AGENT, TOOL_SUB_AGENT_NEXT_INPUT, TOOL_DISPATCH_AGENT, TOOL_DISPATCH_AGENT_PLANNER, TOOL_FINAL_REVIEW_DEV, TOOL_FINAL_REVIEW_ASSESSOR, TOOL_RUN_SCOPED_CHECKS_ASSESSOR, TOOL_REQUEST_SCOPE_DEV, TOOL_WEB_RESEARCH_HANDOFF } from "../../../catalog/native-tools.js";
 
 export {
+  TOOL_READ,
+  TOOL_SEARCH,
   TOOL_READ_FILE,
   TOOL_WRITE_FILE,
   TOOL_EDIT_FILE,
@@ -209,11 +211,18 @@ export const TOOL_CATALOG = {
     budgetExempt: true,
     observation: { type: "tool.web_research_handoff", label: "WebResearchHandoff", format: "generic", targetKeys: ["protocol"] },
   },
-  read_file: {
+  read_file_archived: {
     schema: TOOL_READ_FILE,
     access: "read",
-    summary: "Read file contents with line-aware slices.",
-    observation: { type: "tool.read", label: "Read", format: "file", pathKeys: ["file_path", "path"], requireTarget: true, includeRange: true },
+    surfaced: false,
+    summary: "Archived structured file reader that read replaced.",
+    observation: { type: "tool.read_archived", label: "Read", format: "file", pathKeys: ["file_path", "path"], requireTarget: true, includeRange: true },
+  },
+  read: {
+    schema: TOOL_READ,
+    access: "read",
+    summary: "Read files with cat, head, tail or sed -n line ranges, optionally piped into a text filter.",
+    observation: { type: "tool.read", label: "Read", format: "file", pathKeys: ["file_path", "path"], commandKey: "command", includeRange: true },
   },
   chain_read: {
     schema: TOOL_CHAIN_READ,
@@ -282,11 +291,18 @@ export const TOOL_CATALOG = {
     summary: "List directories and files within the allowed workspace scope.",
     observation: { type: "tool.list", label: "List", format: "list", targetKeys: ["path", "directory", "pattern"] },
   },
-  search_files: {
+  search_files_archived: {
     schema: TOOL_SEARCH_FILES,
     access: "read",
-    summary: "Search file contents deterministically through self-bounded ripgrep output (one context line and matchesTotal, without continuation paging).",
-    observation: { type: "tool.search", label: "Search", format: "search", targetKeys: ["path", "directory", "file_path"] },
+    surfaced: false,
+    summary: "Archived structured search that search replaced.",
+    observation: { type: "tool.search_archived", label: "Search", format: "search", targetKeys: ["path", "directory", "file_path"] },
+  },
+  search: {
+    schema: TOOL_SEARCH,
+    access: "read",
+    summary: "Search file contents with rg or grep command lines, optionally piped into a text filter.",
+    observation: { type: "tool.search", label: "Search", format: "search", targetKeys: ["path", "directory", "file_path"], commandKey: "command" },
   },
   git_history: {
     schema: TOOL_GIT_HISTORY,
@@ -737,7 +753,7 @@ export function getDeterministicMcpToolNames(role, {
   // findings itself: it reads with the plain reader, and the verdict call no
   // longer doubles every file it opens.
   if (role === "researcher" && !atlasAvailable && !researchInvestigation) {
-    const readIdx = tools.indexOf("read_file");
+    const readIdx = tools.indexOf("read");
     if (readIdx !== -1) tools.splice(readIdx, 1);
     tools.push("chain_read", "chain_verdict");
   }
@@ -746,7 +762,7 @@ export function getDeterministicMcpToolNames(role, {
     // directory browsing available without an ATLAS-first round trip.
     for (const toolName of ATLAS_REPLACED_NATIVE_TOOLS) {
       // Planners retain exact file access alongside Atlas retrieval.
-      if (role === "planner" && toolName === "read_file") continue;
+      if (role === "planner" && toolName === "read") continue;
       if (!atlasReplacesNativeTool(toolName, role)) continue;
       const index = tools.indexOf(toolName);
       if (index !== -1) tools.splice(index, 1);

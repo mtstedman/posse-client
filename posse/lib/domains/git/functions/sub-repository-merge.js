@@ -62,6 +62,26 @@ function recordMergeJournal(wiId, entries) {
   }).immediate();
 }
 
+/**
+ * Close a landed record once its branch is deleted. The row stays, so the push
+ * offer still knows the commit is Posse's, but under a name no live branch
+ * has: a later branch of the same name starts a new record.
+ */
+export function archiveSubRepositoryMerge(wiId, repository, branch) {
+  getDb().prepare(`
+    UPDATE OR REPLACE work_item_repositories SET branch_name = 'merged:' || merged_commit
+    WHERE work_item_id = ? AND repository = ? AND branch_name = ? AND merge_state = 'merged'
+  `).run(wiId, repository, branch);
+}
+
+/** The newest commits Posse landed in one sub-repository, across work items. */
+export function landedSubRepositoryCommits(repository, limit = 50) {
+  return getDb().prepare(`
+    SELECT merged_commit FROM work_item_repositories
+    WHERE repository = ? AND merge_state = 'merged' ORDER BY rowid DESC LIMIT ?
+  `).all(repository, limit).map(row => row.merged_commit);
+}
+
 function assertCleanPrimary(git, primary, repository) {
   for (const state of ["MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer"]) {
     if (fs.existsSync(path.resolve(primary, git(["rev-parse", "--git-path", state], primary)))) {
@@ -88,8 +108,13 @@ export function inspectSubRepositoryMerge({ git, projectDir, sourceWorktree, bra
     const targetHead = git(["rev-parse", "HEAD"], primary);
     const target = git(["branch", "--show-current"], primary);
     const priorCommit = prior && optionalGit(git, ["rev-parse", "--verify", "--quiet", `${prior.commit}^{commit}`], primary);
-    const landed = priorCommit && target === prior.target && isAncestor(git, primary, priorCommit, targetHead);
-    if (prior?.landed && !landed) throw new Error(`Sub-repository ${repository.path} no longer contains its previously landed commit ${prior.commit}`);
+    const priorLanded = priorCommit && target === prior.target && isAncestor(git, primary, priorCommit, targetHead);
+    if (prior?.landed && !priorLanded) throw new Error(`Sub-repository ${repository.path} no longer contains its previously landed commit ${prior.commit}`);
+    // Work added to the branch after its squash landed is a new round: only
+    // the commits past the landed source are applied to the target.
+    const resumeFrom = priorLanded && branchHead && prior.source && prior.source !== branchHead
+      && isAncestor(git, primary, prior.source, branchHead) ? prior.source : null;
+    const landed = priorLanded && !resumeFrom;
     const active = landed || (branchHead && !isAncestor(git, primary, branchHead, targetHead));
     const relative = `${prefix}${repository.path}`;
     const pointer = POINTER_SUB_REPOSITORY_KINDS.has(repository.kind);
@@ -117,11 +142,31 @@ export function inspectSubRepositoryMerge({ git, projectDir, sourceWorktree, bra
         }
       }
     }
-    entries.push({ ...repository, primary, relative, pointer, active: !!active, target, targetHead, branchHead, mount,
+    entries.push({ ...repository, primary, relative, pointer, active: !!active, target, targetHead, branchHead, mount, resumeFrom,
       landed: !!landed, commit: landed ? targetHead : null, landedCommit: landed ? prior.commit : null, files: landed ? prior.files : [] });
   }
   if (required.size) throw new Error(`Missing sub-repository checkout: ${[...required].join(", ")}`);
   return entries;
+}
+
+/** The heads a sub-repository merge outcome depends on, per repository with work. */
+export function subRepositoryMergeHeads(entries) {
+  return entries.filter(entry => entry.active)
+    .map(entry => ({ path: entry.path, branch_head: entry.branchHead || null, target_head: entry.targetHead }));
+}
+
+/** Whether every recorded sub-repository still has the heads a failed merge saw. */
+export function subRepositoryMergeHeadsUnchanged(git, projectDir, branch, recorded) {
+  return (Array.isArray(recorded) ? recorded : []).every((entry) => {
+    try {
+      const primary = path.join(projectDir, entry.path);
+      return isSubRepositoryCheckout(projectDir, entry.path)
+        && (optionalGit(git, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], primary) || null) === (entry.branch_head || null)
+        && git(["rev-parse", "HEAD"], primary) === entry.target_head;
+    } catch {
+      return false;
+    }
+  });
 }
 
 function withDetachedWorktree(git, primary, checkout, commit, use) {
@@ -138,7 +183,16 @@ export function prepareSubRepositorySquashes({ git, entries, branch, jobs, wiId,
     try {
       withDetachedWorktree(git, entry.primary, checkout, entry.targetHead, () => {
         checkCollisions?.(entry.primary, entry.branchHead);
-        git(["merge", "--squash", entry.branchHead], checkout);
+        try {
+          if (entry.resumeFrom) git(["cherry-pick", "--no-commit", `${entry.resumeFrom}..${entry.branchHead}`], checkout);
+          else git(["merge", "--squash", entry.branchHead], checkout);
+        } catch (error) {
+          // A content conflict depends only on the two heads: the caller
+          // records it so the same merge is not attempted again unchanged.
+          const files = gitNameList(git, checkout, ["diff", "--name-only", "--diff-filter=U"]);
+          if (files.length) error.subRepositoryConflict = { path: entry.path, files: files.map(file => `${entry.path}/${file}`) };
+          throw error;
+        }
         const files = gitNameList(git, checkout, ["diff", "--cached", "--name-only"]);
         const blocked = filterPosseRuntimePaths(gitNameList(git, checkout, ["ls-files"]));
         if (blocked.length) throw new Error(`Candidate tracks reserved paths: ${blocked.join(", ")}`);
@@ -157,7 +211,8 @@ export function prepareSubRepositorySquashes({ git, entries, branch, jobs, wiId,
           return appendRequiredMergeTypechecks(results, options);
         });
         entry.files = files;
-        if (!checks.ok) {
+        // No declared command, registered test or typecheck applies: nothing to verify.
+        if (checks && !checks.ok) {
           const failure = checks.results.find(result => !result.ok);
           const error = new Error(`Sub-repository ${entry.path} failed ${failure?.test?.name || "merge verification"}: ${mergeCheckFailureSummary(failure)}`);
           error.code = "POSSE_MERGE_CANDIDATE_TEST_FAILED";

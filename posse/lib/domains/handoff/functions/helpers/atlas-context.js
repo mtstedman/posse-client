@@ -3450,7 +3450,7 @@ function _renderExactFileBlock(item, trim, { scoped = false, charsLeft = Infinit
   const budget = useScoped ? scopedBudget : exactPrefetchFileRenderBudget(trim);
   const complete = !bodiesDropped && item.kind === "read_file" && _exactBodyFitsBudget(item, budget);
   if (!bodiesDropped && item.kind === "read_file") {
-    meta.push(complete ? "complete file inline" : "partial inline; read_file for the rest");
+    meta.push(complete ? "complete file inline" : "partial inline; read for the rest");
   }
 
   const lines = [`- ${file}${meta.length > 0 ? ` (${meta.join(", ")})` : ""}`];

@@ -3567,6 +3567,7 @@ export function findRunnableJobsBatch(limit = 25, { excludeWorkItemIds = [], exc
         AND main_warm.created_at >= ?
         AND json_valid(main_warm.payload_json)
         AND json_extract(main_warm.payload_json, '$.purpose') IN ('main-full', 'main-incremental', 'main-merge')
+        AND json_extract(main_warm.payload_json, '$._atlas_repository') IS NULL
     ))`);
   params.push(new Date(Date.now() - ATLAS_FRESHNESS_PRELEASE_FENCE_MS).toISOString());
 

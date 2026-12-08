@@ -1702,6 +1702,7 @@ export function atlasReindexPending(workItemId = null, db = null) {
       SELECT 1 FROM jobs
       WHERE job_type = 'atlas_warm'
         AND status IN ('queued', 'running')
+        AND NOT (json_valid(payload_json) AND json_extract(payload_json, '$._atlas_repository') IS NOT NULL)
         AND (work_item_id IS NULL${scoped ? " OR work_item_id = ?" : ""})
       LIMIT 1
     `).get(...(scoped ? [wi] : []));

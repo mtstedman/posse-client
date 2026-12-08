@@ -76,3 +76,31 @@ export function resolvePathWithin(rootPath, targetPath, options = {}) {
   const resolved = path.resolve(rootPath, targetPath);
   return isInsideRoot(resolved, rootPath, options) ? resolved : null;
 }
+
+// The first symlink on the way from `rootPath` to `targetPath` that leads
+// outside the root: its text is absolute, or it resolves beyond the root.
+// Returns that link's path relative to the root, or null. Every job runs in
+// its own Git worktree, where such a link leads to the same outside place or
+// dangles, tools refuse to go through it, and Git cannot stage a path beyond
+// it. Agent-facing surfaces treat the link and everything behind it as absent.
+export function outsideLinkOnPath(rootPath, targetPath) {
+  if (!rootPath || !targetPath) return null;
+  const root = path.resolve(rootPath);
+  const relative = path.relative(root, path.resolve(root, targetPath));
+  if (!relative || relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return null;
+  let realRoot = null;
+  let cursor = root;
+  for (const segment of relative.split(path.sep)) {
+    cursor = path.join(cursor, segment);
+    let stat;
+    try { stat = fs.lstatSync(cursor); } catch { return null; }
+    if (!stat.isSymbolicLink()) continue;
+    let text;
+    try { text = fs.readlinkSync(cursor); } catch { return null; }
+    realRoot ??= realpathExistingPrefix(root);
+    if (path.isAbsolute(text) || !isInsideRoot(realpathExistingPrefix(cursor), realRoot, { followSymlinks: false })) {
+      return path.relative(root, cursor);
+    }
+  }
+  return null;
+}

@@ -391,7 +391,9 @@ export function requestWaitingLanePreparation({
 export function extractPublishedMainGeneration(job) {
   if (!job || job.job_type !== "atlas_warm" || job.status !== "succeeded") return null;
   const payload = parseJobPayload(job);
-  if (!MAIN_GENERATION_PURPOSE_SET.has(String(payload?.purpose || ""))) return null;
+  // A sub-repository's index has its own ledger; its generations say nothing
+  // about the main repository's.
+  if (payload?._atlas_repository || !MAIN_GENERATION_PURPOSE_SET.has(String(payload?.purpose || ""))) return null;
   const result = parseJsonObject(job.result_json);
   if (!ATLAS_MAIN_GENERATION_PUBLISHED_PROOF_REASONS.includes(result.generation_proof_reason)) return null;
   return normalizeWaitingLaneGeneration(result.generation);

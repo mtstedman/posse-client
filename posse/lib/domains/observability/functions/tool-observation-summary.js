@@ -10,6 +10,7 @@ import { finalReviewLogSummary } from "../../assessment/functions/final-review-l
 import { canonicalAtlasToolUseActionName, formatAtlasToolDisplayName } from "../../../shared/tools/functions/mcp-surface.js";
 import { stripHashRefSurfaceSuffix } from "../../../shared/tools/functions/ref-surface.js";
 import { scrubSecretText } from "../../../shared/telemetry/functions/logging/scrub-secret-text.js";
+import { withCommandToolTargets } from "../../../shared/tools/functions/command-tool-calls.js";
 import { getObservationContext } from "./observation-context.js";
 
 export function normalizedToolOutcome(value, { ok = null, status = "", error = "" } = {}) {
@@ -109,6 +110,8 @@ export function summarizeCatalogToolUse(tool, input = {}, cwdNorm = null, rel = 
   if (!entry || entry.gateTier === "atlas") return null;
   const spec = entry.observation;
   if (!spec) throw new Error(`Missing observation spec for deterministic tool ${catalogName}`);
+  // A search or read command names its file or pattern in its words.
+  input = withCommandToolTargets(catalogName, input);
 
   if (catalogName === FINAL_REVIEW_TOOL_NAME) {
     let reviewer = false;
@@ -137,12 +140,16 @@ export function summarizeCatalogToolUse(tool, input = {}, cwdNorm = null, rel = 
     const rawPath = _pathTarget(input, spec);
     const filePath = rel(rawPath);
     if (!filePath && spec.requireTarget) return null;
+    // Several commands, or a read through a pipe: the command is the target.
+    const commandText = !filePath && spec.commandKey
+      ? _truncate(scrubSecretText([].concat(input.commands ?? input[spec.commandKey] ?? []).join("; ")), 140)
+      : "";
     const offset = spec.includeRange ? _normalizePositiveInt(input.offset, 1) : null;
     const limit = spec.includeRange ? _normalizePositiveInt(input.limit, 2000) : null;
     const rangeHint = spec.includeRange && (offset !== 1 || limit !== 2000) ? ` [${offset}+${limit}]` : "";
     return {
       observation_type: spec.type,
-      summary: `${spec.label}: ${_truncate(filePath || ".", 140)}${rangeHint}`,
+      summary: `${spec.label}: ${_truncate(filePath || commandText || ".", 140)}${commandText ? "" : rangeHint}`,
       detail: _catalogDetail({
         spec,
         input,
@@ -185,7 +192,8 @@ export function summarizeCatalogToolUse(tool, input = {}, cwdNorm = null, rel = 
 
   if (spec.format === "search") {
     const target = rel(_firstInputValue(input, spec.targetKeys || []));
-    const pattern = _truncate(input.pattern || "", 60);
+    const pattern = _truncate(input.pattern
+      || (spec.commandKey ? scrubSecretText([].concat(input.commands ?? input[spec.commandKey] ?? []).join("; ")) : ""), 60);
     return {
       observation_type: spec.type,
       summary: `${spec.label}: ${_truncate(target || ".", 100)}${pattern ? ` (${pattern})` : ""}`,

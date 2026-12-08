@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "url";
+import { outsideLinkOnPath } from "../../runtime/functions/fs-safety.js";
 import { gitCurrentHash, gitCurrentHashAsync, gitExec, gitExecAsync } from "../../git/functions/utils.js";
 
 const CACHE_RELATIVE_PATH = path.join(".posse", "project-map.json");
@@ -146,7 +147,8 @@ function buildModules(libEntries) {
 function readTopLevel(projectDir) {
   try {
     return fs.readdirSync(projectDir, { withFileTypes: true })
-      .filter((entry) => !entry.name.startsWith(".") && entry.name !== "node_modules")
+      .filter((entry) => !entry.name.startsWith(".") && entry.name !== "node_modules"
+        && !(entry.isSymbolicLink() && outsideLinkOnPath(projectDir, entry.name)))
       .map((entry) => entry.isDirectory() ? `${entry.name}/` : entry.name)
       .sort((a, b) => a.localeCompare(b));
   } catch {
@@ -158,7 +160,8 @@ async function readTopLevelAsync(projectDir) {
   try {
     const entries = await fs.promises.readdir(projectDir, { withFileTypes: true });
     return entries
-      .filter((entry) => !entry.name.startsWith(".") && entry.name !== "node_modules")
+      .filter((entry) => !entry.name.startsWith(".") && entry.name !== "node_modules"
+        && !(entry.isSymbolicLink() && outsideLinkOnPath(projectDir, entry.name)))
       .map((entry) => entry.isDirectory() ? `${entry.name}/` : entry.name)
       .sort((a, b) => a.localeCompare(b));
   } catch {
@@ -246,7 +249,7 @@ export function generateProjectMap(projectDir, { execImpl = null } = {}) {
   const scanned = {};
   for (const relRoot of SCAN_ROOTS) {
     const absRoot = path.join(root, relRoot);
-    scanned[relRoot] = fs.existsSync(absRoot)
+    scanned[relRoot] = fs.existsSync(absRoot) && !outsideLinkOnPath(root, absRoot)
       ? walkDepth(absRoot, relRoot, 2)
       : [];
   }
@@ -265,7 +268,7 @@ export async function generateProjectMapAsync(projectDir, { gitExecAsyncFn = nul
   const scanned = {};
   await Promise.all(SCAN_ROOTS.map(async (relRoot) => {
     const absRoot = path.join(root, relRoot);
-    scanned[relRoot] = await walkDepthAsync(absRoot, relRoot, 2);
+    scanned[relRoot] = outsideLinkOnPath(root, absRoot) ? [] : await walkDepthAsync(absRoot, relRoot, 2);
   }));
   const { modules, module_aliases } = buildModules(scanned.lib || []);
   return {

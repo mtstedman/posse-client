@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { canonicalJsonNativePrimitives } from "../../../shared/format/functions/canonical-json.js";
 import path from "node:path";
 
+import { commandToolCalls } from "../../../shared/tools/functions/command-tool-calls.js";
 import { parseLeadingJsonValue } from "./delegated-evidence.js";
 
 const PATH_KEYS = new Set([
@@ -89,6 +90,23 @@ function canonicalTool(value) {
   return raw;
 }
 
+// A search or read call names its files in its command lines. Routing keeps
+// its counts per file and per selection, so the call is restated as the files
+// and line ranges it asks for: `head -10 f` and `sed -n '1,10p' f` are then
+// the same selection, as two calls with the same path and range were.
+function commandCallArguments(tool, args) {
+  const name = canonicalTool(tool).replace(/^tools\./, "");
+  if ((name !== "read" && name !== "search") || !args || typeof args !== "object" || Array.isArray(args)) return args;
+  const calls = commandToolCalls(args);
+  if (calls.length === 0) return args;
+  return {
+    paths: calls.flatMap((call) => (call.kind === "search" ? call.paths || [] : (call.path ? [call.path] : []))),
+    selections: calls.map((call) => (call.kind === "read" && call.whole
+      ? { read: normalizedPath(call.path) || call.path, offset: call.offset ?? 1, limit: call.limit ?? null, tail: call.tail ?? null }
+      : { command: call.command })),
+  };
+}
+
 function resultPayload(result) {
   const envelope = result?.result && typeof result.result === "object" ? result.result : result;
   const text = Array.isArray(envelope?.content)
@@ -121,10 +139,12 @@ function mergeIdentities(target, source) {
   return target;
 }
 
-export function subAgentEvidenceCallIdentities(requested = {}, args = {}, result = null) {
+export function subAgentEvidenceCallIdentities(requested = {}, rawArgs = {}, result = null) {
+  const tool = `${requested.suite || ""}.${requested.name || ""}`;
+  const args = commandCallArguments(tool, rawArgs);
   const paths = collectPaths(args);
   collectPaths(resultPayload(result), paths);
-  return identityRecord(`${requested.suite || ""}.${requested.name || ""}`, args, paths);
+  return identityRecord(tool, args, paths);
 }
 
 export function subAgentDispatchIdentities(args = {}, { materializeRef = null } = {}) {
@@ -158,9 +178,9 @@ export function subAgentDispatchIdentities(args = {}, { materializeRef = null } 
         continue;
       }
       const tool = canonicalTool(input?.tool || "unknown");
-      const inputArgs = input?.arguments && typeof input.arguments === "object"
+      const inputArgs = commandCallArguments(tool, input?.arguments && typeof input.arguments === "object"
         ? input.arguments
-        : input;
+        : input);
       mergeIdentities(identities, identityRecord(tool, inputArgs, collectPaths(inputArgs)));
     }
   }

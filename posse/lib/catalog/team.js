@@ -64,7 +64,7 @@ export const TEAM_PUBLICATION_MODES = Object.freeze(
 // are checked at the tool dispatch boundary, before arbitrary handlers
 // (including shell, image, database, ATLAS and custom tools) can run.
 export const TEAM_READ_TOOLS = Object.freeze([
-  "read_file", "list_files", "search_files", "git_history", "inspect_file",
+  "read", "list_files", "search", "git_history", "inspect_file",
   "hash_file", "get_brief", "pull_brief", "read_image_metadata",
   "validate_artifact_output", "agent_feedback", "get_operator_feedback",
   "ack_operator_feedback", "agent_handoff", "request_scope", "final_review",

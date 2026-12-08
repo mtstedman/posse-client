@@ -20,9 +20,9 @@ export const TOOL_REFS = Object.freeze({
     chainVerdict: toolReference("tools", "chain_verdict"),
     editFile: toolReference("tools", "edit_file"),
     listFiles: toolReference("tools", "list_files"),
-    readFile: toolReference("tools", "read_file"),
+    readFile: toolReference("tools", "read"),
     runScopedChecks: toolReference("tools", "run_scoped_checks"),
-    searchFiles: toolReference("tools", "search_files"),
+    searchFiles: toolReference("tools", "search"),
     writeFile: toolReference("tools", "write_file"),
   }),
 });

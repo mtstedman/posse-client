@@ -56,7 +56,8 @@ import { CUSTOM_TOOLS_AGENT_REQUEST_TIMEOUT_MS } from "../../../catalog/custom-t
 import { executeDispatchAgent, submitWebResearchHandoff } from "../../../domains/web-research/classes/WebResearchRuntime.js";
 import { FINAL_REVIEW_REVIEWER_STATUS } from "../../../catalog/final-review.js";
 import { jobWriteActivity } from "../../../domains/scheduler/classes/JobWriteActivity.js";
-import { materializeDisplayedSourceCoverage, numberedReadCoverageHunks, searchResultCoverageHunks, sourceCoverageIsSuppressive, prepareSourceCoverage, sourceCoverageOwnerForSession, suppressCoveredSourceInterval } from "../../../domains/research/functions/owner-source-admission.js";
+import { commandToolCalls, withCommandToolTargets } from "../functions/command-tool-calls.js";
+import { materializeDisplayedSourceCoverage, numberedReadCoverageHunks, ripgrepRowCoverageHunks, sourceCoverageIsSuppressive, prepareSourceCoverage, sourceCoverageOwnerForSession, suppressCoveredSourceInterval } from "../../../domains/research/functions/owner-source-admission.js";
 import { observeAtlasRequest } from "../functions/atlas-request-observation.js";
 import { isSymbolGetBatch, planSymbolGetBatch, combineSymbolGetBatchResults } from "../../../domains/atlas/functions/v2/retrieval/symbol-get-batch.js";
 import { observeAtlasExecution } from "../functions/atlas-result-status.js";
@@ -2761,7 +2762,7 @@ export class PersistentMcpOwner {
         // same coverage ledger the Atlas reads use, so a later Atlas read over
         // those lines is recognised as already delivered.
         if (requested.suite === "tools" && mcpToolCallSuccess(response)
-          && ["read_file", "search_files"].includes(requested.name)) {
+          && ["read", "search"].includes(requested.name)) {
           const repeated = await this._recordNativeReadCoverage(
             session,
             message?.params?.arguments || {},
@@ -2781,7 +2782,7 @@ export class PersistentMcpOwner {
         // A search hit inside a declaration names it, and a repository-wide
         // search for one defined name says where it is defined and how many
         // indexed callers it has, so the next step can go through the index.
-        if (requested.suite === "tools" && requested.name === "search_files" && mcpToolCallSuccess(response)) {
+        if (requested.suite === "tools" && requested.name === "search" && mcpToolCallSuccess(response)) {
           const policy = sessionToolPolicy(session);
           response = {
             ...response,
@@ -2790,7 +2791,7 @@ export class PersistentMcpOwner {
               executor: getSharedAtlasToolExecutor(),
               sessionContext: atlasExecutorSessionContext(session),
               bootConfig: session?.bootConfig || {},
-              args: message?.params?.arguments || {},
+              args: withCommandToolTargets("search", message?.params?.arguments || {}),
               callersIssued: toolAllowedByPolicy(policy, "atlas.symbol.callers"),
             }),
           };
@@ -3047,17 +3048,22 @@ export class PersistentMcpOwner {
   // no context-headroom reservation. Custody only records the delivered lines,
   // and SourceCoverageOwner verifies every byte against the current file, so a
   // stale, clipped, or non-source read simply records nothing.
-  async _recordNativeReadCoverage(session, toolArgs, result, tool = "read_file") {
+  async _recordNativeReadCoverage(session, toolArgs, result, tool = "read") {
     const boot = session?.bootConfig || {};
     if (String(boot.role || "") !== "researcher" || !Number.isSafeInteger(Number(boot.attemptId))) return;
     const text = (Array.isArray(result?.content) ? result.content : [])
       .filter((part) => part?.type === "text" && typeof part.text === "string")
       .map((part) => part.text).join("\n");
-    // Search rows carry their own file headers; a numbered read is one file.
-    const hunks = tool === "search_files"
-      ? searchResultCoverageHunks(text)
-      : numberedReadCoverageHunks(text, { path: toolArgs?.path });
+    // One command per call is what coverage can attribute: a search row names
+    // its own file, and a numbered read is the one file its command names.
+    const calls = commandToolCalls(toolArgs);
+    const call = calls.length === 1 ? calls[0] : null;
+    const search = call?.kind === "search";
+    const hunks = search
+      ? ripgrepRowCoverageHunks(text)
+      : (call?.kind === "read" && call.whole ? numberedReadCoverageHunks(text, { path: call.path }) : []);
     if (hunks.length === 0) return null;
+    tool = search ? "search" : "read";
     const owner = sourceCoverageOwnerForSession(session, boot);
     // What this read re-delivers is worth stating, not withholding: a native
     // read is never refused, and the caller decides whether the context it
@@ -3075,7 +3081,7 @@ export class PersistentMcpOwner {
     for (const hunk of hunks) {
       try {
         await owner.materializeDisplayedData(hunk, { file: hunk.repo_rel_path }, {
-          origin: tool === "search_files" ? "native_search" : "native_read",
+          origin: search ? "native_search" : "native_read",
           tool, redactedSources, completeSymbolSelector: null,
           suppressive: sourceCoverageIsSuppressive(tool),
         });

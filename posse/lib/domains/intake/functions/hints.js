@@ -1,4 +1,4 @@
-import { resolvePathWithin } from "../../runtime/functions/fs-safety.js";
+import { outsideLinkOnPath, resolvePathWithin } from "../../runtime/functions/fs-safety.js";
 import { isSensitiveEnvFileOrTargetPath } from "../../runtime/functions/sensitive-paths.js";
 import { protectedMutablePathReason } from "../../runtime/functions/protected-paths.js";
 import { agentHiddenReadablePathReason } from "../../../shared/scope/functions/agent-hidden-paths.js";
@@ -497,6 +497,7 @@ function _directoryTree(projectDir, dir, maxDepth = 2) {
     for (const entry of entries.slice(0, 40)) {
       if (entry.name === ".git" || entry.name === "node_modules" || entry.name === ".posse-worktrees" || entry.name === ".posse-test-suites") continue;
       const prefix = "  ".repeat(depth);
+      if (entry.isSymbolicLink() && outsideLinkOnPath(projectDir, path.join(current, entry.name))) continue;
       if (!readableHintPath(projectDir, path.relative(projectDir, path.join(current, entry.name)))) {
         lines.push(`${prefix}${entry.name}: skipped (policy)`);
         continue;
@@ -550,6 +551,7 @@ export function buildResearchIntakePreload(projectDir, hints, { atlasCoveredFile
   if (!hasMaterialPreloadHints) return sections.join("\n\n");
 
   for (const dir of (safeHints.suspected_dirs || []).slice(0, 3)) {
+    if (outsideLinkOnPath(projectDir, dir)) continue;
     const fullDir = readableHintPath(projectDir, dir);
     if (!fullDir) { sections.push(`HINTED DIRECTORY: ${dir}: skipped (policy)`); continue; }
     if (!fs.existsSync(fullDir) || !fs.statSync(fullDir).isDirectory()) continue;
@@ -560,6 +562,7 @@ export function buildResearchIntakePreload(projectDir, hints, { atlasCoveredFile
   }
 
   for (const file of (safeHints.suspected_files || []).slice(0, 3)) {
+    if (outsideLinkOnPath(projectDir, file)) continue;
     if (!readableHintPath(projectDir, file)) { sections.push(`HINTED FILE: ${file}: skipped (policy)`); continue; }
     if (atlasCoveredFiles?.has?.(_normalizeHintPath(file))) {
       sections.push(`HINTED FILE (already covered by ATLAS prefetch context): ${file}`);

@@ -42,6 +42,9 @@ export function atlasWarmConcurrencyKey(job) {
     || payload.onto_branch
     || "main",
   ).trim();
+  // Each sub-repository has its own index: its warm never contends with the
+  // main repository's warm for a branch of the same name.
+  if (target && payload._atlas_repository) return `${payload._atlas_repository}\u0000${target}`;
   return target || null;
 }
 

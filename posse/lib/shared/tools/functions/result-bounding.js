@@ -12,7 +12,7 @@ export function normalizeObjectType(value) {
 // symbol.search bounding is a transport invariant (atlas_search_result_paging,
 // default on — an explicit "off" is an operator escape hatch, not a baseline):
 // unbounded search results were a primary retained-input regression while the
-// flag defaulted off. search_files/list_files keep their long-standing
+// flag defaulted off. search/list_files keep their long-standing
 // unconditional policies.
 const SEARCH_PAGING_POLICY_KEYS = new Set(["symbol.search", "atlas.symbol.search"]);
 
@@ -49,9 +49,10 @@ function parseSearchRows(text) {
   const lines = String(text || "").replace(/\r\n/g, "\n").split("\n");
   for (const line of lines) {
     if (!line || line === "--") continue;
-    const match = /^(.*?):(\d+)(?::|-|\+)(.*)$/.exec(line);
+    // `path:line:text`, or `line:text` when one file was searched.
+    const match = /^(.*?):(\d+)(?::|-|\+)(.*)$/.exec(line) || /^()(\d+)(?::|-)(.*)$/.exec(line);
     if (!match) continue;
-    const file = match[1] || "(unknown)";
+    const file = match[1] || "(one file)";
     const row = files.get(file) || { file, count: 0, first_line: Number(match[2]) || null };
     row.count += 1;
     if (row.first_line == null) row.first_line = Number(match[2]) || null;
@@ -192,7 +193,7 @@ export function overflowDigest(text, policy, toolName, args = {}) {
     if (args.pattern) base.pattern = args.pattern;
     if (args.output_mode) base.output_mode = args.output_mode;
   }
-  if (digestKind === "search_files") return { ...base, ...parseSearchRows(text) };
+  if (digestKind === "search") return { ...base, ...parseSearchRows(text) };
   if (digestKind === "list_files") return { ...base, ...listDigest(text) };
   if (digestKind === "symbol_card") return { ...base, ...symbolCardDigest(text) };
   if (digestKind === "code_structure") return { ...base, ...codeStructureDigest(text) };

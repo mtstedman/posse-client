@@ -612,7 +612,7 @@ const TYPED_SEARCH_DISCOVERY_FIELDS = Object.freeze([
 ]);
 
 export function applyResearcherTypedNativeToolShape(tool = {}, { direct = false } = {}) {
-  if (String(tool?.name || "") !== "tools.search_files") return tool;
+  if (String(tool?.name || "") !== "tools.search_files_archived") return tool;
   const inputSchema = tool?.inputSchema && typeof tool.inputSchema === "object"
     && !Array.isArray(tool.inputSchema)
     ? tool.inputSchema

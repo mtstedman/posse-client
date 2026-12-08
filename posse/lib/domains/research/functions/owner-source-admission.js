@@ -347,7 +347,7 @@ export async function suppressCoveredSourceInterval(result, coverageOwner, toolA
 // contiguous citable region exactly as an Atlas window does, so its lines
 // suppress a later read of the same region like any other delivered source.
 export const NON_SUPPRESSIVE_SOURCE_TOOLS = new Set([
-  "code.lens", "chain_read", "inspect_file", "search_files", "symbol.search",
+  "code.lens", "chain_read", "inspect_file", "search", "symbol.search",
 ]);
 
 export function sourceCoverageIsSuppressive(tool) {
@@ -467,6 +467,35 @@ export function searchResultCoverageHunks(text) {
       continue;
     }
     current = { repo_rel_path: repoRelPath, startLine: line, endLine: line, lines: [match[2]] };
+    hunks.push(current);
+  }
+  return hunks.map(({ lines, ...hunk }) => ({ ...hunk, content: lines.join("\n") }));
+}
+
+/**
+ * Contiguous source runs from plain ripgrep or grep output, where a match row
+ * is `path:line:text`. Rows without a line number (a search run without -n)
+ * record nothing. Evidence-only, like every search.
+ *
+ * @param {string} text
+ * @returns {Array<{repo_rel_path: string, startLine: number, endLine: number, content: string}>}
+ */
+export function ripgrepRowCoverageHunks(text) {
+  if (typeof text !== "string" || !text) return [];
+  const hunks = [];
+  let current = null;
+  for (const row of text.split("\n")) {
+    const match = /^([^:\s][^:]*):(\d+):([\s\S]*)$/u.exec(row);
+    if (!match) { current = null; continue; }
+    const repoRelPath = match[1].replace(/^\.\//u, "");
+    const line = Number(match[2]);
+    if (!Number.isSafeInteger(line) || line < 1) { current = null; continue; }
+    if (current && current.repo_rel_path === repoRelPath && current.endLine + 1 === line) {
+      current.endLine = line;
+      current.lines.push(match[3]);
+      continue;
+    }
+    current = { repo_rel_path: repoRelPath, startLine: line, endLine: line, lines: [match[3]] };
     hunks.push(current);
   }
   return hunks.map(({ lines, ...hunk }) => ({ ...hunk, content: lines.join("\n") }));

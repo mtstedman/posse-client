@@ -105,13 +105,16 @@ const PROTECTED_AGENT_TOOLS = new Set(["agent_handoff", "sub_agent_next_input"])
 
 // Testing toggle for every issued tool: comma/space-separated names removed
 // from newly minted agent contracts. A plain or `tools.`-prefixed name
-// (read_file, search_files, list_files) removes a native tool; a dotted or
+// (read, search, list_files) removes a native tool; a dotted or
 // `atlas.`-prefixed name (code.lens, atlas.symbol.get) removes an Atlas action.
-// A `<role>:` prefix (researcher:tools.read_file) limits the entry to gates
+// A `<role>:` prefix (researcher:tools.read) limits the entry to gates
 // minted for that role; unprefixed entries apply to every role. Entries for
 // other or unknown roles are ignored. Removing a name from the list
 // re-enables the tool. Empty disables nothing. Protected terminal tools stay
 // issued whatever the prefix.
+// A saved setting that names a tool by the name it had before still hides it.
+const RENAMED_NATIVE_TOOLS = Object.freeze({ read_file: "read", search_files: "search" });
+
 export function resolveAgentDisabledTools({ role = null } = {}) {
   const disabled = { tools: new Set(), atlas: new Set() };
   let raw = "";
@@ -121,7 +124,7 @@ export function resolveAgentDisabledTools({ role = null } = {}) {
     return disabled;
   }
   const targetRole = String(role || "").trim().toLowerCase();
-  // Bind "researcher: read_file" as one scoped entry: split on whitespace
+  // Bind "researcher: read" as one scoped entry: split on whitespace
   // alone, the bare name would otherwise apply to every role.
   for (const part of raw.replace(/\s*:\s*/g, ":").split(/[\s,;]+/)) {
     let name = part.trim().toLowerCase();
@@ -133,9 +136,9 @@ export function resolveAgentDisabledTools({ role = null } = {}) {
       if (!entryRole || !name || entryRole !== targetRole) continue;
     }
     if (name.startsWith("atlas.")) disabled.atlas.add(name.slice("atlas.".length));
-    else if (name.startsWith("tools.")) disabled.tools.add(name.slice("tools.".length));
+    else if (name.startsWith("tools.")) disabled.tools.add(RENAMED_NATIVE_TOOLS[name.slice("tools.".length)] || name.slice("tools.".length));
     else if (name.includes(".")) disabled.atlas.add(name);
-    else disabled.tools.add(name);
+    else disabled.tools.add(RENAMED_NATIVE_TOOLS[name] || name);
   }
   for (const name of PROTECTED_AGENT_TOOLS) disabled.tools.delete(name);
   return disabled;

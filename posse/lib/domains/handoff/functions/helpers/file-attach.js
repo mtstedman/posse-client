@@ -8,6 +8,7 @@ import {
   SUPPORTING_TEXT_EXTENSIONS,
 } from "../../../../catalog/files.js";
 import { isSensitiveEnvFileOrTargetPath } from "../../../runtime/functions/sensitive-paths.js";
+import { outsideLinkOnPath } from "../../../runtime/functions/fs-safety.js";
 
 function _normalizedPath(value) {
   return String(value || "").replace(/\\/g, "/");
@@ -165,6 +166,7 @@ export function directoryTree(dir, deps = {}) {
     const indent = "  ".repeat(depth);
     for (const entry of entries) {
       if (skipDirs.has(entry.name)) continue;
+      if (entry.isSymbolicLink() && outsideLinkOnPath(dir, path.join(d, entry.name))) continue;
       if (entry.name.startsWith(".") && depth === 0 && entry.isDirectory()) continue;
       if (entry.isDirectory()) {
         lines.push(`${indent}${entry.name}/`);

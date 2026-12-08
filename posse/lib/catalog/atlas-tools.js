@@ -1392,7 +1392,7 @@ export const ATLAS_TOOL_DEFS_RAW = Object.freeze({
         content: { type: "string", description: "Full file content for create/overwrite mode." },
         replaceLines: {
           type: "object",
-          description: "Replace a 1-based inclusive line range. Line numbers match deterministic read_file output.",
+          description: "Replace a 1-based inclusive line range. Line numbers match the numbered lines read returns.",
           properties: {
             start: { type: "integer", minimum: 1, description: "1-based inclusive start line." },
             end: { type: "integer", minimum: 1, description: "1-based inclusive end line." },

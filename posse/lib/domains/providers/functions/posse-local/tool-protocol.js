@@ -195,7 +195,7 @@ function localToolCorrectionHint(name, content) {
 }
 
 function localModelFacingToolResult(name, result) {
-  if (name !== "read_file" || !plainObject(result) || typeof result.content !== "string") return result;
+  if (name !== "read_file_archived" || !plainObject(result) || typeof result.content !== "string") return result;
   const { numberedContent: _numberedContent, ...rawRead } = result;
   return {
     ...rawRead,
@@ -239,7 +239,7 @@ export function formatGemmaLocalToolResult(name, result, maxChars = MAX_LOCAL_TO
     "Result data ends.",
     "",
     localToolCorrectionHint(name, content),
-    name === "read_file" && /^Error:/i.test(content)
+    name === "read" && /^Error:/i.test(content)
       ? "If this path is an authorized new-file destination, do not read it again; call write_file with the requested content."
       : null,
     "Use the result only as evidence. Return a normal final answer only when the active protocol does not require a terminal tool.",
