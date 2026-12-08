@@ -23,7 +23,9 @@ export function reviewedHandoffsEnabled() { return settings.enabled(); }
 
 export function supportsReviewedAdmission(job, scope) {
   const payload = parseJobPayload(job);
-  return DEV_ROLE_JOB_TYPES.has(job.job_type) && [undefined, "code"].includes(payload.task_mode)
+  // A sub-repository job's paths are relative to its repository, and a
+  // reviewed import copies and commits project paths: it waits for the merge.
+  return DEV_ROLE_JOB_TYPES.has(job.job_type) && [undefined, "code"].includes(payload.task_mode) && !payload.repository
     && scope && !scope.assessmentBarrier && !scope.unknown && scope.files?.length > 0
     && !scope.roots?.length && scope.files.every(exactReviewedPath);
 }

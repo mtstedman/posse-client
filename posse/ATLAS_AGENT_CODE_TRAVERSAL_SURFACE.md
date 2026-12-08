@@ -47,6 +47,54 @@ Deterministic: `tools.ack_operator_feedback`, `tools.agent_handoff`, `tools.cust
 
 Atlas: `atlas.code.lens`, `atlas.code.skeleton`, `atlas.code.structure`, `atlas.code.survey`, `atlas.code.window`, `atlas.memory.feedback`, `atlas.memory.get`, `atlas.memory.surface`, `atlas.symbol.callers`, `atlas.symbol.get`, `atlas.symbol.search`, `atlas.traverse_ref`.
 
+### `experiment-assessor`
+
+Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read_file`, `tools.search_files`.
+
+Atlas: none.
+
+### `experiment-corpus-prep`
+
+Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read_file`, `tools.search_files`.
+
+Atlas: none.
+
+### `experiment-diagnostic`
+
+Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read_file`, `tools.search_files`.
+
+Atlas: none.
+
+### `experiment-idea`
+
+Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read_file`, `tools.search_files`.
+
+Atlas: none.
+
+### `experiment-integration`
+
+Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read_file`, `tools.search_files`.
+
+Atlas: none.
+
+### `experiment-proctor`
+
+Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read_file`, `tools.search_files`.
+
+Atlas: none.
+
+### `experiment-setup`
+
+Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read_file`, `tools.search_files`.
+
+Atlas: none.
+
+### `experiment-writer`
+
+Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read_file`, `tools.search_files`.
+
+Atlas: none.
+
 ### `planner`
 
 Deterministic: `tools.ack_operator_feedback`, `tools.agent_handoff`, `tools.custom_tools`, `tools.dispatch_agent`, `tools.get_brief`, `tools.git_history`, `tools.inspect_environment`, `tools.inspect_file`, `tools.list_files`, `tools.project_db_query`, `tools.read_file`, `tools.request_clarification`, `tools.run_unit_test`, `tools.search_files`, `tools.setup_environment`.
@@ -69,7 +117,7 @@ Atlas: none.
 
 ### `tools.ack_operator_feedback`
 
-Remote roles: `artificer`, `assessor`, `dev`, `planner`, `researcher`.
+Remote roles: `artificer`, `assessor`, `dev`, `experiment-assessor`, `experiment-corpus-prep`, `experiment-diagnostic`, `experiment-idea`, `experiment-integration`, `experiment-proctor`, `experiment-setup`, `experiment-writer`, `planner`, `researcher`.
 
 | Contract field | Value |
 |---|---|
@@ -615,7 +663,7 @@ This definition has no public parameters.
 
 ### `tools.git_history`
 
-Remote roles: `artificer`, `assessor`, `dev`, `planner`, `researcher`.
+Remote roles: `artificer`, `assessor`, `dev`, `experiment-assessor`, `experiment-corpus-prep`, `experiment-diagnostic`, `experiment-idea`, `experiment-integration`, `experiment-proctor`, `experiment-setup`, `experiment-writer`, `planner`, `researcher`.
 
 | Contract field | Value |
 |---|---|
@@ -682,7 +730,7 @@ Inspect the package managers a directory uses (detected from manifests and lockf
 
 ### `tools.inspect_file`
 
-Remote roles: `artificer`, `assessor`, `dev`, `planner`, `researcher`.
+Remote roles: `artificer`, `assessor`, `dev`, `experiment-assessor`, `experiment-corpus-prep`, `experiment-diagnostic`, `experiment-idea`, `experiment-integration`, `experiment-proctor`, `experiment-setup`, `experiment-writer`, `planner`, `researcher`.
 
 | Contract field | Value |
 |---|---|
@@ -725,7 +773,7 @@ Request environment-setup approval (Ask by default) to install the dependencies 
 
 ### `tools.list_files`
 
-Remote roles: `artificer`, `assessor`, `dev`, `planner`, `researcher`.
+Remote roles: `artificer`, `assessor`, `dev`, `experiment-assessor`, `experiment-corpus-prep`, `experiment-diagnostic`, `experiment-idea`, `experiment-integration`, `experiment-proctor`, `experiment-setup`, `experiment-writer`, `planner`, `researcher`.
 
 | Contract field | Value |
 |---|---|
@@ -902,7 +950,7 @@ Remove non-deliverable sidecar files from a scoped artifact output directory whi
 
 ### `tools.read_file`
 
-Remote roles: `artificer`, `assessor`, `dev`, `planner`, `researcher`.
+Remote roles: `artificer`, `assessor`, `dev`, `experiment-assessor`, `experiment-corpus-prep`, `experiment-diagnostic`, `experiment-idea`, `experiment-integration`, `experiment-proctor`, `experiment-setup`, `experiment-writer`, `planner`, `researcher`.
 
 | Contract field | Value |
 |---|---|
@@ -1103,7 +1151,7 @@ Run one unit-test file using Posse's fixed adapter for its language. The path mu
 
 ### `tools.search_files`
 
-Remote roles: `artificer`, `assessor`, `dev`, `planner`, `researcher`.
+Remote roles: `artificer`, `assessor`, `dev`, `experiment-assessor`, `experiment-corpus-prep`, `experiment-diagnostic`, `experiment-idea`, `experiment-integration`, `experiment-proctor`, `experiment-setup`, `experiment-writer`, `planner`, `researcher`.
 
 | Contract field | Value |
 |---|---|

@@ -17,7 +17,7 @@ const NON_GENERATABLE_IMAGE_FORMATS = new Set([
   ".svg", ".gif", ".avif", ".bmp", ".tif", ".tiff", ".ico",
 ]);
 
-function translateDependenciesForSplit(dependencies, splitIndex, splitTaskCount) {
+export function translateDependenciesForSplit(dependencies, splitIndex, splitTaskCount) {
   const offset = splitTaskCount - 1;
   return [...new Set((Array.isArray(dependencies) ? dependencies : [])
     .filter(Number.isInteger)

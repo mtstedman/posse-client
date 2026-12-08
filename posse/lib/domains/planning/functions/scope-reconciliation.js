@@ -5,6 +5,7 @@ import { FUZZY_SCAN_SKIP_DIRS } from "../../../catalog/scope-discovery.js";
 import fs from "node:fs";
 import path from "node:path";
 import { listIgnoredRepoPathsSync } from "../../git/functions/ignored-paths.js";
+import { isInsideSubRepository } from "../../git/functions/sub-repositories.js";
 import { AGENT_HANDOFF_PROFILES } from "../../../catalog/handoff.js";
 
 function pathEntryExists(target) {
@@ -57,8 +58,14 @@ function isRepository(projectDir) {
   }
 }
 
+// A sub-repository's files answer to its own ignore rules, not the main
+// repository's: a .gitignore'd clone would otherwise lose every path, and git
+// refuses to check a path inside a gitlink at all (which failed the whole
+// batch, hiding the main repository's ignored paths too).
 function ignoredUntrackedPathKeys(projectDir, values) {
-  return new Set(listIgnoredRepoPathsSync(projectDir, uniqueScopePaths(values)).map(entry => scopePathKey(entry.path)));
+  const mainPaths = uniqueScopePaths(values).filter((value) => !isInsideSubRepository(projectDir, value));
+  if (mainPaths.length === 0) return new Set();
+  return new Set(listIgnoredRepoPathsSync(projectDir, mainPaths).map(entry => scopePathKey(entry.path)));
 }
 
 function legacyTaskNode(task, index) {

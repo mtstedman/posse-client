@@ -5,6 +5,7 @@ import fs from "fs";
 import path from "path";
 import { agentHiddenReadablePathReason } from "../functions/agent-hidden-paths.js";
 import { primaryCheckoutAlias } from "../functions/primary-checkout-alias.js";
+import { nestedRepositoryFolder } from "../functions/nested-repository.js";
 import { isSensitiveEnvRepoPath, SENSITIVE_ENV_BASENAME_GLOBS } from "../../../domains/runtime/functions/protected-paths.js";
 import { isSensitiveEnvFileOrTargetPath } from "../../../domains/runtime/functions/sensitive-paths.js";
 import {
@@ -1445,8 +1446,16 @@ export class MutationPolicy {
   // modifyFiles and createFiles — a file declared for creation may need a
   // follow-up edit in the same job, and vice versa. Do not assume the two
   // lists are enforced as semantically distinct permissions.
+  // A file inside another repository nested in the workspace (a mounted
+  // sub-repository) is that repository's: this job's commit cannot hold it.
+  isInNestedRepository(filePath) {
+    const rel = relFromCandidate(this.cwd, filePath);
+    return Boolean(rel) && nestedRepositoryFolder(this.cwd, rel) !== null;
+  }
+
   canEdit(filePath) {
     const rel = relFromCandidate(this.cwd, filePath);
+    if (this.isInNestedRepository(filePath)) return false;
     return this.scope.modifyFiles.includes(rel)
       || this.scope.createFiles.includes(rel)
       || this._grantedWritePaths.has(rel)
@@ -1456,6 +1465,7 @@ export class MutationPolicy {
 
   canCreate(filePath) {
     const rel = relFromCandidate(this.cwd, filePath);
+    if (this.isInNestedRepository(filePath)) return false;
     return this.scope.createFiles.includes(rel)
       || this.scope.modifyFiles.includes(rel)
       || this._grantedWritePaths.has(rel)
@@ -1465,7 +1475,7 @@ export class MutationPolicy {
 
   canDelete(filePath) {
     const rel = relFromCandidate(this.cwd, filePath);
-    return this.scope.deleteFiles.includes(rel);
+    return this.scope.deleteFiles.includes(rel) && !this.isInNestedRepository(filePath);
   }
 
   isWithinScopeRoot(filePath) {

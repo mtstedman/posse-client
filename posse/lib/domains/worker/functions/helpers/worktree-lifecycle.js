@@ -1,3 +1,4 @@
+import { subRepositoryAtlasConfig } from "./sub-repository-atlas.js";
 import { preservedResumePaths } from "./preserved-work-resume.js";
 import { emitDiagnostic } from "../../../../shared/telemetry/functions/diagnostic-logging.js";
 import { log } from "../../../../shared/telemetry/functions/logging/logger.js";
@@ -57,6 +58,7 @@ import { applyReviewedFileTransfers, guardReviewedTransferSetup, guardReviewedWo
 import { retireSettledReviewedRefs } from "../../../git/functions/reviewed-source-merge.js";
 import { refreshSettledReviewedTargetAsync } from "./reviewed-target-refresh.js";
 import { tryActivateWaitingLaneForJobAsync } from "./waiting-lane-activation.js";
+import { mountJobSubRepositoriesAsync } from "./sub-repository-workspace.js";
 
 // Re-exported for external importers (Worker.js, tests) that previously
 // imported these sentinel helpers from this module before the extraction into
@@ -813,7 +815,7 @@ export async function setUpWorktreeForJobAsync(worker, job, leaseToken, { signal
       worker.emit(job.id, `${C.dim}[system] WI#${wi.id} activated prepared worktree ${branchName}${C.reset}`);
     } else if (job._worktreePath) {
       wtPath = await withPhase("worktree_add", prepTrace, async () => {
-        const configured = await configureWorktreeScopeAsync(job._worktreePath, worker.projectDir, { signal });
+        const configured = await configureWorktreeScopeAsync(job._mainWorktreePath || job._worktreePath, worker.projectDir, { signal });
         try {
           branchName = (await gitExecAsync(["branch", "--show-current"], configured, { signal })).trim() || branchName;
         } catch {
@@ -919,6 +921,19 @@ export async function setUpWorktreeForJobAsync(worker, job, leaseToken, { signal
       }
 
       wtPath = await withPhase("worktree_scope", prepTrace, () => configureWorktreeScopeAsync(wtDir, worker.projectDir, { signal }));
+    }
+
+    // Sub-repositories are mounted inside the main worktree; a job that works
+    // in one runs, commits, and is assessed in its mount from here on.
+    const subRepositoryMount = await withPhase("sub_repository_mounts", prepTrace, () => mountJobSubRepositoriesAsync(worker, job, {
+      workItemId: wi.id, mainWorktree: wtPath, branchName, payload: earlyPayload, signal,
+    }));
+    if (subRepositoryMount) {
+      job._mainWorktreePath = wtPath;
+      job._subRepository = subRepositoryMount.subRepository;
+      job._atlasBaselineBranch = subRepositoryMount.atlasBaselineBranch || null;
+      wtPath = subRepositoryMount.mountPath;
+      worker.emit(job.id, `${C.dim}[system] WI#${wi.id} working in sub-repository ${subRepositoryMount.subRepository.path} on ${subRepositoryMount.branch || branchName}${C.reset}`);
     }
 
     await yieldNow({ signal });
@@ -1087,7 +1102,10 @@ export async function setUpWorktreeForJobAsync(worker, job, leaseToken, { signal
     }, { signal });
 
     await yieldNow({ signal });
-    const rebaseEligible = DEV_ROLE_JOB_TYPES.has(job.job_type);
+    // The target merge refreshes the main repository's work item branch; a
+    // sub-repository's branch lands through its own merge.
+    const rebaseEligible = DEV_ROLE_JOB_TYPES.has(job.job_type) && !job._subRepository;
+    let targetRefreshUpdated = false;
     if (rebaseEligible) {
       await withPhase("target_merge", prepTrace, async () => {
         await withWorktreeLockAsync(wtPath, worker.projectDir, async () => {
@@ -1125,6 +1143,7 @@ export async function setUpWorktreeForJobAsync(worker, job, leaseToken, { signal
               signal,
             });
             if (result.ok && result.updated) {
+              targetRefreshUpdated = true;
               worker.emit(job.id, `${C.dim}[system] WI#${wi.id} rebased onto ${targetBranch} (${(result.mergeCommit || "").slice(0, 8)})${C.reset}`);
               logEvent({
                 work_item_id: job.work_item_id,
@@ -1181,6 +1200,12 @@ export async function setUpWorktreeForJobAsync(worker, job, leaseToken, { signal
       });
     }
 
+    if (targetRefreshUpdated) {
+      await mountJobSubRepositoriesAsync(worker, job, {
+        workItemId: wi.id, mainWorktree: wtPath, branchName, payload: earlyPayload, signal,
+      });
+    }
+
     await withPhase("cross_wi_sync", prepTrace, async () => {
       if (pendingTargetMerge && reviewedTransfers(getJob(job.id) || job).length) {
         await applyReviewedFileTransfers(worker, { ...job, _leaseToken: leaseToken }, wtPath, { signal });
@@ -1208,9 +1233,10 @@ export async function setUpWorktreeForJobAsync(worker, job, leaseToken, { signal
       await withPhase("atlas_join", prepTrace, async () => {
         // A prepared view can predate rebase/cross-WI sync. Reconcile this
         // checkout before issuing tools, even when a background warm succeeded.
-        const atlasOffReason = job._atlasDisabledForWorkItem
-          ? "ATLAS is off for this job"
-          : atlasRuntimeDisabledReasonForRepo(worker.projectDir);
+        const atlasProject = job._subRepository ? path.join(worker.projectDir, job._subRepository.path) : worker.projectDir;
+        const atlasOffReason = job._atlasDisabledForWorkItem ? "ATLAS is off for this job"
+          : atlasRuntimeDisabledReasonForRepo(atlasProject)
+            || (job._subRepository && !job._atlasBaselineBranch ? `sub-repository ${job._subRepository.path} Atlas index is not ready` : null);
         if (atlasOffReason) {
           disableWorkItemAtlas(job);
           emitDiagnostic(worker, job.id, `${C.dim}[atlas] WI#${wi.id} join skipped: ${atlasOffReason}${C.reset}`);
@@ -1218,7 +1244,10 @@ export async function setUpWorktreeForJobAsync(worker, job, leaseToken, { signal
           disableWorkItemAtlas(job);
           emitDiagnostic(worker, job.id, `${C.dim}[atlas] WI#${wi.id} join check skipped while merge is in progress${C.reset}`);
         } else {
-          await attachWorktreeAtlas(job, { projectDir: worker.projectDir, worktreePath: wtPath, signal });
+          await attachWorktreeAtlas(job, {
+            projectDir: atlasProject, worktreePath: wtPath, signal,
+            ...(job._subRepository ? { config: subRepositoryAtlasConfig(atlasProject), baselineBranch: job._atlasBaselineBranch } : {}),
+          });
           emitDiagnostic(worker, job.id, `${C.dim}[atlas] WI#${wi.id} worktree graph join complete${C.reset}`);
         }
       });
@@ -1236,7 +1265,7 @@ export async function setUpWorktreeForJobAsync(worker, job, leaseToken, { signal
     }
 
     finalizePrepTrace(prepTrace, { ok: true });
-    if (isAtlasV2EmissionEnabled() && !job._waitingLaneActivated) {
+    if (isAtlasV2EmissionEnabled() && !job._waitingLaneActivated && !job._subRepository) {
       emitAtlasV2DevLeased({
         payload: {
           wi_id: Number(wi.id),

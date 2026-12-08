@@ -14,10 +14,11 @@ import { runCloseoutTestCommandSync } from "./merge-closeout.js";
 import { DEV_ROLE_JOB_TYPES } from "../../../catalog/job.js";
 
 /** Create one disposable checkout of the staged candidate for merge checks. */
-export function withTemporaryMergeCandidateCheckout({ cwd, git, dependencySources = [] }, use) {
+export function withTemporaryMergeCandidateCheckout({ cwd, git, dependencySources = [], mount = null }, use) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), MERGE_CANDIDATE_CHECKOUT_PREFIX));
   const checkout = path.join(root, "candidate");
   let added = false;
+  let unmount = null;
   try {
     const prefix = String(git(["rev-parse", "--show-prefix"], cwd, { trim: false })).replace(/\r?\n$/, "");
     const projectCheckout = path.join(checkout, prefix);
@@ -38,6 +39,8 @@ export function withTemporaryMergeCandidateCheckout({ cwd, git, dependencySource
       return (lockfile && sources.find((source) => installedDependenciesMatchLockfile(path.join(source, relative), lockfile) === true)) || sources[0] || null;
     };
     const reset = (revision = commit) => {
+      unmount?.();
+      unmount = null;
       git(["reset", "--hard", revision], checkout);
       git(["clean", "-fdx"], checkout);
       const sources = [cwd, ...workItemProjects];
@@ -59,10 +62,12 @@ export function withTemporaryMergeCandidateCheckout({ cwd, git, dependencySource
         const source = path.join(owner, relative);
         fs.symlinkSync(source, destination, process.platform === "win32" ? "junction" : "dir");
       }
+      unmount = mount?.({ checkout: projectCheckout, revision, isCandidate: revision === commit }) || null;
     };
     return use({ checkout: projectCheckout, candidateCommit: commit, targetHead: head, reset });
   } finally {
     try {
+      unmount?.();
       if (added) git(["worktree", "remove", "--force", checkout], cwd);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });

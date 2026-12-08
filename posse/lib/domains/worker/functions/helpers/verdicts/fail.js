@@ -1158,6 +1158,9 @@ function _spawnRecoveryJobsForVerdict({
       original_task_spec: originalTaskSpec,
       ...(fixDevBrief ? { dev_brief: fixDevBrief } : {}),
       ...(fixHashRefPacket ? { hash_ref_packet: fixHashRefPacket } : {}),
+      // A fix works in the repository its dev job worked in; the scope
+      // below is relative to it (planning/functions/repository-split.js).
+      ...(currentPayload.repository ? { repository: currentPayload.repository } : {}),
       files_to_modify: mergedFixModify,
       files_to_create: mergedFixCreate,
       ...(inferredFixScope.files_to_create.length > 0

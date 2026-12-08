@@ -3,6 +3,7 @@ import fs from "node:fs";
 import nodePath from "node:path";
 import { effectiveGatePolicy } from "../../../catalog/approval-policies.js";
 import { protectedMutablePathReason, isSensitiveEnvRepoPath } from "../../runtime/functions/protected-paths.js";
+import { nestedRepositoryFolder } from "../../../shared/scope/functions/nested-repository.js";
 import { SETTING_KEYS } from "../../../catalog/settings.js";
 import { EVENT_TYPES, EVENT_ACTORS } from "../../../catalog/event.js";
 import { classifyAutoApprovableScopeRequest, isTestDirectoryPath, isTestCollateralPath } from "../../../shared/policies/functions/scope-auto-approval.js";
@@ -150,6 +151,13 @@ export function createScopeExpansionOperations({
     }
     if (protectedMutablePathReason(normalizedPath) || isSensitiveEnvRepoPath(normalizedPath)) {
       return { ok: false, approved: false, code: "scope_path_protected", message: `Protected path: ${normalizedPath}` };
+    }
+    const otherRepository = workspaceCwd ? nestedRepositoryFolder(workspaceCwd, normalizedPath) : null;
+    if (otherRepository) {
+      return {
+        ok: false, approved: false, code: "scope_path_other_repository",
+        message: `${normalizedPath} is in ${otherRepository}, a separate git repository this job cannot commit to. Leave it unchanged; a task in that repository makes its changes.`,
+      };
     }
     if (!new Set(["modify", "create"]).has(normalizedAccess)) {
       return { ok: false, code: "invalid_scope_access", paused: false, message: "Scope request access must be modify or create." };

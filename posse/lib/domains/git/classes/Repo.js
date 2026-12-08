@@ -5,6 +5,7 @@
 
 import path from "node:path";
 import { GIT_CAPTURE_MAX_BYTES, GIT_NATIVE_MAX_CAPTURE_BYTES } from "../../../catalog/binary.js";
+import { SUB_REPOSITORY_STATUS_ARGS } from "../../../catalog/sub-repository.js";
 import { AsyncGateBusyError, AsyncResourceGate } from "../../../shared/concurrency/classes/AsyncGate.js";
 import { nativeAsyncOptions, runGitNativeMethod, runGitNativeMethodAsync } from "../functions/native/invoke.js";
 
@@ -199,6 +200,24 @@ function gitCommandArgs(args = []) {
     break;
   }
   return argv.slice(index);
+}
+
+function hasSubmoduleIgnoreArg(args) {
+  return args.some((arg) => arg === "--ignore-submodules" || arg.startsWith("--ignore-submodules="));
+}
+
+// SUB_REPOSITORY_STATUS_ARGS for a `status` command (catalog/sub-repository.js).
+export function withSubRepositoryStatusPolicy(argv) {
+  const command = gitCommandArgs(argv);
+  if (command[0] !== "status" || hasSubmoduleIgnoreArg(command)) return argv;
+  const at = argv.length - command.length + 1;
+  return [...argv.slice(0, at), ...SUB_REPOSITORY_STATUS_ARGS, ...argv.slice(at)];
+}
+
+// The extra args of a native status method, under the same policy.
+export function statusArgsWithSubRepositoryPolicy(args = []) {
+  const list = args.map((arg) => String(arg));
+  return hasSubmoduleIgnoreArg(list) ? list : [...SUB_REPOSITORY_STATUS_ARGS, ...list];
 }
 
 function optionName(arg) {
@@ -414,7 +433,7 @@ export class Repo {
     nativeParity = {},
     encoding = "utf8",
   } = {}) {
-    const gitArgs = normalizeGitArgs(cmdOrArgs);
+    const gitArgs = withSubRepositoryStatusPolicy(normalizeGitArgs(cmdOrArgs));
     const wantBuffer = encoding === "buffer";
     const captureBytes = nativeCaptureBytesFor(maxBuffer);
     if (gate !== false) {
@@ -453,7 +472,7 @@ export class Repo {
     maxBuffer = GIT_CAPTURE_MAX_BYTES,
     encoding = "utf8",
   } = {}) {
-    const gitArgs = normalizeGitArgs(cmdOrArgs);
+    const gitArgs = withSubRepositoryStatusPolicy(normalizeGitArgs(cmdOrArgs));
     const wantBuffer = encoding === "buffer";
     const captureBytes = nativeCaptureBytesFor(maxBuffer);
     const runNativeGit = async () => {
@@ -505,7 +524,8 @@ export class Repo {
     );
   }
 
-  statusPorcelainAsync(args = [], options = {}) {
+  statusPorcelainAsync(rawArgs = [], options = {}) {
+    const args = statusArgsWithSubRepositoryPolicy(rawArgs);
     return gitNativeRead(
       this.cwd,
       ["status", "--porcelain", ...args],
@@ -514,7 +534,8 @@ export class Repo {
     );
   }
 
-  async hasChangesAsync(args = [], options = {}) {
+  async hasChangesAsync(rawArgs = [], options = {}) {
+    const args = statusArgsWithSubRepositoryPolicy(rawArgs);
     return await gitNativeRead(
       this.cwd,
       ["status", "--porcelain", ...args],

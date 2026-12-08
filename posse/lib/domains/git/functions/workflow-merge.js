@@ -1,3 +1,7 @@
+import { assertSubRepositoryPathsPreserved, inspectSubRepositoryMerge, landSubRepositorySquashes, mountSubRepositoryCandidates,
+  prepareSubRepositorySquashes, stageSubRepositoryPointers } from "./sub-repository-merge.js";
+import { isSubRepositoryStatePorcelainLine } from "./sub-repositories.js";
+import { parseJobPayload } from "../../queue/functions/payload.js";
 import { acceptanceMergeDeferral, rebindAcceptanceDecisionsAfterRefresh } from "../../queue/functions/acceptance.js";
 import { implicitTypechecks } from "../../verification/functions/implicit-typechecks.js";
 import { isNativePulseColdError } from "./native/invoke.js";
@@ -1273,7 +1277,31 @@ export function createMergeWorkflowHelpers(context, {
       });
     }
 
-    const closeout = runCloseoutRefresh({ wiId, branch, targetBranch, cwd, sourceDirty, log, deadlineMs: budgetEndMs, approval });
+    const mergeJobs = wiId == null ? [] : listJobsByWorkItem(wiId);
+    let repositories = [];
+    try {
+      if (wiId != null) {
+        repositories = inspectSubRepositoryMerge({
+          git: gitMergeExec, projectDir, sourceWorktree: workItemWorktreeDir(wiId),
+          branch, targetBranch, wiId, jobs: mergeJobs,
+        });
+        assertSubRepositoryPathsPreserved(gitMergeExec, cwd, repositories, branch);
+      }
+    } catch (error) {
+      const message = `Merge refused: ${error.message}`;
+      log(message);
+      return { ok: false, dirty: error.dirty === true, message };
+    }
+    const hasSubRepositoryWork = repositories.some(entry => entry.active);
+    const projectPrefix = repositories.length ? gitProjectPrefix(gitMergeExec, projectDir) : "";
+    if (hasSubRepositoryWork && sharedTrunkOperationId) {
+      return { ok: false, message: "Multi-repository merges require a local target; shared-trunk publication cannot land nested repositories" };
+    }
+    const mainMergeJobs = mergeJobs.filter(job => !parseJobPayload(job).repository);
+    // The staged squash coordinates gitlinks with the nested candidate. A
+    // commit-by-commit replay cannot resolve a pointer it has not built yet.
+    const closeout = hasSubRepositoryWork ? { refreshed: false }
+      : runCloseoutRefresh({ wiId, branch, targetBranch, cwd, sourceDirty, log, deadlineMs: budgetEndMs, approval });
     if (closeout.park) return closeout.park;
     if (wiId != null && closeout.refreshed) {
       const refreshedAcceptance = acceptanceMergeDeferral(wiId, { candidateCommit: closeout.refreshedHead, projectDir });
@@ -1394,9 +1422,16 @@ export function createMergeWorkflowHelpers(context, {
           },
         });
       }
-      const status = gitMergeExec(["status", "--porcelain", "--untracked-files=all"], cwd);
+      const statusFormat = repositories.length ? ["-z", "--no-renames"] : [];
+      const status = gitMergeExec(["status", "--porcelain", "--untracked-files=all", ...statusFormat], cwd, { trim: false });
       const dirtyFiles = status
-        .split("\n")
+        .split(repositories.length ? "\0" : "\n")
+        .filter(line => {
+          const activePointerMoved = line.startsWith(" M ")
+            && repositories.some(entry => entry.active && entry.pointer && line.slice(3) === entry.relative);
+          return !activePointerMoved && !(line.startsWith("??")
+            && isSubRepositoryStatePorcelainLine(cwd, line, file => repoPathToProjectPath(file, projectPrefix)));
+        })
         .map((line) => line.trim())
         .filter(Boolean)
         .filter((line) => !isRuntimePorcelainLine(line, cwd));
@@ -1529,24 +1564,28 @@ export function createMergeWorkflowHelpers(context, {
 
       const runProjectedCandidateGate = (stagedRepoFiles) => {
         mergeStep = "integration_gate";
+        const candidateTree = gitMergeExec(["write-tree"], cwd);
         // `git diff` names staged files from the repository root; registered
         // test targets, declared checks and typechecks name them relative to
         // the project (`cwd`), which is all they can select.
         const projectPrefix = gitProjectPrefix(gitMergeExec, cwd);
-        const stagedFiles = stagedRepoFiles
+        const stagedFiles = [...new Set([...stagedRepoFiles
           .filter((file) => file.startsWith(projectPrefix))
-          .map((file) => repoPathToProjectPath(file, projectPrefix));
+          .map((file) => repoPathToProjectPath(file, projectPrefix)),
+          ...repositories.filter(entry => entry.active).flatMap(entry => (entry.files || []).map(file => `${entry.path}/${file}`))])];
         const gateDeadlineMs = Math.min(Date.now() + MERGE_GATE_WALL_BUDGET_MS, budgetEndMs);
         // Select checks before paying for a candidate checkout: registered
         // tests the changed files select, else the jobs' declared commands.
         const registered = mergeCandidateRegisteredTests({ cwd, workItemId: wiId, scopeFiles: stagedFiles });
         const declaredCommands = wiId == null || registered.tests.length > 0
-          ? [] : declaredMergeCandidateCommands(listJobsByWorkItem(wiId));
+          ? [] : declaredMergeCandidateCommands(mainMergeJobs);
         let candidateTests = registered.tests.length === 0 && declaredCommands.length === 0 && implicitTypechecks(cwd, stagedFiles).length === 0
           ? { ok: true, matched: 0, passed: 0, failed: 0, results: [],
             summary: registered.scopeFiles.length === 0 ? "merge candidate has no changed files"
               : "no active registered tests match the merge candidate" }
-          : withTemporaryMergeCandidateCheckout({ cwd, git: gitMergeExec, dependencySources: workItemDependencySources(wiId) }, (candidate) => {
+          : withTemporaryMergeCandidateCheckout({ cwd, git: gitMergeExec, dependencySources: workItemDependencySources(wiId),
+            mount: repositories.length ? (info) => mountSubRepositoryCandidates(gitMergeExec, repositories, info) : null,
+          }, (candidate) => {
             let tests = registered.tests.length > 0
               ? runRegisteredTestsForMergeCandidate({
                 cwd: candidate.checkout,
@@ -1560,12 +1599,12 @@ export function createMergeWorkflowHelpers(context, {
                   workItemId: wiId,
                 },
               })
-              : runDeclaredMergeCandidateChecks({ cwd, jobs: listJobsByWorkItem(wiId), git: gitMergeExec, candidate,
+              : runDeclaredMergeCandidateChecks({ cwd, jobs: mainMergeJobs, git: gitMergeExec, candidate,
                 deadlineMs: gateDeadlineMs, scopeFiles: stagedFiles });
             if (registered.tests.length > 0) tests = appendRequiredMergeTypechecks(tests, {
               cwd, candidate, git: gitMergeExec, scopeFiles: stagedFiles, deadlineMs: gateDeadlineMs,
             });
-            if (!tests.ok && wiId != null) {
+            if (!tests.ok && wiId != null && !hasSubRepositoryWork) {
               const workItem = getWorkItem(wiId);
               const runCurrent = (initial, timeoutMs) => {
                 if (initial.source === "job_test_command" || tests.source === "job_test_command") {
@@ -1648,7 +1687,7 @@ export function createMergeWorkflowHelpers(context, {
         }
         let focusedChecks = [];
         try { focusedChecks = postChangeReceiptsAtCommit(wiId, branchHead); } catch { focusedChecks = []; }
-        candidateTests = { ...candidateTests, candidate_tree: gitMergeExec(["write-tree"], cwd), target_head: preMergeHead };
+        candidateTests = { ...candidateTests, candidate_tree: candidateTree, target_head: preMergeHead };
         for (const result of candidateTests.results) {
           const debt = result.target_debt_classification;
           if (!MERGE_TARGET_DEBT_OUTCOMES.includes(debt?.outcome)) continue;
@@ -1720,6 +1759,7 @@ export function createMergeWorkflowHelpers(context, {
         }
         const failing = candidateTests.results.filter((result) => !result.ok);
         gateOutcome = {
+          tree: candidateTests.candidate_tree,
           // Failures merged under an operator or review waiver that are not
           // proven debt of another work item: this merge introduces them.
           waived: waived
@@ -1759,14 +1799,52 @@ export function createMergeWorkflowHelpers(context, {
           subject: expectedSquashSubject(branch, targetBranch),
         });
         mergeMarkerWritten = true;
-        gitMergeExec(["merge", "--squash", acceptedSourceHead], cwd);
+        if (hasSubRepositoryWork) {
+          mergeStep = "sub_repository_gate";
+          prepareSubRepositorySquashes({ git: gitMergeExec, entries: repositories, branch,
+            jobs: mergeJobs, wiId, deadlineMs: Math.min(budgetEndMs, Date.now() + MERGE_GATE_WALL_BUDGET_MS),
+            run: runCloseoutTestCommand,
+            checkCollisions: (primary, head) => {
+              const paths = ignoredLocalFilesInMergePath(gitMergeExec, primary, head);
+              if (paths.length) throw ignoredPathCollisionMergeError(paths);
+            },
+          });
+          mergeStep = "merge";
+        }
+        try {
+          gitMergeExec(["merge", "--squash", acceptedSourceHead], cwd);
+        } catch (error) {
+          if (!hasSubRepositoryWork || isGitTimeoutError(error)) throw error;
+          const conflicts = gitNameList(gitMergeExec, cwd, ["diff", "--name-only", "--diff-filter=U"]);
+          if (!conflicts.length) throw error;
+          stageSubRepositoryPointers(gitMergeExec, cwd, repositories);
+          const remaining = gitNameList(gitMergeExec, cwd, ["diff", "--name-only", "--diff-filter=U"]);
+          if (remaining.length) {
+            const resolution = resolveHandoffSquashConflicts({ exec: gitMergeExec, cwd, branch });
+            if (!resolution?.resolved) throw error;
+            log(`Auto-resolved ${resolution.files.length} handoff-duplication conflict(s) for ${branch}`, {
+              json: { branch, target: targetBranch, auto_resolved_handoff_files: resolution.files.slice(0, 50) },
+            });
+          }
+        }
+        stageSubRepositoryPointers(gitMergeExec, cwd, repositories);
+        assertSubRepositoryPathsPreserved(gitMergeExec, cwd, repositories);
         mergeStep = "diff";
         const staged = gitMergeExec(["-c", "core.quotePath=false", "diff", "--cached", "--name-only"], cwd);
         const stagedFiles = staged.split("\n").map((line) => line.trim()).filter(Boolean);
         const candidateRuntimePaths = candidateIndexRuntimePaths(cwd);
         if (candidateRuntimePaths.length > 0) throw reservedRuntimeMergeError(candidateRuntimePaths);
+        if (stagedFiles.length > 0 || hasSubRepositoryWork) runProjectedCandidateGate(stagedFiles);
+        if (hasSubRepositoryWork) {
+          mergeStep = "sub_repository_land";
+          if (gitMergeExec(["rev-parse", "HEAD"], cwd) !== preMergeHead
+            || gitMergeExec(["rev-parse", branch], cwd) !== acceptedSourceHead
+            || gitMergeExec(["write-tree"], cwd) !== gateOutcome?.tree) {
+            throw new Error("The main merge candidate moved during verification; retry the merge");
+          }
+          landSubRepositorySquashes({ git: gitMergeExec, entries: repositories, branch, wiId, withWorktreeLock });
+        }
         if (stagedFiles.length > 0) {
-          runProjectedCandidateGate(stagedFiles);
           log(`Creating squash merge commit for ${branch} into ${targetBranch}`, {
             json: {
               branch,
@@ -1850,7 +1928,7 @@ export function createMergeWorkflowHelpers(context, {
         // recognizable and safe to resolve by union — try it before
         // aborting. Any gate failure falls through to the normal abort,
         // which cleans the partially conflicted index.
-        if (mergeHash == null && mergeStep === "merge" && !isGitTimeoutError(finalMergeErr)) {
+        if (mergeHash == null && mergeStep === "merge" && !hasSubRepositoryWork && !isGitTimeoutError(finalMergeErr)) {
           // Only a throw from the resolver itself is environmental; failures
           // in the post-resolution gate/commit/rev-parse below are
           // content-determined and must not suppress the deterministic-conflict
@@ -1915,7 +1993,7 @@ export function createMergeWorkflowHelpers(context, {
             .split("\n").map((line) => line.trim()).filter(Boolean);
         } catch { /* the merge error remains authoritative */ }
         const hasUnmergedFiles = unmergedFiles.length > 0;
-        const deterministicConflict = !timedOut
+        const deterministicConflict = !hasSubRepositoryWork && !timedOut
           && !resolverTransientFailure
           && (!!conflictError || hasUnmergedFiles);
         if (timedOut) {
@@ -1972,6 +2050,8 @@ export function createMergeWorkflowHelpers(context, {
         if (deterministicConflict) {
           recordDeterministicMergeFailure(wiId, branch, targetBranch, failureHeads, error, conflictFiles);
         }
+        const landedRepositories = repositories.filter(entry => entry.landed).map(entry => entry.path);
+        const partial = landedRepositories.length ? `; already landed: ${landedRepositories.join(", ")}. Retry to finish landing; completed repository commits remain in place` : "";
         const guidance = deterministicConflict ? `. ${parkGuidance(wiId, branch, targetBranch, conflictFiles)}` : "";
         return {
           ok: false,
@@ -1989,7 +2069,7 @@ export function createMergeWorkflowHelpers(context, {
           conflictFiles,
           branchHead: failureHeads.branchHead,
           targetHead: failureHeads.targetHead,
-          message: `${timedOut ? "Merge timed out" : "Merge failed"}: ${error}${restoreWarning ? `; ${restoreWarning}` : ""}${guidance}`,
+          message: `${timedOut ? "Merge timed out" : "Merge failed"}: ${error}${restoreWarning ? `; ${restoreWarning}` : ""}${guidance}${partial}`,
           stashPopWarning: restoreWarning,
         };
         }

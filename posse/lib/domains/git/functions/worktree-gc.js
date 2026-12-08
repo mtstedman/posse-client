@@ -1,3 +1,4 @@
+import { gcSubRepositoryBranchesAsync } from "./sub-repository-cleanup.js";
 // lib/domains/git/functions/worktree-gc.js
 //
 // Startup/closeout garbage collection of worker worktrees: prunes recovery
@@ -465,8 +466,16 @@ export async function gcWorktreesAsync(projectDir, onMsg = () => {}, {
 
     await timing.step("replan read-only worktree sweep", () => gcReplanReadonlyWorktreesAsync(projectDir, onMsg, { signal }), { gitCwd: projectDir });
 
+    const gcSubRepositories = async () => {
+      try { await gcSubRepositoryBranchesAsync(projectDir, onMsg, signal); }
+      catch (error) {
+        if (isAbortError(error)) throw error;
+        onMsg(`GC: could not inspect sub-repositories: ${error.message}`);
+      }
+    };
     const root = worktreeRoot(projectDir, { disabled: true });
     if (!fs.existsSync(root)) {
+      await gcSubRepositories();
       if (removed > 0 || preserved > 0) {
         onMsg(`GC: cleaned up ${removed} leftover worktree(s), reset 0 held dirty worktree(s), preserved ${preserved} snapshot(s)`);
       }
@@ -693,6 +702,7 @@ export async function gcWorktreesAsync(projectDir, onMsg = () => {}, {
 
     try { await timing.step("git worktree prune", () => gitExecAsync(["worktree", "prune"], projectDir, { signal }), { gitCwd: projectDir }); } catch (err) { if (isAbortError(err)) throw err; }
 
+    await gcSubRepositories();
     if (removed > 0 || cleaned > 0 || preserved > 0) {
       onMsg(`GC: cleaned up ${removed} leftover worktree(s), reset ${cleaned} held dirty worktree(s), preserved ${preserved} snapshot(s)`);
     }

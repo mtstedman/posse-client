@@ -221,7 +221,7 @@ export class WorkerExecutionCoordinator {
         worker.emit(job.id, `${C.yellow}[setup] WI#${job.work_item_id}: ${notice}${C.reset}`);
       }
 
-      await ensurePlanBaseline({ job, cwd: wtPath, signal: executeAbortController?.signal || null,
+      await ensurePlanBaseline({ job, cwd: wtPath, projectDir: worker.projectDir, signal: executeAbortController?.signal || null,
         onProgress: (message) => worker.emit(job.id, message),
         repairDependencies: (baselineJob, receipt, baselineCwd) => repairTestDependencies(worker, baselineJob, baselineCwd, {
           signal: executeAbortController?.signal || null, phase: "intake", receipt,

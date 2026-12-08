@@ -175,9 +175,15 @@ function latestPushOfferForTarget(remote, branch) {
   `).get(PUSH_OFFER_SUBTYPE, remote, branch) || null;
 }
 
-function samePublicationState(job, { headHash, aheadCount }) {
+export function subRepositoryPushTargets(state = {}) {
+  return (state.subRepositories || []).filter(repository => repository.ahead > 0)
+    .map(repository => ({ path: repository.path, remote: repository.remote, branch: repository.upstreamBranch, head: repository.head }));
+}
+
+function samePublicationState(job, { headHash, aheadCount, subRepositoryTargets }) {
   if (!job) return false;
   const payload = parsedObject(job.payload_json);
+  if (JSON.stringify(payload.sub_repository_targets || []) !== JSON.stringify(subRepositoryTargets)) return false;
   const recordedHead = String(payload.push_head_hash || "").trim();
   if (headHash) return recordedHead === headHash;
   // Compatibility for callers/tests that cannot resolve a Git HEAD. This is
@@ -267,7 +273,8 @@ export function upsertPushOfferGate(state = {}, { createdBy = "run_wrapup" } = {
   if (state.pushBranchWorkItem) {
     return { ok: false, reason: "work_item_push_target" };
   }
-  if ((aheadCount ?? 0) <= 0 && mergedCount <= 0) {
+  const subRepositoryTargets = subRepositoryPushTargets(state);
+  if ((aheadCount ?? 0) <= 0 && mergedCount <= 0 && !subRepositoryTargets.length) {
     return { ok: false, reason: "nothing_to_push" };
   }
   const workItemId = pickAnchorWorkItemId();
@@ -276,14 +283,15 @@ export function upsertPushOfferGate(state = {}, { createdBy = "run_wrapup" } = {
   const db = getDb();
   const countText = aheadCount != null ? `${aheadCount} commit(s)` : "pending commits";
   const warningLines = pushOfferWarningLines(state);
-  const prompt = [...warningLines, `Push ${countText} on ${state.pushBranch} to ${state.effectiveRemote || "origin"}?`].join("\n");
+  const nestedPushLines = subRepositoryTargets.map(target => `Push ${target.path} at ${target.head.slice(0, 12)} to ${target.remote}/${target.branch} first.`);
+  const prompt = [...warningLines, ...nestedPushLines, `Push ${countText} on ${state.pushBranch} to ${state.effectiveRemote || "origin"}?`].join("\n");
   const outcome = withMergeLockSync(() => runImmediateTransaction(db, () => {
     const remote = String(state.effectiveRemote || "origin");
     const branch = String(state.pushBranch);
     const headCandidate = String(state.pushHeadHash || "").trim().toLowerCase();
     const headHash = /^[0-9a-f]{40,64}$/.test(headCandidate) ? headCandidate : null;
     const latest = latestPushOfferForTarget(remote, branch);
-    if (samePublicationState(latest, { headHash, aheadCount })) {
+    if (samePublicationState(latest, { headHash, aheadCount, subRepositoryTargets })) {
       if (
         OPEN_GATE_STATUSES.includes(latest.status)
         && humanGateStateAllowsAnswer(latest.gate_state)
@@ -321,6 +329,7 @@ export function upsertPushOfferGate(state = {}, { createdBy = "run_wrapup" } = {
       remote,
       push_branch: branch,
       push_head_hash: headHash,
+      ...(subRepositoryTargets.length || latest ? { sub_repository_targets: subRepositoryTargets } : {}),
       target_branch: String(state.targetBranch || branch),
       ahead_count: aheadCount,
       merged_count: mergedCount,

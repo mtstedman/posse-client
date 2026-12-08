@@ -11,6 +11,7 @@ import {
   isGitCommandFailure,
   waitForGitGateRelease,
 } from "../classes/index.js";
+import { statusArgsWithSubRepositoryPolicy } from "../classes/Repo.js";
 import { isAbortError } from "../../runtime/functions/yield.js";
 import { nativeAsyncOptions, runGitNativeMethod, runGitNativeMethodAsync } from "./native/invoke.js";
 
@@ -82,15 +83,15 @@ export async function gitCurrentHashAsync(cwd, options = {}) {
 }
 
 export async function gitStatusPorcelainAsync(cwd, args = [], options = {}) {
-  return runGitNativeMethodAsync("git.statusPorcelain", { cwd, args }, nativeAsyncOptions(options));
+  return runGitNativeMethodAsync("git.statusPorcelain", { cwd, args: statusArgsWithSubRepositoryPolicy(args) }, nativeAsyncOptions(options));
 }
 
 export function gitHasChanges(cwd, nativeParity = {}) {
-  return runGitNativeMethod("git.hasChanges", { cwd }, nativeParity);
+  return runGitNativeMethod("git.hasChanges", { cwd, args: statusArgsWithSubRepositoryPolicy() }, nativeParity);
 }
 
 export async function gitHasChangesAsync(cwd, options = {}) {
-  return runGitNativeMethodAsync("git.hasChanges", { cwd }, nativeAsyncOptions(options));
+  return runGitNativeMethodAsync("git.hasChanges", { cwd, args: statusArgsWithSubRepositoryPolicy() }, nativeAsyncOptions(options));
 }
 
 export function gitHasIgnoredChanges(cwd, nativeParity = {}) {

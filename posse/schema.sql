@@ -21,7 +21,7 @@ PRAGMA foreign_keys = ON;
 --  20 = + Team submission approval policy and publication mode state.
 -- 21 = terminal abandoned shared-trunk merge operations
 -- 22 = interrupted agent-call terminal state
-PRAGMA user_version = 26;
+PRAGMA user_version = 27;
 
 CREATE TABLE IF NOT EXISTS bridge_command_results (
   command_id TEXT PRIMARY KEY,
@@ -82,6 +82,20 @@ CREATE INDEX IF NOT EXISTS idx_work_items_updated_id
 
 CREATE INDEX IF NOT EXISTS idx_work_items_bridge_change_seq
   ON work_items(bridge_change_seq);
+
+CREATE TABLE IF NOT EXISTS work_item_repositories (
+  work_item_id INTEGER NOT NULL REFERENCES work_items(id) ON DELETE CASCADE,
+  repository TEXT NOT NULL,
+  branch_name TEXT NOT NULL,
+  source_commit TEXT,
+  target_branch TEXT NOT NULL,
+  merge_base TEXT NOT NULL,
+  merge_state TEXT NOT NULL CHECK (merge_state IN ('prepared', 'merged')),
+  merged_commit TEXT NOT NULL,
+  changed_files_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  PRIMARY KEY (work_item_id, repository, branch_name)
+);
 
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

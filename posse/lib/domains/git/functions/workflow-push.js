@@ -1,3 +1,4 @@
+import { collectSubRepositoryPushes, pushSubRepositories } from "./sub-repository-push.js";
 // lib/domains/git/functions/workflow-push.js
 // Push-offer gate and push execution workflow helpers.
 
@@ -7,13 +8,14 @@ import {
   cancelOpenPushOfferGates,
   markOpenPushOfferGatePushed,
   upsertPushOfferGate,
+  subRepositoryPushTargets,
 } from "../../queue/functions/push-offer.js";
 import { C } from "../../../shared/format/functions/colors.js";
 import { EVENT_TYPES, EVENT_ACTORS } from "../../../catalog/event.js";
 import { runHook } from "./hooks.js";
 import { adminGitExec } from "./admin-git-exec.js";
 import { gitPushWithGitHubCliFallback } from "./git-push-auth.js";
-import { gitExec, resolvePushBranch } from "./utils.js";
+import { gitExec as nativeGitExec, resolvePushBranch } from "./utils.js";
 import { GIT_MERGE_TIMEOUT_MS } from "./workflow-git-utils.js";
 import { resolveSharedTrunkConfigRuntime } from "./shared-trunk-config.js";
 import { SETTING_KEYS, SHARED_TRUNK_DEFAULTS } from "../../../catalog/settings.js";
@@ -83,6 +85,7 @@ export function openUnverifiedMergeGates({ unpushedCommits = new Set(), pushBran
 export function createPushWorkflowHelpers(context, { auditWorktreeState, askSingleKeyYesNo }) {
   const {
     projectDir, currentTargetBranch, runGitWorkflowTaskOffMainThread, nonInteractive, askFn, nativeParity,
+    gitExec = nativeGitExec,
     resolveSharedTrunkConfigRuntime: resolveSharedTrunkRuntime = resolveSharedTrunkConfigRuntime,
   } = context;
 
@@ -92,7 +95,10 @@ export function createPushWorkflowHelpers(context, { auditWorktreeState, askSing
     return listWorkItems().find((wi) => String(wi?.branch_name || "").trim() === branch) || null;
   }
 
+  const subRepositoryGit = (args, cwd, options = {}) => gitExec(args, cwd, { ...options, nativeParity });
+
   function collectPushOfferState(mergedCount) {
+    const subRepositories = collectSubRepositoryPushes(projectDir, subRepositoryGit);
     const targetBranch = currentTargetBranch();
     const branch = gitExec(["rev-parse", "--abbrev-ref", "HEAD"], projectDir, { nativeParity }).trim();
     const remotes = (() => {
@@ -125,11 +131,11 @@ export function createPushWorkflowHelpers(context, { auditWorktreeState, askSing
       ? branchRemote
       : (remotes[0] || "");
     const hasRemote = pushRemote.length > 0;
-    if (!hasRemote) return { hasRemote: false, branch, remotes, targetBranch, mergedCount };
+    if (!hasRemote) return { hasRemote: false, branch, remotes, targetBranch, mergedCount, subRepositories };
 
     const pushBranchInfo = resolvePushBranch(projectDir, targetBranch, { currentBranch: branch, remote: pushRemote });
     if (!pushBranchInfo.branch) {
-      return { hasRemote: true, branch, remotes, targetBranch, mergedCount, pushBranchInfo };
+      return { hasRemote: true, branch, remotes, targetBranch, mergedCount, pushBranchInfo, subRepositories };
     }
 
     const pushBranch = pushBranchInfo.branch;
@@ -196,6 +202,7 @@ export function createPushWorkflowHelpers(context, { auditWorktreeState, askSing
       }));
     return {
       hasRemote: true,
+      subRepositories,
       branch,
       remotes,
       targetBranch,
@@ -269,7 +276,7 @@ export function createPushWorkflowHelpers(context, { auditWorktreeState, askSing
     }
     const aheadCount = Number.isFinite(state?.aheadCount) ? state.aheadCount : 0;
     if (!state?.hasRemote || !state?.pushBranch || state.pushBranchWorkItem
-      || (Number(mergedCount) <= 0 && aheadCount <= 0)) {
+      || (Number(mergedCount) <= 0 && aheadCount <= 0 && !state.subRepositories?.some(repository => repository.ahead > 0))) {
       cancelOpenPushOfferGates("post_merge_state_has_no_push_offer");
       return { ok: false, reason: "nothing_to_push", state };
     }
@@ -356,7 +363,21 @@ export function createPushWorkflowHelpers(context, { auditWorktreeState, askSing
   // question on the main thread (executePushAsync does, before offloading).
   // The check reads account settings, which a worker thread may not touch:
   // the bridge's push from the phone died on exactly that read.
-  function executePush({ effectiveRemote, pushBranch, mergedCount = 0, expectedHead = null, sharedTrunkChecked = false }) {
+  function executePush({ effectiveRemote, pushBranch, mergedCount = 0, expectedHead = null, sharedTrunkChecked = false, subRepositoriesOnly = false, expectedSubRepositories = null }) {
+    const verifySubRepositories = (repositories) => {
+      const targets = subRepositoryPushTargets({ subRepositories: repositories });
+      if (expectedSubRepositories && JSON.stringify(targets) !== JSON.stringify(expectedSubRepositories)) {
+        throw new Error("A sub-repository push target changed after approval; refresh the offer");
+      }
+    };
+    if (subRepositoriesOnly) {
+      try {
+        const pushed = pushSubRepositories({ git: subRepositoryGit, gitExec, projectDir, nativeParity, verify: verifySubRepositories });
+        return pushed.some(repository => repository.ahead > 0) ? { ok: true } : { ok: false, reason: "nothing_to_push" };
+      } catch (error) {
+        return { ok: false, reason: "push_failed", output: error.message };
+      }
+    }
     const pushBranchWorkItem = workItemForBranch(pushBranch);
     if (pushBranchWorkItem) {
       return {
@@ -399,6 +420,8 @@ export function createPushWorkflowHelpers(context, { auditWorktreeState, askSing
       if (readCommit(`refs/heads/${pushBranch}`) !== candidate || readCommit("HEAD") !== candidate) {
         return { ok: false, reason: "stale_offer", output: "The push target or validation checkout changed during verification; refresh the offer before pushing" };
       }
+      pushSubRepositories({ git: subRepositoryGit, gitExec, projectDir, candidate,
+        remote: effectiveRemote, branch: pushBranch, nativeParity, verify: verifySubRepositories });
       gitPushWithGitHubCliFallback(["push", effectiveRemote, `${candidate}:refs/heads/${pushBranch}`], projectDir, {
         remote: effectiveRemote,
         gitExecFn: gitExec,
@@ -483,7 +506,15 @@ export function createPushWorkflowHelpers(context, { auditWorktreeState, askSing
       const ahead = Number.isFinite(state.aheadCount) && state.aheadCount > 0 ? `${state.aheadCount} commit(s)` : "Merged work";
       console.log(`  ${C.dim}${ahead} on ${state.pushBranch} ready to deploy to ${state.effectiveRemote || "origin"}: ${C.reset}${C.cyan}posse deploy${C.reset}${C.dim} (review first: posse deploy --diff)${C.reset}`);
     }
+    printSubRepositoryPushes(state);
     console.log("");
+  }
+
+  function printSubRepositoryPushes(state) {
+    for (const repository of state?.subRepositories || []) {
+      if (!repository.remote) console.log(`  ${C.dim}${repository.path} has no push target.${C.reset}`);
+      else if (repository.ahead > 0) console.log(`  ${repository.path}: ${repository.ahead} commit(s) on ${repository.branch} to push to ${repository.remote}/${repository.upstreamBranch}`);
+    }
   }
 
   /**
@@ -502,6 +533,30 @@ export function createPushWorkflowHelpers(context, { auditWorktreeState, askSing
       console.log(`  ${C.yellow}Deploy check failed: ${err?.message || String(err)}${C.reset}`);
       console.log("");
       return { pushed: false, reason: "state_unavailable" };
+    }
+
+    printSubRepositoryPushes(state);
+    const pendingSubRepositories = (state?.subRepositories || []).filter(repository => repository.ahead > 0);
+    if (showDiff) {
+      for (const repository of pendingSubRepositories) {
+        const args = repository.upstream
+          ? ["diff", "--no-color", repository.upstream, repository.head]
+          : ["show", "--no-color", repository.head];
+        console.log(`  ${repository.path}`);
+        console.log(await context.gitExecAsync(args, repository.cwd));
+      }
+    }
+    if ((!state?.hasRemote || state.aheadCount === 0) && pendingSubRepositories.length) {
+      if (!assumeYes) {
+        if (!process.stdin.isTTY || nonInteractive) return { pushed: false, reason: "confirmation_required" };
+        const answer = await askSingleKeyYesNo("Push these sub-repositories? [y/N] ", { fallbackAsk: askFn });
+        if (!["y", "yes"].includes(answer.toLowerCase())) return { pushed: false, reason: "declined" };
+      }
+      const outcome = await withMergeLock(() => executePushAsync({ subRepositoriesOnly: true, expectedSubRepositories: subRepositoryPushTargets(state) }), {
+        ownerId: `merge-${process.pid}-terminal-git-push`,
+      });
+      if (outcome.result?.output) console.log(`  ${C.red}${outcome.result.output}${C.reset}`);
+      return { pushed: outcome.acquired && outcome.result.ok, reason: outcome.acquired ? outcome.result.reason : "merge_in_progress" };
     }
 
     if (!state?.hasRemote) {
@@ -605,7 +660,8 @@ export function createPushWorkflowHelpers(context, { auditWorktreeState, askSing
 
     console.log(`  ${C.dim}Pushing ${pushBranch} to ${effectiveRemote}...${C.reset}`);
     const pushOutcome = await withMergeLock(async () => {
-      const result = await executePushAsync({ effectiveRemote, pushBranch, mergedCount, expectedHead: state.pushHeadHash }).catch((err) => ({
+      const result = await executePushAsync({ effectiveRemote, pushBranch, mergedCount, expectedHead: state.pushHeadHash,
+        expectedSubRepositories: subRepositoryPushTargets(state) }).catch((err) => ({
         ok: false,
         reason: "push_failed",
         output: err?.message || String(err),

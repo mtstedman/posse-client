@@ -1,3 +1,4 @@
+import { subRepositoryPushTargets } from "../../queue/functions/push-offer.js";
 // Bridge-side executor for the `git.push` command: answers a push-offer
 // gate by actually pushing the repo (or declining). Runs in the serve
 // process — no scheduler needed. Push state is re-collected at execution
@@ -126,6 +127,8 @@ export async function executeGitPushGate(jobId, args = {}, context = {}, deps = 
       const offeredHead = String(gatePayload.push_head_hash || "").trim().toLowerCase();
       const currentRemote = String(state.effectiveRemote || "").trim();
       const currentBranch = String(state.pushBranch || "").trim();
+      const currentSubRepositories = subRepositoryPushTargets(state);
+      const offeredSubRepositories = parseJobPayload(liveGate).sub_repository_targets || [];
       const currentHead = String(state.pushHeadHash || "").trim().toLowerCase();
       if (!currentHead) {
         return {
@@ -139,6 +142,7 @@ export async function executeGitPushGate(jobId, args = {}, context = {}, deps = 
         || offeredRemote !== currentRemote
         || offeredBranch !== currentBranch
         || offeredHead !== currentHead
+        || JSON.stringify(offeredSubRepositories) !== JSON.stringify(currentSubRepositories)
       ) {
         closePushOfferGate(jobId, "canceled", {
           declined: false,
@@ -155,7 +159,7 @@ export async function executeGitPushGate(jobId, args = {}, context = {}, deps = 
       }
 
       const aheadCount = Number.isFinite(state.aheadCount) ? state.aheadCount : null;
-      if (aheadCount === 0) {
+      if (aheadCount === 0 && !currentSubRepositories.length) {
         const gateResult = { pushed: false, already_up_to_date: true };
         return {
           ok: true,
@@ -168,6 +172,8 @@ export async function executeGitPushGate(jobId, args = {}, context = {}, deps = 
         effectiveRemote: state.effectiveRemote,
         pushBranch: state.pushBranch,
         expectedHead: currentHead,
+        expectedSubRepositories: currentSubRepositories,
+        ...(aheadCount === 0 ? { subRepositoriesOnly: true } : {}),
         mergedCount: Number(gatePayload?.merged_count) || 0,
       });
       if (!pushResult?.ok) return pushResult;

@@ -524,6 +524,7 @@ export const EVENT_TYPES = Object.freeze({
   WORKTREE_SIBLING_DIRTY_RECOVERED: "worktree.sibling_dirty_recovered",
   WORKTREE_SNAPSHOT_WARNING: "worktree.snapshot_warning",
   WORKTREE_STALE_HEAD_RESET: "worktree.stale_head_reset",
+  WORKTREE_SUB_REPOSITORY_BRANCH_CREATED: "worktree.sub_repository_branch_created",
   WORKTREE_TERMINAL_SNAPSHOT: "worktree.terminal_snapshot",
   WORKTREE_UNTRACKED_RESIDUAL_TOLERATED: "worktree.untracked_residual_tolerated",
 });

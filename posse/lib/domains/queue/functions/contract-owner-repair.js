@@ -72,7 +72,9 @@ export function coordinateContractOwnerRepair({ job, paths, proposedFix, spawn }
     repair = spawn({ work_item_id: owner.work_item_id, job_type: "fix", title: `Repair contract: ${owner.title}`,
       parent_job_id: owner.id, priority: job.priority, model_tier: owner.model_tier, provider: owner.provider,
       reasoning_effort: owner.reasoning_effort,
-      payload_json: JSON.stringify({ ...payload, task_mode: ownerPayload.task_mode || "code",
+      // The owner's scope is relative to the repository it worked in.
+      payload_json: JSON.stringify({ ...payload, ...(ownerPayload.repository ? { repository: ownerPayload.repository } : {}),
+        task_mode: ownerPayload.task_mode || "code",
         task_spec: repairTaskSpec, original_task_spec: producerTaskSpec,
         root_job_id: owner.id, root_task_spec: producerTaskSpec,
         root_success_criteria: ownerPayload.success_criteria || [], success_criteria: ownerPayload.success_criteria || [],

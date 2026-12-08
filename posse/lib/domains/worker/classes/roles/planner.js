@@ -1,5 +1,7 @@
 import { ensurePlanBaseline } from "../PlanBaselineCoordinator.js";
 import { buildFollowUpEvidence } from "../../../planning/functions/follow-up-context.js";
+import { subRepositoryPlannerNote } from "../../../planning/functions/repository-split.js";
+import { listProjectSubRepositories } from "../../../git/functions/sub-repositories.js";
 import { repositoryTestInventory } from "../../../verification/functions/test-command-inventory.js";
 import { effectiveGatePolicy } from "../../../../catalog/approval-policies.js";
 import { getSetting } from "../../../settings/functions/repository-settings.js";
@@ -135,6 +137,13 @@ const DEFAULT_DEPS = {
   shortJobTitle: defaultShortJobTitle,
   unwrapTaskArray: defaultUnwrapTaskArray,
 };
+
+// Only a project with sub-repositories carries the note. A listing failure
+// leaves it out; plan compilation still routes tasks by repository.
+function plannerSubRepositoryNote(projectDir) {
+  try { return subRepositoryPlannerNote(listProjectSubRepositories(projectDir)); }
+  catch { return ""; }
+}
 
 export async function resolvePlannerReadRoot(projectDir, workItemId, jobWorktreePath = null, {
   allowWorktreeLookup = false,
@@ -824,6 +833,7 @@ export class PlannerRole extends BaseRole {
       `  workspace: ${workspaceDir(wiScopeId(job.work_item_id), worker.projectDir).replace(/\\/g, "/")}`,
       await renderPlannerInputDirectory(job.work_item_id, worker.projectDir),
       "",
+      plannerSubRepositoryNote(worker.projectDir),
       contextDirsBlock,
       researchRefsBlock,
       atlasHandoffBlock || null,

@@ -37,6 +37,7 @@ import { inspectPreparedWorktreeLockedAsync } from "./prepared-worktree-recovery
 import { gitTopLevelAsync } from "./worktree-path.js";
 import { reconcileSharedTrunkOperations } from "./shared-trunk.js";
 import { gitWorktreeRoot, topLiteralPathspec } from "./project-paths.js";
+import { isSubRepositoryStatePorcelainLine } from "./sub-repositories.js";
 
 const LIVE_PREPARATION_JOB_STATUS_SET = new Set(["queued", ...LOCK_HOLDING_JOB_STATUSES]);
 const STARTUP_DIRTY_LINES_RECORD_LIMIT = 20;
@@ -305,7 +306,7 @@ export function createStartupDirtyGuardHelpers(context) {
   // propagates and fails the startup step loudly instead.
   function gitStatusPorcelain(cwd = projectDir) {
     try {
-      return gitExec(["status", "--porcelain"], cwd, { timeoutMs: 5000 }).trim();
+      return String(gitExec(["status", "--porcelain"], cwd, { timeoutMs: 5000, trim: false }) || "").replace(/\s+$/u, "");
     } catch (err) {
       if (!isGitCommandFailure(err)) throw err;
       return "";
@@ -321,7 +322,7 @@ export function createStartupDirtyGuardHelpers(context) {
   // normalization and break `git add` during the startup dirty-tree commit.
   function gitStatusPorcelainStartup(cwd = projectDir) {
     try {
-      return gitExec(["-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=normal"], cwd, { timeoutMs: 5000 }).trim();
+      return String(gitExec(["-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=normal"], cwd, { timeoutMs: 5000, trim: false }) || "").replace(/\s+$/u, "");
     } catch (err) {
       if (!isGitCommandFailure(err)) throw err;
       return "";
@@ -331,7 +332,7 @@ export function createStartupDirtyGuardHelpers(context) {
   async function gitStatusPorcelainStartupAsync(cwd = projectDir, { signal = null } = {}) {
     throwIfAborted(signal);
     try {
-      return String(await gitExecAsync(["-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=normal"], cwd, { timeoutMs: 5000, signal }) || "").trim();
+      return String(await gitExecAsync(["-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=normal"], cwd, { timeoutMs: 5000, signal, trim: false }) || "").replace(/\s+$/u, "");
     } catch (err) {
       if (isAbortError(err) || !isGitCommandFailure(err)) throw err;
       return "";
@@ -716,10 +717,17 @@ export function createStartupDirtyGuardHelpers(context) {
     }
   }
 
+  // A sub-repository's own state (an untracked clone, a gitlink whose
+  // checkout moved) is that repository's, not uncommitted main work: blocking
+  // on it would stop every project with co-dependent repositories, and the
+  // commit policy would embed a clone as a gitlink.
+  const notSubRepositoryState = (line) => !isSubRepositoryStatePorcelainLine(projectDir, line, projectRelativePorcelainPath);
+
   function startupDirtyLines() {
     const status = gitStatusPorcelainStartup(projectDir);
     return status
       .split("\n")
+      .filter(notSubRepositoryState)
       .map((line) => line.trim())
       .filter(Boolean)
       .filter((line) => !isRuntimePorcelainLine(line, projectDir));
@@ -730,6 +738,7 @@ export function createStartupDirtyGuardHelpers(context) {
     const status = await gitStatusPorcelainStartupAsync(projectDir, { signal });
     const lines = status
       .split("\n")
+      .filter(notSubRepositoryState)
       .map((line) => line.trim())
       .filter(Boolean);
     const out = [];
@@ -1130,6 +1139,7 @@ export function createStartupDirtyGuardHelpers(context) {
     const status = gitStatusPorcelain(projectDir);
     const dirtyLines = status
       .split("\n")
+      .filter(notSubRepositoryState)
       .map((line) => line.trim())
       .filter(Boolean)
       .filter((line) => !isRuntimePorcelainLine(line, projectDir));

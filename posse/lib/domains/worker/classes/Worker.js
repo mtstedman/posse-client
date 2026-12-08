@@ -1,3 +1,5 @@
+import path from "node:path";
+import { attachWorktreeAtlas } from "../functions/helpers/worktree-atlas-join.js";
 import { emitDiagnostic } from "../../../shared/telemetry/functions/diagnostic-logging.js";
 // lib/domains/worker/classes/Worker.js — Job execution engine
 //
@@ -1269,6 +1271,7 @@ export class Worker {
     if (payload?._assess_only && ASSESSABLE_JOB_TYPES.has(job?.job_type)) {
       return { ok: true, skipped: "assess_only" };
     }
+    if (payload?.repository) return { ok: true, skipped: "sub_repository_atlas_join" };
     const priorDeferrals = atlasFreshnessDeferralCount(payload);
     const config = getAtlasIntegrationConfig();
     const freshnessStartedAt = performance.now();
@@ -1487,6 +1490,24 @@ export class Worker {
     // ATLAS v2 transactional outbox: emit `atlas.dev_committed` and enqueue a
     // companion warm job. A branch-local warm is still useful while a completed
     // WI waits for review or a cross-WI blocker before merge-to-main replay.
+    if (job?._subRepository) {
+      if (suppressTerminalWiRefresh || job._atlasDisabledForWorkItem || !job._atlasConfig) {
+        return { skipped: "sub_repository_atlas_unavailable" };
+      }
+      try {
+        await attachWorktreeAtlas(job, {
+          projectDir: path.join(this.projectDir, job._subRepository.path),
+          worktreePath: job._worktreePath,
+          config: job._atlasConfig,
+          baselineBranch: job._atlasBaselineBranch,
+        });
+        return { skipped: "sub_repository_view_reconciled" };
+      } catch (error) {
+        emitDiagnostic(this, jobId, `[atlas] Sub-repository view refresh failed: ${error.message}`);
+        return { skipped: "sub_repository_view_refresh_failed" };
+      }
+    }
+
     if (job && commitHash && isAtlasV2EmissionEnabled()) {
       // ATLAS disabled for this repo parks every warm until the next boot, so
       // a commit warm would only fence this job's assessment behind it.

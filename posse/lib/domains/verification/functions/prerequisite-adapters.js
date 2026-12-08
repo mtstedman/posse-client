@@ -168,6 +168,16 @@ function selectedEcosystems({ projectDir, command, receipt }) {
   return [...selected];
 }
 
+// A submodule keeps its repository in the superproject's `.git/modules/<name>`
+// and names its checkout there as `core.worktree`.
+function configuredWorkTree(commonDir) {
+  let text = "";
+  try { text = fs.readFileSync(path.join(commonDir, "config"), "utf8"); } catch { return null; }
+  const core = /^\s*\[core\]\s*$([\s\S]*?)(?=^\s*\[|(?![\s\S]))/mu.exec(text);
+  const worktree = core && /^\s*worktree\s*=\s*(.+?)\s*$/mu.exec(core[1]);
+  return worktree ? path.resolve(commonDir, worktree[1].replace(/^"(.*)"$/u, "$1")) : null;
+}
+
 // The primary checkout of a work-item worktree. A linked worktree's `.git`
 // is a file naming its private gitdir under `<common>/worktrees/<name>`;
 // that gitdir's `commondir` file (or its position) yields the shared `.git`.
@@ -192,8 +202,8 @@ export function primaryCheckoutFor(root) {
     } else {
       return null;
     }
-    if (path.basename(commonDir) !== ".git") return null;
-    const primary = path.dirname(commonDir);
+    const primary = path.basename(commonDir) === ".git" ? path.dirname(commonDir) : configuredWorkTree(commonDir);
+    if (!primary) return null;
     if (path.resolve(primary) === path.resolve(root) || !directoryExists(primary)) return null;
     const corresponding = path.join(primary, path.relative(root, requestedRoot));
     return directoryExists(corresponding) ? corresponding : null;

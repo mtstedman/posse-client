@@ -1,6 +1,7 @@
 import { getWorkItem, parseJobPayload } from "../../queue/functions/index.js";
 import { Scope } from "../../../shared/scope/classes/Scope.js";
 import { isUnderRoot, normPath, rootsOverlap } from "../../../shared/scope/functions/path.js";
+import { projectLockScope } from "../../../shared/scope/functions/repository-scope.js";
 
 export function normalizeSchedulerPath(p) {
   const normalized = normPath(p);
@@ -10,7 +11,8 @@ export function normalizeSchedulerPath(p) {
 export function parseFileScope(job) {
   const payload = parseJobPayload(job);
   const scope = Scope.fromPayload(payload, { cwd: process.cwd() });
-  return { files: scope.allFiles(), createRoots: [...scope.createRoots], workItemId: job.work_item_id, jobId: job.id };
+  // Locks compare project-relative paths; see shared/scope/functions/repository-scope.js.
+  return projectLockScope(payload, { files: scope.allFiles(), createRoots: [...scope.createRoots], workItemId: job.work_item_id, jobId: job.id });
 }
 
 export function scopeToSchedulerLocks(jobScope, job = null) {

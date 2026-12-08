@@ -1,3 +1,4 @@
+import { cleanupMergedSubRepositoryBranches, unmountSubRepositoriesForCleanup } from "./sub-repository-cleanup.js";
 // lib/domains/git/functions/workflow-cleanup.js
 // Worktree GC, snapshot removal, and WI branch cleanup helpers.
 
@@ -141,6 +142,7 @@ export function createCleanupWorkflowHelpers(context, { guardStartupDirtyTreeAsy
       return false;
     }
 
+    unmountSubRepositoriesForCleanup(gitExec, cwd, target);
     const registered = gitWorktreeIsRegistered(target, cwd);
     if (registered) {
       try {
@@ -576,6 +578,9 @@ export function createCleanupWorkflowHelpers(context, { guardStartupDirtyTreeAsy
       });
       return false;
     }
+    if (!clearMergeState && !cleanupMergedSubRepositoryBranches({
+      projectDir, workItemId: wi.id, branch: branchName, deleteBranch: deleteBranchPreservingTip,
+    })) return false;
     // 3. Clear branch info from WI record (only reset merge_state on rejection/deletion)
     const db = getDb();
     db.prepare(`UPDATE work_items SET branch_name = NULL, merge_base_hash = NULL, updated_at = ? WHERE id = ?`)

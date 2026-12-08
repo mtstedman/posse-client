@@ -12,13 +12,13 @@ export function isAtlasJoinQueueBusy(error) {
 // Do not attach a failed view or latch a transient queue failure onto the job.
 // The caller owns deliberate fallback; busy joins must defer provider dispatch.
 export async function attachWorktreeAtlas(job, { projectDir, worktreePath, signal = null,
-  ensureJoin = ensureWorkItemAtlasJoinAsync } = {}) {
+  config = getAtlasIntegrationConfig(), baselineBranch = null, ensureJoin = ensureWorkItemAtlasJoinAsync } = {}) {
   signal?.throwIfAborted();
   if (job._atlasDisabledForWorkItem) return;
   let joined;
   try {
     joined = await ensureJoin({ projectDir, worktreePath, workItemId: job.work_item_id,
-      config: getAtlasIntegrationConfig(), signal });
+      config, baselineBranch, signal });
     signal?.throwIfAborted();
     if (joined.disableAtlas || (joined.attempted && !joined.mounted)) {
       throw Object.assign(new Error(`ATLAS worktree join failed: ${joined.error || joined.skipped || joined.state || "view not mounted"}`), {

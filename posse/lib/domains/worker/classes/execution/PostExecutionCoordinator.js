@@ -42,6 +42,7 @@ import { logBadInputFailure as _logBadInputFailure } from "../../functions/execu
 import { isProviderError as _isProviderError } from "../../functions/execution/job-helpers.js";
 import { shortJobTitle as shortJobTitleFromModule } from "../../../../shared/policies/functions/role-utils.js";
 import { syncAssessorWorkerDisplay as syncAssessorWorkerDisplayFromModule } from "../../functions/execution/display-sync.js";
+import { recordJobSubRepositoryPointerAsync } from "../../functions/helpers/sub-repository-workspace.js";
 
 function _syncAssessorWorkerDisplay(display, job, {
   tier = "cheap",
@@ -812,6 +813,9 @@ export async function handlePostExecutionForWorker({
             if (scopedCommitCreated(commitResult, headBefore)) {
               committedHash = commitResult.hash;
               commitBaseHash = headBefore;
+              // A sub-repository commit is recorded on the work item's main
+              // branch, which keeps the main worktree clean.
+              await recordJobSubRepositoryPointerAsync(this, job, { signal: abortSignal });
             }
             const syncResult = await finishPostCommitSync(this, {
               job, attempt, leaseToken, wtPath, commitHash: committedHash, baseHash: commitBaseHash, startTime,

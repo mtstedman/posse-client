@@ -13,6 +13,7 @@ import { DEADLOCK_TERMINAL_STATUSES, MUTATING_JOB_TYPES, QUEUE_LOCKING_JOB_TYPES
 import { AUTHORIZATION_GATE_KINDS } from "../../../catalog/human-input.js";
 import { isUnderRoot, rootsOverlap, normPath } from "../../../shared/scope/functions/path.js";
 import { parseJobPayload } from "./payload.js";
+import { projectLockScope, projectPathFromRepository, repositoryPathPrefix } from "../../../shared/scope/functions/repository-scope.js";
 import {
   ACTIVE_LEASE_STATUSES,
   LEASE_HOLDING_STATUSES,
@@ -71,14 +72,27 @@ function completeWorkItemHoldsFileLocks(wi = {}) {
     && COMPLETE_WI_LOCK_HOLDING_MERGE_STATES.has(wi.merge_state);
 }
 
+// Lock rows hold project-relative paths; a sub-repository job's payload scope
+// is relative to its repository (shared/scope/functions/repository-scope.js).
 function normalizeScopeFromPayload(payload = {}) {
   const scope = Scope.fromPayload(payload, { cwd: process.cwd() });
-  return { files: scope.allFiles(), roots: [...scope.createRoots] };
+  return projectLockScope(payload, { files: scope.allFiles(), roots: [...scope.createRoots] });
 }
 
 async function normalizeScopeFromPayloadAsync(payload = {}) {
   const scope = await Scope.fromPayloadAsync(payload, { cwd: process.cwd() });
-  return { files: scope.allFiles(), roots: [...scope.createRoots] };
+  return projectLockScope(payload, { files: scope.allFiles(), roots: [...scope.createRoots] });
+}
+
+// Paths a job reports from its own worktree are relative to the repository it
+// works in; this is the same path in the project-relative form locks use.
+function jobLockPathPrefix(db, jobId) {
+  const row = db.prepare("SELECT payload_json FROM jobs WHERE id = ?").get(Number(jobId));
+  return row ? repositoryPathPrefix(parseJobPayload(row)) : "";
+}
+
+function projectLockPath(prefix, value) {
+  return normalizeLockPath(projectPathFromRepository(prefix, value));
 }
 
 function normalizeScopeInput(scope = null) {
@@ -1338,8 +1352,12 @@ function insertJobLocks(db, job, scope, ts, source = "scheduler_handoff") {
 
 export function jobHoldsWriteLockForPath(jobId, filePath) {
   const id = Number(jobId);
-  const target = normalizeLockPath(filePath);
-  if (!Number.isFinite(id) || !target) return false;
+  if (!Number.isFinite(id)) return false;
+  return jobHoldsProjectWriteLock(id, projectLockPath(jobLockPathPrefix(getDb(), id), filePath));
+}
+
+function jobHoldsProjectWriteLock(id, target) {
+  if (!target) return false;
   const db = getDb();
   const rows = db.prepare(`
     SELECT path, lock_kind FROM job_file_locks
@@ -1365,8 +1383,9 @@ export function siblingOwnedWorktreePaths(jobId, paths = []) {
   const inputs = (Array.isArray(paths) ? paths : []).filter((value) => normalizeLockPath(value));
   if (!Number.isFinite(id) || inputs.length === 0) return owned;
   const db = getDb();
-  const job = db.prepare("SELECT work_item_id FROM jobs WHERE id = ?").get(id);
+  const job = db.prepare("SELECT work_item_id, payload_json FROM jobs WHERE id = ?").get(id);
   if (!job?.work_item_id) return owned;
+  const prefix = repositoryPathPrefix(parseJobPayload(job));
   const locks = db.prepare(`
     SELECT l.path, l.lock_kind
     FROM job_file_locks l
@@ -1375,15 +1394,15 @@ export function siblingOwnedWorktreePaths(jobId, paths = []) {
   `).all(job.work_item_id, id);
   const placeholders = TERMINAL_JOB_STATUSES.map(() => "?").join(",");
   const materialized = new Set(db.prepare(`
-    SELECT m.path
+    SELECT m.path, j.payload_json
     FROM file_materializations m
     JOIN jobs j ON j.id = m.job_id
     WHERE j.work_item_id = ? AND m.job_id != ? AND j.status NOT IN (${placeholders})
   `).all(job.work_item_id, id, ...TERMINAL_JOB_STATUSES)
-    .map((row) => normalizeLockPath(row.path))
+    .map((row) => projectLockPath(repositoryPathPrefix(parseJobPayload(row)), row.path))
     .filter(Boolean));
   for (const input of inputs) {
-    const target = normalizeLockPath(input);
+    const target = projectLockPath(prefix, input);
     if (materialized.has(target)) {
       owned.add(input);
       continue;
@@ -1412,8 +1431,9 @@ export function siblingJobScopePaths(jobId, paths = []) {
   const inputs = (Array.isArray(paths) ? paths : []).filter((value) => normalizeLockPath(value));
   if (!Number.isFinite(id) || inputs.length === 0) return owned;
   const db = getDb();
-  const job = db.prepare("SELECT work_item_id FROM jobs WHERE id = ?").get(id);
+  const job = db.prepare("SELECT work_item_id, payload_json FROM jobs WHERE id = ?").get(id);
   if (!job?.work_item_id) return owned;
+  const prefix = repositoryPathPrefix(parseJobPayload(job));
   const placeholders = TERMINAL_JOB_STATUSES.map(() => "?").join(",");
   const siblings = db.prepare(`
     SELECT id, job_type, payload_json
@@ -1427,7 +1447,7 @@ export function siblingJobScopePaths(jobId, paths = []) {
     const files = new Set((scope.files || []).map((value) => normalizeLockPath(value)).filter(Boolean));
     const roots = (scope.roots || []).map((value) => normalizeLockPath(value)).filter((value) => value && value !== "*");
     for (const input of inputs) {
-      const target = normalizeLockPath(input);
+      const target = projectLockPath(prefix, input);
       if (files.has(target) || roots.some((root) => target === root || isUnderRoot(target, [root]))) owned.add(input);
     }
   }
@@ -1441,8 +1461,9 @@ export function siblingJobScopeOwners(jobId, paths = [], { preserveUncommittedWa
   const owners = new Map(inputs.map((input) => [input, new Set()]));
   if (!Number.isFinite(id) || inputs.length === 0) return owners;
   const db = getDb();
-  const job = db.prepare("SELECT work_item_id FROM jobs WHERE id = ?").get(id);
+  const job = db.prepare("SELECT work_item_id, payload_json FROM jobs WHERE id = ?").get(id);
   if (!job?.work_item_id) return owners;
+  const prefix = repositoryPathPrefix(parseJobPayload(job));
   const placeholders = TERMINAL_JOB_STATUSES.map(() => "?").join(",");
   const siblings = db.prepare(`
     SELECT id, job_type, payload_json
@@ -1460,7 +1481,7 @@ export function siblingJobScopeOwners(jobId, paths = [], { preserveUncommittedWa
     const files = new Set((scope.files || []).map((value) => normalizeLockPath(value)).filter(Boolean));
     const roots = (scope.roots || []).map((value) => normalizeLockPath(value)).filter((value) => value && value !== "*");
     for (const input of inputs) {
-      const target = normalizeLockPath(input);
+      const target = projectLockPath(prefix, input);
       if (files.has(target) || roots.some((root) => target === root || isUnderRoot(target, [root]))) {
         owners.get(input)?.add(Number(sibling.id));
       }
@@ -1477,25 +1498,26 @@ export function siblingJobScopeOwners(jobId, paths = [], { preserveUncommittedWa
  * refused (the caller instructs the agent to report BLOCKED, not poll).
  */
 export function verifyOrAcquireJobWriteLockForPath(jobId, filePath, { source = "tool_guard" } = {}) {
-  const target = normalizeLockPath(filePath);
-  if (!target) return { ok: true, skipped: "unlockable_path" };
+  if (!normalizeLockPath(filePath)) return { ok: true, skipped: "unlockable_path" };
   const db = getDb();
   const job = db.prepare(`SELECT * FROM jobs WHERE id = ?`).get(Number(jobId));
   if (!job) return { ok: true, skipped: "no_job" };
+  const target = projectLockPath(repositoryPathPrefix(parseJobPayload(job)), filePath);
+  if (!target) return { ok: true, skipped: "unlockable_path" };
   if (!jobNeedsWriteLocks(job)) return { ok: true, skipped: "job_not_locking" };
   // Peer claims are an advisory warning only. Run this before the local-lock
   // fast path so a job that correctly owns its local lock still learns that a
   // different clone may be editing the same file. The authoritative local
   // lock result below is unchanged.
   if (sharedTrunkClaimsEnabled()) warnForPeerClaimAtToolWrite(job, target);
-  if (jobHoldsWriteLockForPath(job.id, target)) return { ok: true, held: true };
+  if (jobHoldsProjectWriteLock(job.id, target)) return { ok: true, held: true };
 
   const scope = { files: [target], roots: [] };
   // The work-item order gates when a job starts; once running, it is only
   // refused paths that another work item or job actually holds.
   const toolTimeConflict = () => findWriteLockConflict(job, scope, null, { workItemOrder: false });
   return runImmediateTransaction(db, () => {
-    if (jobHoldsWriteLockForPath(job.id, target)) return { ok: true, held: true };
+    if (jobHoldsProjectWriteLock(job.id, target)) return { ok: true, held: true };
     let conflict = toolTimeConflict();
     if (conflict) {
       const cleaned = cleanupStaleFileLocks();
@@ -1546,7 +1568,8 @@ export function acquireAdditionalJobWritePaths(jobId, paths, { source = "scope_e
     // A queued continuation reacquires its complete authorized scope at lease
     // time. Approval alone does not turn it into an active writer.
     if (!job.lease_token || !ACTIVE_INNER_LOCK_STATUSES.has(job.status)) return { ok: true, deferred: true };
-    const scope = { files: [...new Set(paths.map(normalizeLockPath).filter(Boolean))], roots: [] };
+    const prefix = repositoryPathPrefix(parseJobPayload(job));
+    const scope = { files: [...new Set(paths.map((value) => projectLockPath(prefix, value)).filter(Boolean))], roots: [] };
     if (scope.files.length !== new Set(paths).size) return { ok: false, code: "scope_write_lock_blocked" };
     const admission = usesReviewedAdmission(job, scope)
       ? reviewedAdmissionForJob(job, scope) : null;

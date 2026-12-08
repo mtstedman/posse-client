@@ -433,7 +433,8 @@ function findCoalescableQueuedWarm(db, effectiveWarmPayload) {
   `).all(ATLAS_WARM_JOB_TYPE);
   for (const row of rows) {
     const payload = parseJsonObject(row.payload_json, {});
-    if (warmTargetKey(payload) === key) return { row, payload };
+    if (payload._atlas_repository === effectiveWarmPayload._atlas_repository
+      && warmTargetKey(payload) === key) return { row, payload };
   }
   return null;
 }

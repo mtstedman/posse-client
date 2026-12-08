@@ -521,7 +521,7 @@ function atlasWarmPayloadTargetBranch(payload = {}, fallbackBranch = "main") {
 
 function atlasWarmPayloadIsMainRefresh(payload = {}, targetBranch = "main") {
   const purpose = String(payload?.purpose || "").trim();
-  if (!ATLAS_MAIN_WARM_PURPOSES.has(purpose)) return false;
+  if (payload._atlas_repository || !ATLAS_MAIN_WARM_PURPOSES.has(purpose)) return false;
   return atlasWarmPayloadTargetBranch(payload, targetBranch) === String(targetBranch || "main");
 }
 
@@ -543,6 +543,7 @@ export async function listPendingAtlasMainWarmJobs({ cwd = null, config = getAtl
     FROM jobs
     WHERE job_type = 'atlas_warm'
       AND status IN ('queued', 'leased', 'running')
+      AND json_extract(payload_json, '$._atlas_repository') IS NULL
     ORDER BY
       CASE status WHEN 'running' THEN 0 WHEN 'leased' THEN 1 ELSE 2 END,
       id ASC
@@ -1856,7 +1857,7 @@ async function v2JoinResultAsync(args = {}) {
   ensureParentDir(ctx.viewDbPath);
   const workItemId = args.workItemId ?? null;
   const ledgerBranch = workItemId != null ? ledgerBranchForWi(workItemId) : null;
-  const baselineBranch = await resolveAtlasBaselineBranchAsync(ctx.repoRoot);
+  const baselineBranch = args.baselineBranch || await resolveAtlasBaselineBranchAsync(ctx.repoRoot);
   let ledger = null;
   try {
     signal?.throwIfAborted();

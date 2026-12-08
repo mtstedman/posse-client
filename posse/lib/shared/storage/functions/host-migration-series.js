@@ -131,4 +131,23 @@ export function runRegisteredHostMigrations(db, {
     needs: host.needsSessionComputeLeaseSchema,
     migrate: host.installSessionComputeLeaseSchema,
   });
+  host.runHostMigration(db, {
+    version: 27,
+    name: "work_item_repositories",
+    migrate: (db) => db.exec(`
+      CREATE TABLE IF NOT EXISTS work_item_repositories (
+        work_item_id INTEGER NOT NULL REFERENCES work_items(id) ON DELETE CASCADE,
+        repository TEXT NOT NULL,
+        branch_name TEXT NOT NULL,
+        source_commit TEXT,
+        target_branch TEXT NOT NULL,
+        merge_base TEXT NOT NULL,
+        merge_state TEXT NOT NULL CHECK (merge_state IN ('prepared', 'merged')),
+        merged_commit TEXT NOT NULL,
+        changed_files_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+        PRIMARY KEY (work_item_id, repository, branch_name)
+      );
+    `),
+  });
 }

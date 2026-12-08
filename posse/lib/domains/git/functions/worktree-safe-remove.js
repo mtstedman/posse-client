@@ -12,6 +12,7 @@ import { FORCE_REMOVE_OPTIONS, isWorktreeInUseError } from "./worktree-remove-op
 import { gitExecAsync } from "./utils.js";
 import { Worktree } from "../classes/index.js";
 import { withWorktreeLockAsync } from "./worktree-locks.js";
+import { SUB_REPOSITORY_MOUNT_DIRTY, unmountSubRepositoriesAsync } from "./sub-repository-worktrees.js";
 import {
   WORKTREE_REMOVE_RETRY_DELAYS_MS,
   sleepMs,
@@ -24,6 +25,9 @@ import {
 } from "./worktree-recovery.js";
 
 export async function removeWorktreePathAsync(wtPath, mainCwd, options = {}) {
+  // Sub-repository mounts first: the forced removal below would delete a
+  // mount's uncommitted work with the folder (sub-repository-worktrees.js).
+  await unmountSubRepositoriesAsync(wtPath, { projectDir: mainCwd, signal: options.signal || null });
   const worktree = Worktree.at(mainCwd, wtPath);
   // Two-phase removal: the native fallback (`remove_dir_all` with retries)
   // shreds every openable file before erroring on a locked one, which
@@ -44,6 +48,7 @@ export async function removeWorktreePathAsync(wtPath, mainCwd, options = {}) {
 }
 
 export async function forceRemoveWorktreePathAfterNativeAsync(wtPath, mainCwd, { signal = null } = {}) {
+  await unmountSubRepositoriesAsync(wtPath, { projectDir: mainCwd, signal });
   try { await gitExecAsync(["worktree", "prune"], mainCwd, { signal }); } catch (err) { if (isAbortError(err)) throw err; }
   try {
     await fs.promises.rm(wtPath, FORCE_REMOVE_OPTIONS);
@@ -67,6 +72,7 @@ export async function retryForceRemoveWorktreePathAfterNativeAsync(wtPath, mainC
       // A live handle won't clear by force-fighting it; stop and defer to the
       // next GC pass instead of burning the remaining retry budget.
       if (isWorktreeInUseError(err)) break;
+      if (err?.code === SUB_REPOSITORY_MOUNT_DIRTY) throw err;
     }
   }
   const removed = !fs.existsSync(wtPath);
@@ -145,6 +151,21 @@ export async function safeSnapshotAndRemoveWorktreeAsync(
       await fs.promises.access(wtPath);
     } catch {
       return safeRemoveBaseResult(wtPath, { existed: false, removed: true });
+    }
+
+    // Sub-repository mounts hold another repository's work: unmount them, or
+    // keep the whole worktree when one has uncommitted changes.
+    try {
+      await unmountSubRepositoriesAsync(wtPath, { projectDir, signal });
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+      const message = err?.message || String(err);
+      notifySafeRemoveFailure(onFailure, { wtPath, projectDir, reason, branchName, wiId, phase: "sub_repository", message, error: message });
+      return safeRemoveBaseResult(wtPath, {
+        skipped: true,
+        reason: err?.code === SUB_REPOSITORY_MOUNT_DIRTY ? "sub_repository_dirty" : "sub_repository_unmount_failed",
+        error: message,
+      });
     }
 
     let preCleanupPorcelain = "";

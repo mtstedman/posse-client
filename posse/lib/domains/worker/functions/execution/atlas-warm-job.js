@@ -1,3 +1,5 @@
+import { requireProjectSubRepositoryAsync } from "../../../git/functions/sub-repositories.js";
+import { subRepositoryAtlasConfig } from "../helpers/sub-repository-atlas.js";
 import { emitDiagnostic } from "../../../../shared/telemetry/functions/diagnostic-logging.js";
 // ATLAS v2 warm-job executor.
 //
@@ -309,6 +311,7 @@ export async function runAtlasWarmJob(worker, job, wrappedJob, {
 } = {}) {
   const startTime = nowMs();
   let attempt = null;
+  let repoRoot = resolveAtlasRepoRoot(worker);
   try {
     const payload = parseJobPayload(job) || {};
     const purpose = String(payload.purpose || "wi");
@@ -330,7 +333,9 @@ export async function runAtlasWarmJob(worker, job, wrappedJob, {
       emitDiagnostic(worker, job.id, `${C.dim}[atlas] canceled obsolete ${purpose} warm for ${workItem.status} WI#${job.work_item_id}: its worktree was removed${C.reset}`);
       return;
     }
-    const repoRoot = resolveAtlasRepoRoot(worker);
+    if (payload._atlas_repository) {
+      repoRoot = await requireProjectSubRepositoryAsync(worker.projectDir, payload._atlas_repository, { signal: abortSignal });
+    }
     const clamped = clampPaths(payload.paths);
     // A truncated path list must not silently narrow reindex coverage: for
     // incremental warms, drop the partial hints and force the freshness scan
@@ -341,7 +346,7 @@ export async function runAtlasWarmJob(worker, job, wrappedJob, {
       && (clamped.truncated || payload.paths_truncated === true);
     const paths = forceFreshnessScan ? [] : clamped.paths;
     if (forceFreshnessScan) payload.paths_truncated = true;
-    const config = getAtlasIntegrationConfig();
+    const config = payload._atlas_repository ? subRepositoryAtlasConfig(repoRoot) : getAtlasIntegrationConfig();
     const disabledReason = atlasRuntimeDisabledReasonForRepo(repoRoot);
 
     // Runtime disable is transient and clears at next boot. Do not create an
@@ -380,7 +385,8 @@ export async function runAtlasWarmJob(worker, job, wrappedJob, {
       return;
     }
 
-    const baselineBranch = await resolveAtlasWarmBaselineBranch(repoRoot);
+    const baselineBranch = payload._atlas_repository && payload.purpose === "main-full" && payload.branch
+      ? payload.branch : await resolveAtlasWarmBaselineBranch(repoRoot);
     const branch = typeof payload.branch === "string" ? payload.branch : (purpose === "wi" ? null : baselineBranch);
 
     // Bounded runtime guard — surface a deterministic skip if the policy
@@ -616,7 +622,7 @@ export async function runAtlasWarmJob(worker, job, wrappedJob, {
     try { await wrappedJob?.setError?.(msg); } catch { /* best effort */ }
     try {
       const failedPurpose = String((parseJobPayload(job) || {}).purpose || "wi");
-      if (atlasWarmBuildsMainIndex(failedPurpose)) noteMainIndexFailure(worker, job, resolveAtlasRepoRoot(worker), msg);
+      if (atlasWarmBuildsMainIndex(failedPurpose)) noteMainIndexFailure(worker, job, repoRoot, msg);
     } catch { /* the breaker is best effort; the warm still fails below */ }
     // ATLAS_WARM_JOB_POLICY.maxAttempts is 1 — _retryOrFail dead-letters this.
     worker._retryOrFail(job, leaseToken, msg, { attemptId: attempt.attempt.id });
@@ -843,11 +849,11 @@ async function runRealWarmer({ payload, branch, paths, worker, jobId, baselineBr
     const conductor = getSharedConductor();
     // Feed the conductor's now-streamed per-stage progress to BOTH the job log
     // line and the live ATLAS/ONNX readiness bars in the TUI.
+    const tracksGlobalReadiness = !payload._atlas_repository && !WAITING_LANE_PURPOSE_SET.has(purpose);
     const onProgress = (event) => {
       emitAtlasWarmProgress(worker, jobId, event);
-      if (!WAITING_LANE_PURPOSE_SET.has(purpose)) warmReadinessProgress(event);
+      if (tracksGlobalReadiness) warmReadinessProgress(event);
     };
-    const tracksGlobalReadiness = !WAITING_LANE_PURPOSE_SET.has(purpose);
     if (tracksGlobalReadiness) warmReadinessStarted();
     let warmOk = false;
     try {

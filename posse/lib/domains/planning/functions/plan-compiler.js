@@ -1,3 +1,4 @@
+import { readSubRepositoryDevBrief, storeSubRepositoryDevBriefEvidence } from "./sub-repository-dev-brief.js";
 import { registerPlanBaseline } from "./plan-baseline.js";
 import { PLANNER_EXISTING_JOB_PREFIX } from "../../../catalog/planning.js";
 import { retainedExistingJobDependencies, validExistingJobDependency } from "./existing-job-dependencies.js";
@@ -54,6 +55,8 @@ import { dependencyIndexesAfterSplit, rewriteDependenciesAfterSplit, rewriteDepe
 import { cancelSupersededPlanChildren } from "./plan-cleanup.js";
 import { placePlannerTaskQuestions } from "./planner-question-gates.js";
 import { imageRenamesWithLinkedPaths, normalizeExplicitImageGenerationTask, resolvePromoteSourceDir, rewriteTaskImageOutputPaths, routePromoteTaskByOutputDir, splitTaskByCreateFileKind } from "./task-splitting.js";
+import { repositoryPayloadScope, repositoryRelativeTests, routeTaskByRepository, withRepositoryNote } from "./repository-split.js";
+import { listProjectSubRepositories } from "../../git/functions/sub-repositories.js";
 import { ASSESSABLE_JOB_TYPES, TERMINAL_JOB_STATUSES, WORKTREE_JOB_TYPES } from "../../../catalog/job.js";
 import { normPath } from "../../../shared/scope/functions/path.js";
 import { EVENT_TYPES, EVENT_ACTORS } from "../../../catalog/event.js";
@@ -330,6 +333,7 @@ function compileJobsFromPlan(worker, planJob, tasks, {
   repairWebAssetCreateScope = repairWebAssetCreateScopeFromModule,
   retireWaitingLanePlanningDemand = retireWaitingLanePlanning,
   spawnFromRole = defaultSpawnFromRole,
+  listSubRepositoriesForPlan = listProjectSubRepositories,
   planAttemptId = null,
 } = {}, allCreatedJobIds = new Set()) { // every job spawned by this compilation
       const plannerRole = worker?.roleRegistry?.get?.("plan");
@@ -1185,6 +1189,15 @@ function compileJobsFromPlan(worker, planJob, tasks, {
         rewriteDownstreamArtifactReferences(tasks, i, replacements);
       }
 
+      // Each dev job works in one repository; tasks are routed (or split) by
+      // the sub-repository their scope lies in. No sub-repositories: no change.
+      let subRepositories = [];
+      try {
+        subRepositories = listSubRepositoriesForPlan(worker.projectDir);
+      } catch (error) {
+        worker.emit(planJob.id, `${C.yellow}[plan-validate]${C.reset} WI#${planJob.work_item_id}: could not list sub-repositories (${String(error?.message || error).split("\n")[0]}); tasks are not routed by repository`);
+      }
+
       for (let i = 0; i < tasks.length; i++) {
         let t = tasks[i];
         if (!t || !t.title) {
@@ -1636,6 +1649,29 @@ function compileJobsFromPlan(worker, planJob, tasks, {
           taskMode = t.task_mode || taskMode;
           normalizedJobType = PLANNER_ALLOWED_TYPES.has(t.job_type) ? t.job_type : jobType;
           worker.emit(planJob.id, `${C.yellow}[plan-validate]${C.reset} WI#${planJob.work_item_id}: ${fileKindRoute.reason} in task "${t.title}"`);
+        }
+        const repositoryRoute = routeTaskByRepository(t, i, subRepositories, { jobType: normalizedJobType });
+        if (repositoryRoute?.splitTasks?.length > 1) {
+          if (splitGroupCrossesTaskCap(i, repositoryRoute.splitTasks.length)) {
+            dropSplitGroupAtCap(t, i, repositoryRoute.splitTasks, "repository_split");
+            continue;
+          }
+          rewriteDependenciesAfterSplit(tasks, i, repositoryRoute.splitTasks.length, repositoryRoute.finalIndex);
+          rewritePendingDependenciesAfterSplit(i, repositoryRoute.splitTasks.length, repositoryRoute.finalIndex);
+          for (const piece of repositoryRoute.splitTasks) {
+            if (!Number.isInteger(piece._planner_index)) piece._planner_index = t._planner_index;
+            if (!piece._planner_task) piece._planner_task = t._planner_task;
+          }
+          tasks.splice(i, 1, ...repositoryRoute.splitTasks);
+          capExpandedTasks("repository_split");
+          worker.emit(planJob.id, `${C.yellow}[plan-validate]${C.reset} WI#${planJob.work_item_id}: ${repositoryRoute.reason} in task "${t.title}"`);
+          i -= 1;
+          continue;
+        }
+        if (repositoryRoute?.normalizedTask) {
+          t = repositoryRoute.normalizedTask;
+          tasks[i] = t;
+          worker.emit(planJob.id, `${C.dim}[plan-validate] WI#${planJob.work_item_id}: ${repositoryRoute.reason} for task "${t.title}"${C.reset}`);
         }
         const repoMutationScopeAfterSplit =
           (Array.isArray(t.files_to_modify) && t.files_to_modify.length > 0)
@@ -2165,6 +2201,9 @@ function compileJobsFromPlan(worker, planJob, tasks, {
         }
 
         const shouldApplyExecutionPolicy = finalJobType === "dev" && taskMode === "code";
+        // A sub-repository job runs, tests, and verifies at that repository's
+        // root, which planners read inside the project checkout.
+        const taskRoot = t.repository ? path.join(planReadRoot, t.repository) : planReadRoot;
         // Validate the planner's declared test command with the same
         // allowlist the frozen-test runtime applies. A command the runtime
         // will reject must not raise the assessor's pass-confidence floor —
@@ -2173,9 +2212,9 @@ function compileJobsFromPlan(worker, planJob, tasks, {
         let operationalCommandApproval = null;
         let rejectedPlannerTestCommand = null;
         const declaredTestCommand = typeof t.test_command === "string" ? t.test_command.trim() : "";
-        const requestedTestsToRun = Array.isArray(t.tests_to_run) ? t.tests_to_run : [];
+        const requestedTestsToRun = Array.isArray(t.tests_to_run) ? repositoryRelativeTests(t.repository, t.tests_to_run, subRepositories) : [];
         const unitTestCapability = requestedTestsToRun.length > 0
-          ? discoverUnitTestCapability({ projectDir: planReadRoot })
+          ? discoverUnitTestCapability({ projectDir: taskRoot })
           : null;
         const compiledTestsToRun = [...new Set(requestedTestsToRun
           .map((value) => String(value || "").trim().replace(/\\/g, "/"))
@@ -2186,14 +2225,14 @@ function compileJobsFromPlan(worker, planJob, tasks, {
           if (declaredTestCommand) {
             const testCommandValidation = validatePlannerTestCommand(declaredTestCommand);
             const repositoryValidation = testCommandValidation.ok
-              ? validatePlannerTestCommandForRepository(declaredTestCommand, planReadRoot, { filesToCreate: t.files_to_create || [] })
+              ? validatePlannerTestCommandForRepository(declaredTestCommand, taskRoot, { filesToCreate: repositoryPayloadScope(t).files_to_create || [] })
               : testCommandValidation;
             plannerTestCommandValid = repositoryValidation.ok;
             // A Node script with arguments in a repository that declares no
             // runner is an operational command, not an invalid test.
             const undeclaredRunnerApproval = testCommandValidation.ok
               && repositoryValidation.reason === "repository_test_runner_not_declared"
-              ? operationalCommandApprovalRequest(declaredTestCommand, { cwd: planReadRoot })
+              ? operationalCommandApprovalRequest(declaredTestCommand, { cwd: taskRoot })
               : null;
             if (undeclaredRunnerApproval) {
               operationalCommandApproval = undeclaredRunnerApproval;
@@ -2242,8 +2281,8 @@ function compileJobsFromPlan(worker, planJob, tasks, {
         // follow-up plan reads the work item's own tree.
         const repositoryVerificationSnapshot = shouldApplyExecutionPolicy
           ? plannedRepositoryVerificationSnapshot({
-              projectDir: planReadRoot,
-              validateCommand: (command) => validatePlannerTestCommandForRepository(command, planReadRoot),
+              projectDir: taskRoot,
+              validateCommand: (command) => validatePlannerTestCommandForRepository(command, taskRoot),
             })
           : null;
         const executionPolicy = shouldApplyExecutionPolicy
@@ -2280,19 +2319,34 @@ function compileJobsFromPlan(worker, planJob, tasks, {
             : "execution policy";
           worker.emit(planJob.id, `${C.yellow}[plan-validate]${C.reset} WI#${planJob.work_item_id}: policy adjusted ${policyChanges.join(", ")} in task "${t.title}" (${reasons})`);
         }
-        const devBriefResult = finalJobType === "dev" && taskMode === "code"
+        const payloadScope = repositoryPayloadScope(t);
+        const planAnchor = finalJobType === "dev" && taskMode === "code"
+          ? snapshotPlanAnchor(taskRoot, [
+              ...(payloadScope.files_to_modify || []),
+              ...(payloadScope.files_to_create || []),
+              ...(payloadScope.files_to_delete || []),
+            ])
+          : null;
+        const nestedDevBrief = finalJobType === "dev" && taskMode === "code"
+          && subRepositories.some(repository => repository.path === t.repository)
+          ? readSubRepositoryDevBrief({
+              projectDir: path.join(worker.projectDir, t.repository), commit: planAnchor?.base_commit,
+              files: [...(payloadScope.files_to_modify || []), ...(payloadScope.files_to_delete || [])],
+            })
+          : null;
+        const devBriefResult = finalJobType === "dev" && taskMode === "code" && !t.repository
           ? sanitizePlannerDevBrief(t.dev_brief, worker.projectDir)
-          : { brief: null, droppedFiles: [], droppedHashRefs: [] };
+          : { brief: nestedDevBrief?.brief || null, droppedFiles: [], droppedHashRefs: [] };
         if (devBriefResult.droppedFiles.length > 0 || devBriefResult.droppedHashRefs.length > 0) {
           const droppedCount = devBriefResult.droppedFiles.length + devBriefResult.droppedHashRefs.length;
           worker.emit(planJob.id, `${C.yellow}[plan-validate]${C.reset} WI#${planJob.work_item_id}: dropped ${droppedCount} ATLAS dev_brief item(s) in task "${t.title}"`);
         }
         let activeHashRefPacket = devBriefResult.hashRefPacket || null;
-        if (!activeHashRefPacket && finalJobType === "dev" && taskMode === "code" && researchMaterialFallbackPacket && researchFallbackCoversTask(t)) {
+        if (!activeHashRefPacket && finalJobType === "dev" && taskMode === "code" && !t.repository && researchMaterialFallbackPacket && researchFallbackCoversTask(t)) {
           activeHashRefPacket = researchMaterialFallbackPacket;
           worker.emit(planJob.id, `${C.yellow}[plan-validate]${C.reset} WI#${planJob.work_item_id}: filled missing ATLAS hash_ref_packet for task "${t.title}" from the researcher's highest-priority material ref`);
         }
-        const compiledTaskSpec = t.task_spec || t.instructions || "";
+        const compiledTaskSpec = withRepositoryNote(t.repository, t.task_spec || t.instructions || "");
         const plannerTaskRewrite = finalJobType === "promote"
           ? null
           : compilerRewriteRecord(t._planner_task, {
@@ -2302,13 +2356,6 @@ function compileJobsFromPlan(worker, planJob, tasks, {
               needsImageGeneration: !!t.needs_image_generation,
               taskSpec: compiledTaskSpec,
             });
-        const planAnchor = finalJobType === "dev" && taskMode === "code"
-          ? snapshotPlanAnchor(planReadRoot, [
-              ...(t.files_to_modify || []),
-              ...(t.files_to_create || []),
-              ...(t.files_to_delete || []),
-            ])
-          : null;
         const payloadJson = finalJobType === "promote"
           ? JSON.stringify(normalizedPromotePayload)
           : JSON.stringify({
@@ -2326,16 +2373,17 @@ function compileJobsFromPlan(worker, planJob, tasks, {
               } : {}),
               output_root: t.output_root || null,
               input_roots: t.input_roots || [],
-              files_to_modify: t.files_to_modify || [],
-              files_to_create: t.files_to_create || [],
-              files_to_delete: t.files_to_delete || [],
+              files_to_modify: payloadScope.files_to_modify || [],
+              files_to_create: payloadScope.files_to_create || [],
+              files_to_delete: payloadScope.files_to_delete || [],
+              ...(t.repository ? { repository: t.repository } : {}),
               ...(environment.gateId && finalJobType === "dev" ? { _environment_setup_gate_id: environment.gateId } : {}),
               ...(planAnchor ? {
                 _plan_base_commit: planAnchor.base_commit,
                 _plan_file_sha256: planAnchor.file_sha256,
               } : {}),
-              create_roots: t.create_roots || [],
-              ...(Array.isArray(t.must_modify) && t.must_modify.length > 0 ? { must_modify: t.must_modify } : {}),
+              create_roots: payloadScope.create_roots || [],
+              ...(payloadScope.must_modify?.length > 0 ? { must_modify: payloadScope.must_modify } : {}),
               ...(protectedScopeOmissions.length > 0 ? { protected_scope_omissions: protectedScopeOmissions } : {}),
               _requirement_contracts: requirementContracts,
               ...(requirements.omissions.length > 0 ? { _blocked_file_requirements: requirements.omissions } : {}),
@@ -2484,8 +2532,16 @@ function compileJobsFromPlan(worker, planJob, tasks, {
             updateJobPayload(job.id, JSON.stringify(reconcilePayload));
           }
         }
+        if (nestedDevBrief) {
+          activeHashRefPacket = storeSubRepositoryDevBriefEvidence({
+            job, repository: t.repository, commit: planAnchor.base_commit, indexed: nestedDevBrief.indexed,
+          });
+          if (activeHashRefPacket) {
+            updateJobPayload(job.id, JSON.stringify({ ...parseJobPayload(getJob(job.id)), hash_ref_packet: activeHashRefPacket }));
+          }
+        }
         let activeHashRefPacketDropped = [];
-        if (activeHashRefPacket && sourceHashRefContext && finalJobType === "dev" && taskMode === "code") {
+        if (activeHashRefPacket && !t.repository && sourceHashRefContext && finalJobType === "dev" && taskMode === "code") {
           const targetHashRefContext = {
             work_item_id: planJob.work_item_id,
             job_id: job.id,
@@ -2613,16 +2669,17 @@ function compileJobsFromPlan(worker, planJob, tasks, {
             // task.json — task spec, success criteria, scoped file lists
             fs.writeFileSync(path.join(jobCtxDir, "task.json"), JSON.stringify({
               title: t.title,
-              task_spec: t.task_spec || t.instructions || "",
+              task_spec: compiledTaskSpec,
               deepthink_budget: deepthinkBudget,
               deepthink,
               job_type: finalJobType,
               task_mode: taskMode,
               ...(devMode ? { dev_mode: devMode } : {}),
-              files_to_modify: t.files_to_modify || [],
-              files_to_create: t.files_to_create || [],
-              files_to_delete: t.files_to_delete || [],
-              create_roots: t.create_roots || [],
+              files_to_modify: payloadScope.files_to_modify || [],
+              files_to_create: payloadScope.files_to_create || [],
+              files_to_delete: payloadScope.files_to_delete || [],
+              create_roots: payloadScope.create_roots || [],
+              ...(t.repository ? { repository: t.repository } : {}),
               success_criteria: Array.isArray(t.success_criteria) ? t.success_criteria : t.success_criteria ? [t.success_criteria] : [],
               test_command: compiledTestCommand,
               tests_to_run: compiledTestsToRun,
@@ -2805,7 +2862,9 @@ function compileJobsFromPlan(worker, planJob, tasks, {
           if (!createdJob || !DEV_ROLE_JOB_TYPES.has(createdJob.job_type)) return [];
           const createdPayload = parseJobPayload(createdJob);
           const required = createdPayload?._operational_command_approval_required;
-          const request = operationalCommandApprovalRequest(createdPayload?.test_command, { cwd: planReadRoot });
+          const request = operationalCommandApprovalRequest(createdPayload?.test_command, {
+            cwd: createdPayload?.repository ? path.join(planReadRoot, createdPayload.repository) : planReadRoot,
+          });
           if (!request || required?.command_sha256 !== request.command_sha256) return [];
           return [{
             job_id: createdJob.id,

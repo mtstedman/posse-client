@@ -1246,7 +1246,7 @@ export function registryMergeCheckFailureKind(result) {
  * of merged or unowned work, and the candidate's own. Selection needs only the
  * file list, so the merge gate decides whether to build a checkout at all.
  */
-export function mergeCandidateRegisteredTests({ cwd, workItemId = null, scopeFiles = [], db = getDb() } = {}) {
+export function mergeCandidateRegisteredTests({ cwd, workItemId = null, scopeFiles = [], repository = "", db = getDb() } = {}) {
   ensureRegisteredTestTables(db);
   const normalizedScopeFiles = normalizeScopeFiles(cwd, scopeFiles);
   if (normalizedScopeFiles.length === 0) return { scopeFiles: [], tests: [] };
@@ -1255,14 +1255,16 @@ export function mergeCandidateRegisteredTests({ cwd, workItemId = null, scopeFil
     SELECT t.*
     FROM posse_tests t
     LEFT JOIN work_items wi ON wi.id = t.created_by_work_item_id
+    LEFT JOIN jobs j ON j.id = t.created_by_job_id
     WHERE t.status = 'active'
+      AND COALESCE(CASE WHEN json_valid(j.payload_json) THEN json_extract(j.payload_json, '$.repository') END, '') = ?
       AND (
         t.created_by_work_item_id IS NULL
         OR t.created_by_work_item_id = ?
         OR wi.merge_state = 'merged'
       )
     ORDER BY t.created_at, t.id
-  `).all(Number.isInteger(candidateWorkItemId) && candidateWorkItemId > 0 ? candidateWorkItemId : -1)
+  `).all(repository, Number.isInteger(candidateWorkItemId) && candidateWorkItemId > 0 ? candidateWorkItemId : -1)
     .filter((test) => targetFilesOverlapScope(test, normalizedScopeFiles));
   return { scopeFiles: normalizedScopeFiles, tests };
 }

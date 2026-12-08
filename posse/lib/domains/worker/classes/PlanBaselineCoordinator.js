@@ -1,3 +1,4 @@
+import { requireProjectSubRepositoryAsync } from "../../git/functions/sub-repositories.js";
 import { baselineRuntimeClock } from "./BaselineRuntimeClock.js";
 import { getJob, listJobsByWorkItem } from "../../queue/functions/index.js";
 import { parseJobPayload } from "../../queue/functions/payload.js";
@@ -16,7 +17,7 @@ export class PlanBaselineCoordinator {
     return baselineRuntimeClock.run(options.job, options.signal, (signal) => this.#ensure({ ...options, signal }));
   }
 
-  async #ensure({ job, cwd, signal = null, repairDependencies = null, onProgress = () => {} }) {
+  async #ensure({ job, cwd, projectDir = cwd, signal = null, repairDependencies = null, onProgress = () => {} }) {
     const planId = job.job_type === "plan" ? job.id : parseJobPayload(job)._plan_baseline_job_id;
     if (!planId || !cwd) return;
     const parent = getJob(planId);
@@ -27,16 +28,26 @@ export class PlanBaselineCoordinator {
     if (job.job_type === "plan" && listJobsByWorkItem(job.work_item_id).some((child) =>
       child.parent_job_id === planId && child.job_type === "human_input"
       && !TERMINAL_JOB_STATUSES.includes(child.status))) return;
-    const policy = effectiveVerificationPolicy({ cwd });
-    const key = JSON.stringify([await repositoryFingerprint(cwd), planId, manifest,
-      policy.fingerprint, toolchainFingerprint(describeToolchain({ projectDir: cwd })), environmentFilesFingerprint(cwd)]);
+    const ownRepository = parseJobPayload(job).repository || "";
+    const repositories = new Map([["", ownRepository ? projectDir : cwd]]);
+    for (const { repository } of manifest.groups) {
+      if (repository && !repositories.has(repository)) {
+        repositories.set(repository, repository === ownRepository ? cwd
+          : await requireProjectSubRepositoryAsync(projectDir, repository, { signal }));
+      }
+    }
+    const identities = await Promise.all([...repositories.values()].map(async (root) => [
+      await repositoryFingerprint(root), effectiveVerificationPolicy({ cwd: root }).fingerprint,
+      toolchainFingerprint(describeToolchain({ projectDir: root })), environmentFilesFingerprint(root),
+    ]));
+    const key = JSON.stringify([identities, planId, manifest]);
     // Every child waits for the whole starting-point batch, including a child
     // whose individual receipt was written before an interrupted plan resumed.
     for (;;) {
       signal?.throwIfAborted();
       let pending = this.#pending.get(key);
       if (!pending) {
-        pending = this.#capture({ parent, manifest, cwd, policy, signal, repairDependencies, onProgress });
+        pending = this.#capture({ parent, manifest, repositories, signal, repairDependencies, onProgress });
         this.#pending.set(key, pending);
         pending.finally(() => {
           if (this.#pending.get(key) === pending) this.#pending.delete(key);
@@ -54,13 +65,15 @@ export class PlanBaselineCoordinator {
     }
   }
 
-  async #capture({ parent, manifest, cwd, policy, signal, repairDependencies, onProgress }) {
+  async #capture({ parent, manifest, repositories, signal, repairDependencies, onProgress }) {
     for (const group of manifest.groups) {
       signal?.throwIfAborted();
       const jobs = group.job_ids.map((id) => getJob(id)).filter((job) => job
         && !TERMINAL_JOB_STATUSES.includes(job.status)
         && parseJobPayload(job)._plan_baseline_job_id === parent.id);
       if (!jobs.length) continue;
+      const cwd = repositories.get(group.repository || "");
+      const policy = effectiveVerificationPolicy({ cwd });
       onProgress(`Plan #${parent.id}: collecting shared baseline at ${group.commit.slice(0, 12)} for ${jobs.length} job(s)`);
       await withBaselineCheckout({ cwd, commit: group.commit, run: async (executionCwd, cleanup) => {
         const checks = new PlanBaselineChecks();

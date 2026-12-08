@@ -12,13 +12,15 @@ export function registerPlanBaseline(planJob, jobIds) {
     if (!job || !DEV_ROLE_JOB_TYPES.has(job.job_type) || TERMINAL_JOB_STATUSES.includes(job.status)
       || (payload.task_mode || "code") !== "code" || !/^[a-f0-9]{40}$/i.test(payload._plan_base_commit || "")) continue;
     const commit = payload._plan_base_commit;
-    if (!groups.has(commit)) groups.set(commit, []);
-    groups.get(commit).push(job.id);
+    const repository = payload.repository || "";
+    const key = JSON.stringify([repository, commit]);
+    if (!groups.has(key)) groups.set(key, { commit, job_ids: [], ...(repository ? { repository } : {}) });
+    groups.get(key).job_ids.push(job.id);
     updateJobPayload(job.id, JSON.stringify({ ...payload, _plan_baseline_job_id: planJob.id }));
   }
   if (!groups.size) return;
   const payload = parseJobPayload(getJob(planJob.id));
   updateJobPayload(planJob.id, JSON.stringify({ ...payload, _development_baseline: {
-    groups: [...groups].map(([commit, job_ids]) => ({ commit, job_ids })),
+    groups: [...groups.values()],
   } }));
 }
