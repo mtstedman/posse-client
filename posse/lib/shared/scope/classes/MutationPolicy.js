@@ -617,11 +617,32 @@ function physicalRealPath(base, value) {
 // Decision E1: the workspace read boundary, the private directories and the
 // environment files apply to the real path a read reaches, not only to its
 // spelling (`cfg -> .posse`, `link -> ../outside`).
+// The read and search tools take the place of the file reader, so they read
+// what it read: a read-only checkout root (an artificer's work item checkout)
+// by absolute or `..` path, and `.posse/resources`. The shell keeps the
+// narrower boundary. `policy.fileToolReads` marks the tools' view.
+function fileToolCheckoutRoot(policy, target) {
+  if (!policy.fileToolReads) return null;
+  return policy.checkoutReadRoots.find((root) => pathIsInside(root, target)) || null;
+}
+
+// `parts` are relative to the working directory when `ownResources` is set:
+// only there is `.posse/resources` the job's own.
+function hasPrivatePathPart(policy, parts, ownResources = false) {
+  return parts.some((part, index) => PRIVATE_BASH_PATH_PARTS.has(part)
+    && !(ownResources && policy.fileToolReads && index === 0 && part === ".posse" && parts[1] === "resources"));
+}
+
+function lowerPathParts(relative) {
+  return relative.replace(/\\/g, "/").split("/").filter(Boolean).map((part) => part.toLowerCase());
+}
+
 function realPathReadReason(policy, real) {
   const inside = pathIsInside(policy.cwd, real);
   if (!inside && !policy.isWithinScopeRoot(real)) return "outside";
-  const relative = inside ? path.relative(policy.cwd, real) : null;
-  if (relative != null && relative.split(path.sep).some((part) => PRIVATE_BASH_PATH_PARTS.has(part.toLowerCase()))) {
+  const checkoutRoot = inside ? null : fileToolCheckoutRoot(policy, real);
+  const relative = inside ? path.relative(policy.cwd, real) : checkoutRoot ? path.relative(checkoutRoot, real) : null;
+  if (relative != null && hasPrivatePathPart(policy, lowerPathParts(relative), inside)) {
     return "private";
   }
   return isSensitiveEnvRepoPath(relative ?? real) ? "env" : null;
@@ -917,10 +938,12 @@ function readonlyBashPathReason(policy, command) {
       // `.posse-worktrees/wi-N` cwd) do not trip the private-part filter while
       // still catching the OWN worktree's `.git`/`.posse` internals and any
       // sibling worktree reached by `..` or an absolute path.
-      const privateParts = absolute && pathIsInside(policy.cwd, lexical)
-        ? path.relative(policy.cwd, lexical).replace(/\\/g, "/").split("/").filter(Boolean).map((part) => part.toLowerCase())
+      const insideCwd = pathIsInside(policy.cwd, lexical);
+      const checkoutRoot = insideCwd ? null : fileToolCheckoutRoot(policy, lexical);
+      const privateParts = insideCwd && (absolute || policy.fileToolReads) ? lowerPathParts(path.relative(policy.cwd, lexical))
+        : checkoutRoot ? lowerPathParts(path.relative(checkoutRoot, lexical))
         : parts;
-      if (privateParts.some((part) => PRIVATE_BASH_PATH_PARTS.has(part))) {
+      if (hasPrivatePathPart(policy, privateParts, insideCwd && !hasTraversal)) {
         return `private workspace path is not readable through bash: ${value}`;
       }
       // A segment that can expand to `..` escapes the lexical location checked
@@ -1525,6 +1548,15 @@ export class MutationPolicy {
       || matchesExternalRoot(filePath, this.externalReadRoots);
   }
 
+  // This policy as the read and search tools see it: see fileToolCheckoutRoot.
+  fileToolReadView() {
+    const policy = this;
+    return Object.create(policy, {
+      fileToolReads: { value: true },
+      isWithinScopeRoot: { value: (filePath) => policy.isWithinScopeRoot(filePath) || policy.isWithinCheckoutReadRoot(filePath) },
+    });
+  }
+
   isWithinCheckoutReadRoot(filePath) {
     return this._checkoutReadRootForms.length > 0
       && checkoutReadRootContains(this._checkoutReadRootForms, filePath);
@@ -1671,7 +1703,7 @@ export class MutationPolicy {
       if (blockedArgReason) {
         return { ok: false, error: `Error: Mutating bash argument blocked (${blockedArgReason}) - the shell is limited to read-only inspection utilities. Use an issued scoped tool for execution or workspace changes: ${sub.slice(0, 100)}`, reasonClass: "mutating_arg" };
       }
-      const blockedPathReason = readonlyBashPathReason(this, sub);
+      const blockedPathReason = readonlyBashPathReason(inProcess ? this.fileToolReadView() : this, sub);
       if (blockedPathReason) {
         return { ok: false, error: `Error: Read-only bash path blocked (${blockedPathReason}). Use the issued scoped file tools.`, reasonClass: "path" };
       }
