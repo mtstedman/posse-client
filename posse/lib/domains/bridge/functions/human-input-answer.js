@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import { Worker } from "../../worker/classes/Worker.js";
 import { runHumanInputJob } from "../../worker/functions/execution/human-input-job.js";
 import { getDb } from "../../../shared/storage/functions/index.js";
-import { getHumanGate, getJob, getLatestAttempt, isMergeFailureRecoveryPayload, mergeVerificationReviewGateState } from "../../queue/functions/index.js";
+import { getHumanGate, getJob, getLatestAttempt, supersedeLegacyHumanGate, isMergeFailureRecoveryPayload, mergeVerificationReviewGateState } from "../../queue/functions/index.js";
 import { now } from "../../queue/functions/common.js";
 import { jobHasLiveLeaseAt } from "../../queue/functions/lease-state.js";
 import {
@@ -11,6 +11,7 @@ import {
   answerWorkItemQuestionText,
 } from "../../queue/functions/interaction-contract.js";
 import { parseJobPayload } from "../../queue/functions/payload.js";
+import { bridgeGateStatusAllowsAnswer } from "./gate-contract.js";
 import { isReviewGateJob } from "./review-decision.js";
 import {
   exactHumanInputChoiceFromAnswer,
@@ -82,7 +83,7 @@ function releaseBridgeClaim(jobId, leaseToken) {
   }
 }
 
-function claimHumanInputJob(jobId, { leaseSeconds = DEFAULT_BRIDGE_LEASE_SECONDS } = {}) {
+function claimHumanInputJob(jobId, status, { leaseSeconds = DEFAULT_BRIDGE_LEASE_SECONDS } = {}) {
   const db = getDb();
   const leaseToken = crypto.randomUUID();
   const owner = `bridge:${process.pid}`;
@@ -98,7 +99,7 @@ function claimHumanInputJob(jobId, { leaseSeconds = DEFAULT_BRIDGE_LEASE_SECONDS
         state_version = state_version + 1
     WHERE id = ?
       AND job_type = 'human_input'
-      AND status IN ('queued', 'waiting_on_human')
+      AND status = ?
       AND (
         lease_token IS NULL
         OR lease_expires_at IS NULL
@@ -109,7 +110,7 @@ function claimHumanInputJob(jobId, { leaseSeconds = DEFAULT_BRIDGE_LEASE_SECONDS
         SELECT 1 FROM human_gates hg
         WHERE hg.gate_job_id = jobs.id AND hg.gate_state = 'open'
       )
-  `).run(owner, leaseToken, expires, ts, jobId, ts);
+  `).run(owner, leaseToken, expires, ts, jobId, status, ts);
   if (result.changes === 0) return null;
   return { leaseToken, job: getJob(jobId) };
 }
@@ -190,15 +191,14 @@ export async function answerHumanInput(jobId, args = {}, {
   ) {
     return { ok: false, reason: "original_job_mismatch" };
   }
-  if (payload?.subtype === "plan_approval") {
-    return { ok: false, reason: "use_plan_approve_or_reject" };
-  }
-  if (payload?.subtype === "push_offer") {
-    return { ok: false, reason: "use_git_push" };
-  }
   // A legacy row the identity migration left non-canonical has no answer
   // contract; `posse gate answer <id> supersede` is its only resolution.
   if (!tryHumanGateNameForPayload(payload)) {
+    if (args.response === "supersede") {
+      return supersedeLegacyHumanGate(id)
+        ? { ok: true, job_id: id, work_item_id: current.work_item_id, status: "canceled" }
+        : { ok: false, job_id: id, reason: "gate_not_supersedable" };
+    }
     return {
       ok: false,
       reason: "legacy_gate_requires_supersede",
@@ -206,6 +206,12 @@ export async function answerHumanInput(jobId, args = {}, {
       work_item_id: current.work_item_id,
       message: `Gate #${id} is a legacy gate with no answer contract; clear it with: posse gate answer ${id} supersede`,
     };
+  }
+  if (payload?.subtype === "plan_approval") {
+    return { ok: false, reason: "use_plan_approve_or_reject" };
+  }
+  if (payload?.subtype === "push_offer") {
+    return { ok: false, reason: "use_git_push" };
   }
   const choices = humanInputChoicesForPayload(payload);
   if (!allowReviewGateAnswer && isReviewGateJob(current, payload) && choices.length === 0) {
@@ -254,7 +260,9 @@ export async function answerHumanInput(jobId, args = {}, {
       : { ...answer, metadata: { ...(answer?.metadata || {}), selected_action: selectedChoice } }));
   }
 
-  const claim = claimHumanInputJob(id, { leaseSeconds: args.lease_seconds });
+  const claim = bridgeGateStatusAllowsAnswer(current.status, payload)
+    ? claimHumanInputJob(id, current.status, { leaseSeconds: args.lease_seconds })
+    : null;
   if (!claim) {
     const fresh = getJob(id);
     const freshContract = getHumanGate(id);

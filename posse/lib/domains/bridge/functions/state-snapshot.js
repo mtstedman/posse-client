@@ -1,3 +1,4 @@
+import { orphanedReviewTarget, parkedJobReviews } from "./orphaned-review.js";
 import { tryHumanGateNameForPayload } from "../../../catalog/human-input.js";
 import { promptFromGatePayload } from "./gate-prompt.js";
 import { isReadyOneshotScopeSelection } from "./gate-readiness.js";
@@ -8,10 +9,9 @@ import { parseJobPayload } from "../../queue/functions/payload.js";
 import { shouldIncludeWorkItemInApprovalQueue } from "../../queue/functions/reviewable.js";
 import { getDb } from "../../../shared/storage/functions/index.js";
 import { composeInstanceStatus } from "./instance-status.js";
-import { BACKGROUND_JOB_TYPES } from "../../../catalog/job.js";
-import { BRIDGE_OPEN_GATE_STATUSES } from "../../../catalog/bridge.js";
+import { BACKGROUND_JOB_TYPES, OPEN_HUMAN_GATE_JOB_STATUSES_SQL, PARKED_JOB_STATUSES, PARKED_JOB_STATUSES_SQL } from "../../../catalog/job.js";
 import { humanGateStateAllowsAnswer, humanGateStateIsActive } from "../../../catalog/human-input.js";
-import { bridgeGateAnswerContract, bridgeGateKindForJob } from "./gate-contract.js";
+import { bridgeGateAnswerContract, bridgeGateKindForJob, bridgeGateStatusAllowsAnswer } from "./gate-contract.js";
 import { buildReviewBrief } from "./review-brief.js";
 import { pairingSessionSummary } from "../../pairing/functions/work-items.js";
 
@@ -22,7 +22,6 @@ const MAX_GATE_OPTIONS = 20;
 const MAX_GATE_OPTION_VALUE_CHARS = 128;
 const MAX_GATE_OPTION_LABEL_CHARS = 200;
 const MAX_UNMERGED_WORK_ITEMS = 20;
-const OPEN_GATE_STATUSES = new Set(BRIDGE_OPEN_GATE_STATUSES);
 const TERMINAL_JOB_STATUS_SET = new Set(TERMINAL_JOB_STATUSES);
 const TERMINAL_WORK_ITEM_STATUS_SET = new Set(TERMINAL_WORK_ITEM_STATUSES);
 
@@ -284,13 +283,13 @@ export function normalizeGate(job) {
 }
 
 function isOpenGateJob(job) {
-  if (job?.job_type !== "human_input" || !OPEN_GATE_STATUSES.has(job.status)) return false;
+  if (job?.job_type !== "human_input") return false;
   const gateState = humanGateContractState(job);
   if (!humanGateStateAllowsAnswer(gateState)) return false;
   const payload = job.payload && typeof job.payload === "object" && !Array.isArray(job.payload)
     ? job.payload
     : parseJobPayload(job);
-  return isReadyOneshotScopeSelection(payload);
+  return bridgeGateStatusAllowsAnswer(job.status, payload) && isReadyOneshotScopeSelection(payload);
 }
 
 function summarizeWorkItem(wi) {
@@ -323,13 +322,53 @@ export function listJobsState({ work_item_id = null, workItemId = null, status =
   };
 }
 
-export function listGatesState({ work_item_id = null, workItemId = null, limit = DEFAULT_LIMIT } = {}) {
-  const wiId = work_item_id ?? workItemId ?? null;
-  const rows = wiId == null ? listJobs() : listJobsByWorkItem(wiId);
-  const gates = rows.filter(isOpenGateJob).map(normalizeGate).filter(Boolean);
+function openGatePage(workItemId, limit, cursor) {
+  const size = boundedLimit(limit);
+  const query = getDb().prepare(`
+    SELECT j.*, hg.gate_state AS human_gate_state
+    FROM jobs j LEFT JOIN human_gates hg ON hg.gate_job_id = j.id
+    WHERE j.job_type = 'human_input' AND j.status IN (${OPEN_HUMAN_GATE_JOB_STATUSES_SQL})
+      AND j.id < ? ${workItemId == null ? "" : "AND j.work_item_id = ?"}
+    ORDER BY j.id DESC
+  `);
+  const rows = workItemId == null ? query.iterate(cursor) : query.iterate(cursor, workItemId);
+  const gates = [];
+  for (const job of rows) {
+    if (!isOpenGateJob(job)) continue;
+    if (gates.length === size) {
+      return { before_job_id: cursor, gates, next_before_job_id: gates.at(-1).job_id };
+    }
+    gates.push(normalizeGate(job));
+  }
+  return { before_job_id: cursor, gates };
+}
+
+// Jobs and work items have independent numeric IDs. Page the distinct IDs
+// and return both rows when their IDs coincide, so neither can be skipped.
+function gateWaitPage(cursor, limit) {
+  const size = boundedLimit(limit);
+  const ids = getDb().prepare(`
+    SELECT id FROM jobs WHERE status IN (${PARKED_JOB_STATUSES_SQL}) AND id < ?
+    UNION
+    SELECT id FROM work_items WHERE status IN (${PARKED_JOB_STATUSES_SQL}) AND id < ?
+    ORDER BY id DESC LIMIT ?
+  `).all(cursor, cursor, size + 1);
+  const page = ids.slice(0, size);
+  const jobs = page.map(({ id }) => getJob(id)).filter(job => job && PARKED_JOB_STATUSES.includes(job.status)
+    && isBridgeVisibleJob(job) && !isPushOfferJob(job) && isDurablyActiveJob(job)).map(projectBridgeJobState);
+  const workItems = page.map(({ id }) => getWorkItem(id)).filter(wi => wi && PARKED_JOB_STATUSES.includes(wi.status));
   return {
-    gates: gates.slice(0, boundedLimit(limit)),
+    before_wait_id: cursor, jobs, work_items: workItems.map(summarizeWorkItem),
+    ...(ids.length > size ? { next_before_wait_id: page.at(-1).id } : {}),
   };
+}
+
+export function listGatesState({ before_wait_id = null, work_item_id = null, workItemId = null, before_job_id = null, limit = DEFAULT_LIMIT } = {}) {
+  if (before_wait_id != null) return gateWaitPage(before_wait_id, limit);
+  const wiId = work_item_id ?? workItemId ?? null;
+  if (before_job_id != null) return openGatePage(wiId, limit, before_job_id);
+  const rows = wiId == null ? listJobs() : listJobsByWorkItem(wiId);
+  return { gates: rows.filter(isOpenGateJob).slice(0, boundedLimit(limit)).map(normalizeGate) };
 }
 
 export function getWorkItemState(workItemId, { eventLimit = 50 } = {}) {
@@ -337,12 +376,16 @@ export function getWorkItemState(workItemId, { eventLimit = 50 } = {}) {
   if (!wi) return null;
   const rawJobs = listJobsByWorkItem(workItemId);
   const jobs = rawJobs.filter(isBridgeVisibleJob).map(projectBridgeJobState);
+  const reviewTarget = orphanedReviewTarget(wi, rawJobs);
+  const parkedReviews = parkedJobReviews(wi, rawJobs);
   return {
     work_item: projectBridgeWorkItemFromJobs(wi, rawJobs),
     jobs,
     open_gates: rawJobs.filter(isOpenGateJob).map(normalizeGate).filter(Boolean),
     events: getEventsByWorkItem(workItemId, boundedLimit(eventLimit, 50)).map(projectBridgeEventRecord),
     reviewable: shouldIncludeWorkItemInApprovalQueue(wi, rawJobs),
+    ...(parkedReviews.length ? { parked_job_reviews: parkedReviews } : {}),
+    ...(reviewTarget ? { orphaned_review: reviewTarget } : {}),
   };
 }
 
@@ -427,14 +470,16 @@ export function collectStateSnapshot({
   bridgeEpoch = null,
 } = {}) {
   const capped = boundedLimit(limit);
-  const workItems = listWorkItems().slice(0, capped).map(summarizeWorkItem);
+  const allWorkItems = listWorkItems();
+  const workItems = allWorkItems.slice(0, capped).map(summarizeWorkItem);
   const durablyActiveJobs = listJobs().filter(isDurablyActiveJob);
-  const jobs = durablyActiveJobs
+  const visibleJobs = durablyActiveJobs
     .filter((job) => !isPushOfferJob(job))
-    .filter(isBridgeVisibleJob)
-    .slice(0, capped)
-    .map(projectBridgeJobState);
-  const openGates = durablyActiveJobs.filter(isOpenGateJob).slice(0, capped).map(normalizeGate).filter(Boolean);
+    .filter(isBridgeVisibleJob);
+  const jobs = visibleJobs.slice(0, capped).map(projectBridgeJobState);
+  const isParked = row => PARKED_JOB_STATUSES.includes(row.status);
+  const waitsTruncated = visibleJobs.slice(capped).some(isParked) || allWorkItems.slice(capped).some(isParked);
+  const openGates = durablyActiveJobs.filter(isOpenGateJob);
   let instanceStatus = null;
   let session = null;
   try {
@@ -449,7 +494,9 @@ export function collectStateSnapshot({
     ...(bridgeEpoch ? { bridge_epoch: String(bridgeEpoch) } : {}),
     work_items: workItems,
     jobs,
-    open_gates: openGates,
+    open_gates: openGates.slice(0, capped).map(normalizeGate),
+    ...(waitsTruncated ? { gate_waits_truncated: true } : {}),
+    ...(openGates.length > capped ? { gates_truncated: true } : {}),
     instance_status: instanceStatus,
     provider_usage: providerUsage,
     session,

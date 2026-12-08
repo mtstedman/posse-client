@@ -1,7 +1,7 @@
 import { humanInputChoicesForPayload, tryHumanGateNameForPayload } from "../../../catalog/human-input.js";
 import { PARKED_JOB_STATUSES, TERMINAL_JOB_STATUSES } from "../../../catalog/job.js";
-import { WORK_ITEM_QUESTION_CHOICE_IDS } from "../../../catalog/native-tools.js";
-import { createJob, getJob, listJobsByWorkItem, runInTransaction, updateJobStatus } from "../../queue/functions/index.js";
+import { createJobVerdictGate } from "../../queue/functions/job-verdict-gate.js";
+import { getJob, listJobsByWorkItem, runInTransaction } from "../../queue/functions/index.js";
 import { parseJobPayload } from "../../queue/functions/payload.js";
 import { resolveGateCliAction, runGateCommand } from "./gate-command.js";
 
@@ -30,15 +30,7 @@ export async function runJobVerdictCommand(argv = [], { projectDir } = {}) {
       }
       return { ok: true, gateId: gates[0].id };
     }
-    const gate = createJob({ work_item_id: job.work_item_id, job_type: "human_input", parent_job_id: job.id,
-      title: `Operator review: ${job.title}`, payload_json: JSON.stringify({ original_job_id: job.id,
-        review_type: "assessment_review", question_kind: "assessment_review",
-        questions: ["Should this work pass or fail?"], context: [note],
-        choices: WORK_ITEM_QUESTION_CHOICE_IDS.assessment_review,
-      }),
-    });
-    updateJobStatus(job.id, "waiting_on_review");
-    updateJobStatus(gate.id, "waiting_on_human");
+    const gate = createJobVerdictGate(job, note);
     return { ok: true, gateId: gate.id };
   });
   if (!prepared.ok) return prepared;

@@ -60,6 +60,7 @@ export const BRIDGE_COMMANDS = Object.freeze({
   RUN_START: "run.start",
   RUN_STOP: "run.stop",
   ATLAS_WARM: "atlas.warm",
+  JOB_REVIEW_OPEN: "job.review.open",
   JOB_NUDGE: "job.nudge",
   WORK_ITEMS_OVERVIEW: "work_items.overview",
   WORK_ITEMS_HISTORY: "work_items.history",

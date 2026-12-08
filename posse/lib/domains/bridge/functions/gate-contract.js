@@ -5,7 +5,7 @@ import {
   isHumanInputCoordinationPayload,
   isHumanInputReviewPayload,
 } from "../../../catalog/human-input.js";
-import { BRIDGE_COMMANDS } from "../../../catalog/bridge.js";
+import { BRIDGE_COMMANDS, BRIDGE_OPEN_GATE_STATUSES } from "../../../catalog/bridge.js";
 
 export function bridgeGateKindForJob(job, payload = {}) {
   // The relay and the phone app accept only human_input | review | plan |
@@ -13,6 +13,7 @@ export function bridgeGateKindForJob(job, payload = {}) {
   // gate never reached the phone under its own name. It is an accept/reject
   // decision for a person; the specific identity still travels in the gate
   // detail (`payload.subtype`) and in the snapshot's `identity.gate_kind`.
+  if (!tryHumanGateNameForPayload(payload)) return "human_input";
   if (payload?.subtype === "shared_trunk_provenance") return "human_input";
   if (payload?.subtype === "push_offer") return "push";
   if (payload?.subtype === "plan_approval") return "plan";
@@ -28,8 +29,8 @@ export function bridgeGateKindForJob(job, payload = {}) {
 
 export function bridgeGateAnswerContract(payload = {}) {
   const kind = tryHumanGateNameForPayload(payload);
-  if (!kind || ["plan_approval", "push_offer"].includes(kind)) return {};
-  const choices = humanInputChoicesForPayload(payload);
+  if (["plan_approval", "push_offer"].includes(kind)) return {};
+  const choices = kind ? humanInputChoicesForPayload(payload) : ["supersede"];
   if (choices.length > 0) {
     return {
       answer_mode: "enum",
@@ -60,4 +61,14 @@ export function bridgeGateAnswerContract(payload = {}) {
       minLength: 1,
     },
   };
+}
+
+// Legacy cleanup and typed reviews can park on review. An ordinary question
+// moving to that status has left its answerable states.
+export function bridgeGateStatusAllowsAnswer(status, payload) {
+  if (BRIDGE_OPEN_GATE_STATUSES.includes(status)) return true;
+  if (status !== "waiting_on_review") return false;
+  const kind = tryHumanGateNameForPayload(payload);
+  return !kind || (isHumanInputReviewPayload(payload) &&
+    !["clarification", "planner_clarification", "plan_approval", "push_offer"].includes(kind));
 }

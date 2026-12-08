@@ -156,6 +156,7 @@ export const EXECUTING_JOB_STATUSES_SQL = sqlList(EXECUTING_JOB_STATUSES);
 export const OPEN_HUMAN_GATE_JOB_STATUSES = Object.freeze([
   "queued", "waiting_on_human", "waiting_on_review",
 ]);
+export const OPEN_HUMAN_GATE_JOB_STATUSES_SQL = sqlList(OPEN_HUMAN_GATE_JOB_STATUSES);
 export const PENDING_HUMAN_GATE_JOB_STATUSES = Object.freeze(["running"]);
 // A question or approval gate still waiting for its answer: not started yet,
 // or parked on the operator. Unlike OPEN_HUMAN_GATE_JOB_STATUSES it leaves out

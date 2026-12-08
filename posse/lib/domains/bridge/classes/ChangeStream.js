@@ -5,13 +5,13 @@ import crypto from "node:crypto";
 
 import Database from "better-sqlite3";
 
-import { BRIDGE_EVENT_KINDS, BRIDGE_FRAME_TYPES, BRIDGE_OPEN_GATE_STATUSES, BRIDGE_PROTOCOL_VERSION } from "../../../catalog/bridge.js";
+import { BRIDGE_EVENT_KINDS, BRIDGE_FRAME_TYPES, BRIDGE_PROTOCOL_VERSION } from "../../../catalog/bridge.js";
 import { BACKGROUND_JOB_TYPES, FAILED_JOB_STATUSES_SQL, TERMINAL_JOB_STATUSES } from "../../../catalog/job.js";
 import { humanGateStateAllowsAnswer } from "../../../catalog/human-input.js";
 import { AGENT_ACTIVITY_KINDS, AGENT_ACTIVITY_LIMITS, AGENT_ACTIVITY_PROTOCOL, AGENT_ACTIVITY_STATUSES, EVENT_TYPES } from "../../../catalog/event.js";
 import { getRuntimeDbPath } from "../../runtime/functions/paths.js";
 import { composeInstanceStatus } from "../functions/instance-status.js";
-import { bridgeGateAnswerContract, bridgeGateKindForJob } from "../functions/gate-contract.js";
+import { bridgeGateAnswerContract, bridgeGateKindForJob, bridgeGateStatusAllowsAnswer } from "../functions/gate-contract.js";
 import { buildReviewBrief } from "../functions/review-brief.js";
 import { projectBridgeGateDetail, projectBridgeJobState, projectBridgeWorkItemFromJobs } from "../functions/state-snapshot.js";
 import { workItemCost } from "../../billing/functions/cost.js";
@@ -23,7 +23,6 @@ const DEFAULT_REPLAY_LIMIT = 1000;
 const DEFAULT_TAIL_LIMIT = 100;
 const MAX_TAIL_LIMIT = 500;
 const TERMINAL_JOB_STATUS_SET = new Set(TERMINAL_JOB_STATUSES);
-const OPEN_GATE_STATUSES = new Set(BRIDGE_OPEN_GATE_STATUSES);
 const NONTERMINAL_GATE_CLOSE_STATUSES = new Set(["waiting_on_review"]);
 // The one failed member of TERMINAL_WORK_ITEM_STATUSES (catalog/work-item.js).
 const FAILED_WORK_ITEM_STATUS = "failed";
@@ -87,7 +86,7 @@ function resolutionForJob(job, payload = {}) {
 
 function isOpenGateJob(job, payload = {}) {
   const contractAllowsOpen = humanGateStateAllowsAnswer(job?.human_gate_state);
-  return OPEN_GATE_STATUSES.has(job?.status)
+  return bridgeGateStatusAllowsAnswer(job?.status, payload)
     && contractAllowsOpen
     && isReadyOneshotScopeSelection(payload);
 }
@@ -114,6 +113,12 @@ function gatePayloadForJob(job) {
     opened_at: job.updated_at || job.created_at || null,
     status: job.status,
     ...(reviewBrief ? { review_brief: reviewBrief } : {}),
+    ...(job.gate_generation != null ? { identity: {
+      gate_job_id: Number(job.id),
+      original_job_id: job.original_job_id ?? null,
+      gate_generation: Number(job.gate_generation),
+      work_item_id: job.work_item_id ?? null,
+    } } : {}),
     ...bridgeGateAnswerContract(payload),
     payload: projectBridgeGateDetail(payload),
   };
@@ -373,7 +378,7 @@ export class ChangeStream extends EventEmitter {
   openGateFrames() {
     if (!this.db) return [];
     const readGate = this.db.prepare(`
-      SELECT j.*, hg.gate_state AS human_gate_state
+      SELECT j.*, hg.gate_state AS human_gate_state, hg.generation AS gate_generation, hg.original_job_id
       FROM jobs j
       LEFT JOIN human_gates hg ON hg.gate_job_id = j.id
       WHERE j.id = ? AND j.job_type = 'human_input'
@@ -800,7 +805,7 @@ export class ChangeStream extends EventEmitter {
       return;
     }
     const rows = this.db.prepare(`
-      SELECT j.*, hg.gate_state AS human_gate_state
+      SELECT j.*, hg.gate_state AS human_gate_state, hg.generation AS gate_generation, hg.original_job_id
       FROM jobs j
       LEFT JOIN human_gates hg ON hg.gate_job_id = j.id
       WHERE j.updated_at > ?
@@ -820,7 +825,7 @@ export class ChangeStream extends EventEmitter {
 
   pollJobsByChangeSeq() {
     const rows = this.db.prepare(`
-      SELECT j.*, hg.gate_state AS human_gate_state
+      SELECT j.*, hg.gate_state AS human_gate_state, hg.generation AS gate_generation, hg.original_job_id
       FROM jobs j
       LEFT JOIN human_gates hg ON hg.gate_job_id = j.id
       WHERE j.bridge_change_seq > ?

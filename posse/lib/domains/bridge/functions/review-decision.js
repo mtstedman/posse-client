@@ -11,9 +11,11 @@ import {
   markWorkItemMergeFailed,
   requeueWorkItemAfterRejection,
   reviewRejectionReadiness,
+  runInTransaction,
   updateWorkItemStatus,
   workItemFailureRecoveryHint,
 } from "../../queue/functions/index.js";
+import { orphanedReviewIsCurrent, STALE_ORPHANED_REVIEW } from "./orphaned-review.js";
 import { withMergeLock } from "../../queue/functions/locks.js";
 import { describePartialWorkJobs, partialWorkToMerge } from "../../queue/functions/partial-work.js";
 import { parseJobPayload } from "../../queue/functions/payload.js";
@@ -311,6 +313,7 @@ function scheduleBridgeReviewCleanup(workflow, wi) {
  * idempotent so a client can safely retry after a timeout or a failed merge.
  */
 export async function finalizeApprovedReview(workItemId, {
+  orphanedReview = null,
   actor = "bridge",
   projectDir = process.cwd(),
   approvalLogged = false,
@@ -425,6 +428,7 @@ export async function finalizeApprovedReview(workItemId, {
       if (!lockedWi) {
         return { ok: false, reason: "no_such_wi", message: "The work item no longer exists." };
       }
+      if (orphanedReview && !orphanedReviewIsCurrent(lockedWi, orphanedReview)) return STALE_ORPHANED_REVIEW;
       if (lockedWi.status === "failed" && lockedWi.merge_state !== "merged") {
         return {
           ok: false,
@@ -630,10 +634,11 @@ export async function finalizeApprovedReview(workItemId, {
   };
 }
 
-export async function rejectReview(workItemId, { actor = "bridge", reason = null, allowBranchWithoutCleanup = false } = {}) {
-  const outcome = await withMergeLock(() => {
+export async function rejectReview(workItemId, { actor = "bridge", reason = null, allowBranchWithoutCleanup = false, orphanedReview = null } = {}) {
+  const reject = () => {
     const wi = getWorkItem(workItemId);
     if (!wi) return { ok: false, reason: "no_such_wi" };
+    if (orphanedReview && !orphanedReviewIsCurrent(wi, orphanedReview)) return STALE_ORPHANED_REVIEW;
     if (hasUnresolvedSharedTrunkMergeOperation(wi.id)) {
       return { ok: false, reason: "shared_trunk_publication_pending" };
     }
@@ -674,7 +679,8 @@ export async function rejectReview(workItemId, { actor = "bridge", reason = null
       status: getWorkItem(wi.id)?.status || "queued",
       ...(typeof updated === "number" ? { replan_job_id: updated } : {}),
     };
-  });
+  };
+  const outcome = await withMergeLock(() => orphanedReview ? runInTransaction(reject) : reject());
   if (!outcome.acquired) return { ok: false, reason: "merge_in_progress" };
   return outcome.result;
 }

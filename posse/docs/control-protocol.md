@@ -277,6 +277,12 @@ description is operator-authored text, must be non-empty, and is capped at
 }
 ```
 
+For work awaiting a decision without an active gate job, the bridge may also
+return an `orphaned_review` target containing `work_item_id` and `revision`,
+or `parked_job_reviews` entries containing `job_id`, `title`, and `revision`.
+Render actions only for targets the bridge returns. Revisions bind actions to
+the work and job state seen by the operator.
+
 ### `work_item.conversation` — chat-style conversation page
 
 One Work Item's agents and operator as a conversation
@@ -499,6 +505,23 @@ when a new client subscribes — see Routing).
 { "gates": [ /* GatePayload[] */ ] }
 ```
 
+A snapshot with `gates_truncated: true` has more open gates. To read every
+page, send `gates.list` with an exclusive `before_job_id` starting at
+`Number.MAX_SAFE_INTEGER`. Each reply echoes the cursor and lists gates in
+descending job ID order. Continue with `next_before_job_id` until it is omitted.
+
+When `gate_waits_truncated` is true, page the omitted waiting jobs and work
+items with `before_wait_id` on the same command, starting at the same upper
+bound. Each result echoes the cursor and returns `jobs` and `work_items`.
+Merge each list by ID and continue until `next_before_wait_id` is omitted.
+
+### `job.review.open`
+
+Send the `job_id` and `revision` of a parked job returned by `work_item.get`
+to open its assessment gate. The acknowledgement includes `gate_job_id`.
+Fetch the gate and present its advertised choices. A stale target returns
+`stale_review` and requires a fresh lookup.
+
 ### `run.start` — start queued work
 
 Starts the instance's normal `posse go --non-interactive --no-tui` workflow
@@ -703,6 +726,11 @@ only after the operator explicitly confirms merging partial work.
 // result
 {}
 ```
+
+For a work-item review whose gate job is gone, both review commands accept
+the exact `orphaned_review` object returned by `work_item.get` as their sole
+target. Approval still requires any applicable partial-work confirmation.
+Rejection requires feedback and retains the branch for rework.
 
 ### `git.push` — answer a push gate
 
@@ -1116,7 +1144,7 @@ defensively (defense in depth). The allowlist:
 
 ```
 queue.list, queue.add, work_item.get, work_item.conversation, jobs.list, command.status,
-events.tail, gates.list, state.snapshot, run.start, run.stop, atlas.warm, job.nudge, ask,
+events.tail, gates.list, state.snapshot, run.start, run.stop, atlas.warm, job.nudge, job.review.open, ask,
 question.answer, plan.approve, plan.reject, review.approve, review.reject, git.push
 ```
 
@@ -1175,15 +1203,23 @@ the WS — getting this wrong means clients and bridges never connect.
 2. **Phone scans and commits a 4-char confirmation code.** The phone
    generates a 4-char uppercase alphanumeric code locally (ambiguous chars
    stripped — no `0`/`O`, no `1`/`I`/`L`), then calls
-   `POST /v1/bridge-pair/scan { qr_token, confirmation_code, instance_label?, device_label? }`
+   `POST /v1/bridge-pair/scan { qr_token, confirmation_code, instance_label?, device_label?, status_key? }`
    — no bearer; the phone has no credentials yet. Possession of the
    short-lived qr_token plus the human relaying the code is the proof.
+   `status_key` is optional: 32 fresh random bytes per scan attempt, as 64
+   lowercase hex characters (anything else is 400 `pair_status_key_invalid`).
+   The relay stores only its SHA-256 hash, and the response adds
+   `status_key_bound: bool`. Unknown body fields are ignored.
    The relay binds the in-progress pair to the session's OWNER account
    (the API key that ran `posse serve --pair`) and stores only the
    SHA-256 hash of the confirmation code. The phone displays the
    plaintext code and starts polling `GET /v1/bridge-pair/status` with
    `Authorization: Bearer <qr_token>` (qr-token-scoped, rate-limited per IP
-   and token). The QR credential must never be placed in the URL.
+   and per token plus presented status key). The QR credential must never be
+   placed in the URL. After a keyed scan every poll must also send
+   `X-Posse-Pair-Status-Key: <status_key>`; a missing or wrong key gets 401
+   `pair_status_key_invalid` and reveals no state, instance or credentials.
+   Sessions scanned without a key ignore the header.
 
 3. **CLI confirms.** The human reads the 4-char code from the phone and
    types it into `posse serve --pair`. The CLI calls
@@ -1194,6 +1230,11 @@ the WS — getting this wrong means clients and bridges never connect.
    high-entropy QR secret; only its hash is stored. Until the QR expires,
    retrying the same authenticated confirm reproduces the response so a lost
    HTTP response cannot create a permanently offline paired repository.
+   Confirming leaves the session valid for at least another 60 seconds, so
+   the phone's claim and the CLI's retry still work when confirm lands near
+   expiry. A start that passes an existing `bridge_token` re-pairs that
+   repository; its confirm fails with `bridge_disabled` when relay access
+   for it was turned off, or `bridge_unavailable` when it was removed.
 
 4. **Phone claims device credentials.** The first status poll after confirm
    atomically claims `credentials` in the response:
@@ -1203,7 +1244,8 @@ the WS — getting this wrong means clients and bridges never connect.
    (secure store) to remain a remembered device. Until the short-lived QR
    expires, retries reproduce the same credential values and expiries so a
    lost response cannot strand the phone; only hashes are stored by the
-   relay. Pairing another device later = run `posse serve --pair` again and
+   relay. For a keyed scan the credentials also derive from the status key,
+   so the QR token alone cannot reproduce them. Pairing another device later = run `posse serve --pair` again and
    repeat the ceremony.
 
 5. **Host cancellation is terminal.** If the CLI or its host UI abandons an
@@ -1225,6 +1267,13 @@ confirmation_pending       confirm called before scan
 confirmation_mismatch      4-char code didn't match what the phone committed
 already_consumed           pair already finished on a previous confirm
 pairing_canceled           pair was canceled by the host
+pair_status_key_invalid    malformed status_key on scan (400), or a status poll
+                           without the scan's key (401)
+bridge_disabled            start (403) or confirm (400) names a repository whose
+                           relay access is turned off in the app
+bridge_owner_mismatch      start's bridge_token belongs to another account (403)
+bridge_credential_invalid  start's bridge_token is unknown or was removed (401)
+bridge_unavailable         a re-pair's repository was removed before confirm (400)
 ```
 
 The phone treats `qr_token_*` codes as a cue to bounce the user back to

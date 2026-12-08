@@ -17,10 +17,12 @@ import {
   getWorkItem,
   logEvent,
   reviewRejectionReadiness,
+  runInTransaction,
   updateWorkItemStatus,
   withMergeLock,
 } from "../../queue/functions/index.js";
 import { parseJobPayload } from "../../queue/functions/payload.js";
+import { openParkedJobReview, orphanedReviewIsCurrent, STALE_ORPHANED_REVIEW } from "./orphaned-review.js";
 import { authorizeRelaySponsorship } from "./sponsorship.js";
 import {
   collectStateSnapshot,
@@ -93,6 +95,7 @@ const MUTATING_COMMAND_SET = new Set([
   BRIDGE_COMMANDS.RUN_STOP,
   BRIDGE_COMMANDS.ATLAS_WARM,
   BRIDGE_COMMANDS.JOB_NUDGE,
+  BRIDGE_COMMANDS.JOB_REVIEW_OPEN,
   BRIDGE_COMMANDS.ASK,
   BRIDGE_COMMANDS.REVIEW_APPROVE,
   BRIDGE_COMMANDS.REVIEW_REJECT,
@@ -207,7 +210,7 @@ function explicitJobIdArg(args = {}) {
 function auditMutatingCommand(name, args = {}, context = {}, result = {}) {
   if (!MUTATING_COMMAND_SET.has(name)) return;
   const jobId = explicitJobIdArg(args);
-  let wiId = workItemIdArg(args) || numberArg(result?.work_item, "id");
+  let wiId = workItemIdArg(args) || numberArg(args.orphaned_review, "work_item_id") || numberArg(result?.work_item, "id");
   if (!wiId && jobId) {
     const job = getJob(jobId);
     wiId = Number(job?.work_item_id) || null;
@@ -360,6 +363,9 @@ async function executeAllowedCommand(name, args = {}, context = {}) {
         limit: args.limit,
       });
 
+    case BRIDGE_COMMANDS.JOB_REVIEW_OPEN:
+      return openParkedJobReview(args);
+
     case BRIDGE_COMMANDS.GATES_LIST:
       return listGatesState(args);
 
@@ -487,6 +493,10 @@ async function executeAllowedCommand(name, args = {}, context = {}) {
 
     case BRIDGE_COMMANDS.REVIEW_APPROVE: {
       const reviewJobId = explicitJobIdArg(args);
+      const target = args.orphaned_review;
+      if (target != null && (reviewJobId || workItemIdArg(args) || !target.work_item_id)) {
+        return { ok: false, reason: "invalid_review_target" };
+      }
       const mergePartialWork = args.merge_partial_work === true;
       if (reviewJobId) {
         const resolved = resolveReviewGateJob(reviewJobId);
@@ -516,7 +526,7 @@ async function executeAllowedCommand(name, args = {}, context = {}) {
             ...(note ? { answer_metadata: { operator_note: note } } : {}),
           }, { ...context, allowReviewGateAnswer: true });
         }
-        if (!reviewResult.ok) return reviewResult;
+        if (!reviewResult.ok || reviewResult.pending) return reviewResult;
         const finalized = await finalizeApprovedReview(resolved.workItemId, {
           actor: context.actor || "bridge",
           projectDir: context.projectDir || process.cwd(),
@@ -528,16 +538,19 @@ async function executeAllowedCommand(name, args = {}, context = {}) {
           ? { ...reviewResult, ...finalized, ok: true }
           : { ...finalized, review_job_id: reviewJobId };
       }
-      const wiId = workItemIdArg(args);
+      const wiId = target?.work_item_id ?? workItemIdArg(args);
       if (!wiId) return { ok: false, reason: "invalid_work_item_id" };
-      const approved = approveReview(wiId, {
+      const approve = () => approveReview(wiId, {
         actor: context.actor || "bridge",
         projectDir: context.projectDir || process.cwd(),
         reviewWorkflow: context.reviewWorkflow || null,
         mergePartialWork,
       });
+      const approved = target == null ? approve() : runInTransaction(() =>
+        orphanedReviewIsCurrent(getWorkItem(wiId), target) ? approve() : STALE_ORPHANED_REVIEW);
       if (!approved.ok) return approved;
       return finalizeApprovedReview(wiId, {
+        orphanedReview: target,
         actor: context.actor || "bridge",
         projectDir: context.projectDir || process.cwd(),
         approvalLogged: approved.approval_logged === true,
@@ -548,6 +561,10 @@ async function executeAllowedCommand(name, args = {}, context = {}) {
 
     case BRIDGE_COMMANDS.REVIEW_REJECT: {
       const reviewJobId = explicitJobIdArg(args);
+      const target = args.orphaned_review;
+      if (target != null && (reviewJobId || workItemIdArg(args) || !target.work_item_id)) {
+        return { ok: false, reason: "invalid_review_target" };
+      }
       if (reviewJobId) {
         const resolved = resolveReviewGateJob(reviewJobId);
         if (!resolved.ok) return resolved;
@@ -568,14 +585,15 @@ async function executeAllowedCommand(name, args = {}, context = {}) {
         if (!outcome.acquired) return { ok: false, reason: "merge_in_progress" };
         return withMergeVerificationOutcome(outcome.result, reviewJobId);
       }
-      const wiId = workItemIdArg(args);
+      const wiId = target?.work_item_id ?? workItemIdArg(args);
       if (!wiId) return { ok: false, reason: "invalid_work_item_id" };
       const feedback = String(args.feedback ?? args.reason ?? args.response ?? "").trim();
       if (!feedback) return { ok: false, reason: "missing_feedback" };
       return rejectReview(wiId, {
+        orphanedReview: target,
         actor: context.actor || "bridge",
         reason: feedback,
-        allowBranchWithoutCleanup: args.allow_branch_without_cleanup === true,
+        allowBranchWithoutCleanup: target != null || args.allow_branch_without_cleanup === true,
       });
     }
 
@@ -591,7 +609,7 @@ async function executeAllowedCommand(name, args = {}, context = {}) {
  * additive `run` field (minor protocol revision; clients tolerate it).
  */
 async function maybeKickRunAfterGateResolution(result, context = {}) {
-  if (!result || result.ok === false) return result;
+  if (!result || result.ok === false || result.pending === true) return result;
   // A work-item action (question.answer) reports its own outcome; only an
   // applied answer can have unblocked work.
   if (result.outcome != null && result.outcome !== "accepted") return result;
