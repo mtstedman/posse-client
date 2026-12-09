@@ -4,7 +4,7 @@ import { ToolCatalog } from "../../../../shared/tools/classes/ToolCatalog.js";
 import { OPERATOR_FEEDBACK_DELIVERY_MARKER } from "../../../../catalog/operator-feedback.js";
 import { canonicalAtlasToolUseActionName, formatAtlasToolUseDisplayName } from "../../../../shared/tools/functions/mcp-surface.js";
 import { atlasSummaryHint } from "../../../observability/functions/observations.js";
-import { commandToolText, withCommandToolTargets } from "../../../../shared/tools/functions/command-tool-calls.js";
+import { commandToolCallIsListing, commandToolText, withCommandToolTargets } from "../../../../shared/tools/functions/command-tool-calls.js";
 
 export function truncateToolResultPreservingFeedback(result, maxChars = 100000) {
   const text = String(result ?? "");
@@ -81,6 +81,7 @@ const OBSERVED_TOOL_FORMATTERS = {
   read(rawInput = {}) {
     const input = withCommandToolTargets("read", rawInput);
     const target = input.path || input.file_path || commandToolText(input);
+    if (commandToolCallIsListing(rawInput)) return { target, summary: `List: ${target || "."}` };
     return { target, summary: `Read: ${target || "?"}` };
   },
   write_file(input = {}) {
@@ -89,11 +90,12 @@ const OBSERVED_TOOL_FORMATTERS = {
   edit_file(input = {}) {
     return { target: input.path || "", summary: `Edit: ${input.path || "?"}` };
   },
-  list_files(input = {}) {
-    return { target: input.path || "", summary: `List: ${input.path || "."}` };
-  },
   search(rawInput = {}) {
     const input = withCommandToolTargets("search", rawInput);
+    if (commandToolCallIsListing(rawInput)) {
+      const target = input.path || commandToolText(input);
+      return { target, summary: `List: ${target || "."}` };
+    }
     const pattern = input.pattern || commandToolText(input) || "?";
     return { target: pattern, summary: `Search: "${pattern}"` };
   },

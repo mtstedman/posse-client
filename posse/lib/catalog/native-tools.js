@@ -58,13 +58,21 @@ const COMMAND_TOOL_PARAMETERS = Object.freeze({
   additionalProperties: false,
 });
 
+// Written once: both descriptions end with it.
+const PIPES = "Pipes into head, tail, wc, sort, uniq, cut, tr and grep work; nothing else runs.";
+
+// `read` as a role holds it: reading files, listing directories, or both. A
+// role told about ls can run it, and a role that cannot is not told.
+export function readToolDescription({ read = true, list = true } = {}) {
+  if (!read) return `List a directory with ls, written as in a shell: \`ls -la lib\`. ${PIPES}`;
+  return `Read a file with cat, head, tail or sed -n 'A,Bp',${list ? " or list a directory with ls," : ""} written as in a shell: `
+    + `\`sed -n '120,180p' lib/a.js\`. One file returns its lines numbered. ${PIPES}`;
+}
+
 export const TOOL_READ = {
   type: "function",
   name: "read",
-  description:
-    "Read files with cat, head, tail or sed -n 'A,Bp', written as in a shell: `sed -n '120,180p' lib/a.js`. " +
-    "Reading one file returns its lines numbered. Output can be piped into head, tail, wc, sort, uniq, cut, tr or grep. " +
-    "Paths are relative to the working directory. No shell runs, so no other program is available.",
+  description: readToolDescription(),
   parameters: COMMAND_TOOL_PARAMETERS,
 };
 
@@ -73,8 +81,7 @@ export const TOOL_SEARCH = {
   name: "search",
   description:
     "Search file contents with rg (ripgrep) or grep, written as in a shell: `rg -n 'createJob\\(' lib -g '*.js' | head -20`. " +
-    "Every rg option works; `rg --files -g 'PATTERN'` finds files by name. Output can be piped into head, tail, wc, sort, uniq, cut, tr or another grep. " +
-    "Paths are relative to the working directory. No shell runs, so no other program is available.",
+    "Every rg option works; `rg --files -g 'PATTERN'` finds files by name. " + PIPES,
   parameters: COMMAND_TOOL_PARAMETERS,
 };
 
@@ -2179,9 +2186,10 @@ export const TOOL_WEB_RESEARCH_HANDOFF = {
   },
 };
 
+// The structured listing that `ls` through read or search replaced; issued to no role.
 export const TOOL_LIST_FILES = {
   type: "function",
-  name: "list_files",
+  name: "list_files_archived",
   description:
     "List files in a directory, optionally filtering by name pattern. Returns at most 200 file paths and marks the result when additional matches were truncated.",
   parameters: {

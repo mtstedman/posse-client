@@ -1,7 +1,6 @@
 // Planner-only presentation. Validation and execution remain in the tool catalog.
 export const PLANNER_TOOL_DESCRIPTIONS = Object.freeze({
   "tools.agent_handoff": "Submit the complete plan using the issued task schema.",
-  "tools.list_files": "List up to 200 paths under a directory, optionally by name pattern; marks truncated results.",
   "tools.git_history": "Inspect bounded commits, file changes, or blame context.",
   "tools.get_brief": "Load an available upstream research brief, structured findings, and source manifest.",
   "tools.ack_operator_feedback": "Acknowledge delivered operator feedback after incorporating it into the current work.",

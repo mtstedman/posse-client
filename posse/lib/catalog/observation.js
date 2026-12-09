@@ -125,7 +125,6 @@ export const RESEARCH_EXPLORATION_OBSERVATION_TYPES = Object.freeze([
 export const RESEARCH_NATIVE_EXPLORATION_TOOLS = readonlySet([
   "read",
   "chain_verdict",
-  "list_files",
   "search",
   "git_history",
   "inspect_file",

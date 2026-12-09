@@ -10,7 +10,7 @@ import { finalReviewLogSummary } from "../../assessment/functions/final-review-l
 import { canonicalAtlasToolUseActionName, formatAtlasToolDisplayName } from "../../../shared/tools/functions/mcp-surface.js";
 import { stripHashRefSurfaceSuffix } from "../../../shared/tools/functions/ref-surface.js";
 import { scrubSecretText } from "../../../shared/telemetry/functions/logging/scrub-secret-text.js";
-import { withCommandToolTargets } from "../../../shared/tools/functions/command-tool-calls.js";
+import { commandToolCallIsListing, withCommandToolTargets } from "../../../shared/tools/functions/command-tool-calls.js";
 import { getObservationContext } from "./observation-context.js";
 
 export function normalizedToolOutcome(value, { ok = null, status = "", error = "" } = {}) {
@@ -108,9 +108,11 @@ export function summarizeCatalogToolUse(tool, input = {}, cwdNorm = null, rel = 
   const catalogName = normalizeCatalogToolName(tool);
   const entry = TOOL_CATALOG[catalogName];
   if (!entry || entry.gateTier === "atlas") return null;
-  const spec = entry.observation;
+  let spec = entry.observation;
   if (!spec) throw new Error(`Missing observation spec for deterministic tool ${catalogName}`);
-  // A search or read command names its file or pattern in its words.
+  // A search or read command names its file, directory or pattern in its words;
+  // one that only lists (ls, find) is recorded as a listing.
+  if (spec.listing && commandToolCallIsListing(input)) spec = spec.listing;
   input = withCommandToolTargets(catalogName, input);
 
   if (catalogName === FINAL_REVIEW_TOOL_NAME) {
@@ -180,7 +182,9 @@ export function summarizeCatalogToolUse(tool, input = {}, cwdNorm = null, rel = 
   }
 
   if (spec.format === "list") {
-    const target = rel(_firstInputValue(input, spec.targetKeys || []));
+    const target = rel(_firstInputValue(input, spec.targetKeys || []))
+      // Several listings, or one through a pipe: the command is the target.
+      || (spec.commandKey ? scrubSecretText([].concat(input.commands ?? input[spec.commandKey] ?? []).join("; ")) : "");
     const pattern = _truncate(input.pattern || "", 80);
     if (!target) return null;
     return {

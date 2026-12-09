@@ -43,7 +43,13 @@ const WRITE_TOOL_NAMES = new Set([
 // Tools that fetch external content need the remote web policy's asset
 // fetching grant in addition to their tool-surface issuance.
 const ASSET_FETCH_TOOL_NAMES = new Set(["download_file"]);
-const INTERNAL_DETERMINISTIC_TOOL_NAMES = new Set(["copy_file", "read_file_archived", "search_files_archived"]);
+// Never taken from an issued surface: internal helpers and archived tools
+// (the structured read, search and listing, and the audited chain_read and
+// chain_verdict pair, which keep their names because their observations,
+// ledger and stored rows are keyed on them).
+const INTERNAL_DETERMINISTIC_TOOL_NAMES = new Set([
+  "copy_file", "read_file_archived", "search_files_archived", "list_files_archived", "chain_read", "chain_verdict",
+]);
 const RESEARCHER_ATLAS_LOCKED_GENERIC_TOOLS = new Set([
   "chain_read",
   "chain_verdict",
@@ -97,10 +103,10 @@ function narrowResearcherAtlasLockedAllowlist(toolAllowlist, {
   if (String(role || "").trim().toLowerCase() !== "researcher"
     || atlasAvailable !== true
     || disableSystemTools !== true) return toolAllowlist;
-  toolAllowlist.tools = toolAllowlist.tools.filter(
-    (name) => !RESEARCHER_ATLAS_LOCKED_GENERIC_TOOLS.has(name)
-      && !(researchInvestigation === true && name === "list_files"),
-  );
+  // A dispatched investigation also goes without directory listing: read and
+  // search refuse ls and find for it (commandToolKinds), where list_files was
+  // once dropped here.
+  toolAllowlist.tools = toolAllowlist.tools.filter((name) => !RESEARCHER_ATLAS_LOCKED_GENERIC_TOOLS.has(name));
   return toolAllowlist;
 }
 

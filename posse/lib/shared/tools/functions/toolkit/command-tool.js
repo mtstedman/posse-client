@@ -6,14 +6,17 @@
 //   grep -rn "createJob(" lib --include=*.js | head -20
 //   rg -o 'from "(.*)"' -r '$1' -g '*.ts' | sort | uniq -c | sort -rn | head
 //   sed -n '120,180p' lib/a.js
+//   ls -la lib
 //
 // and no shell ever reads it. MutationPolicy vets the text exactly as it vets
 // the read-only shell (paths, globs, flags that follow links or run programs).
 // Then each command is split into its argument list here: a search runs
 // ripgrep (or grep) directly from that list, a recursive grep is rewritten as
 // the equivalent ripgrep search, and every stage after a pipe is done in
-// process by text-stages.js. `;`, `&&` and `||` between commands behave as in
-// a shell.
+// process by text-stages.js. `ls` and `find` never run as programs either:
+// either tool answers them from the toolkit's own directory walk, on every
+// platform and with every exclusion that walk applies.
+// `;`, `&&` and `||` between commands behave as in a shell.
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -29,7 +32,9 @@ import {
 import { scrubBashSubprocessEnv } from "./bash-executor.js";
 import { grepToRipgrep } from "./grep-to-ripgrep.js";
 import { DETERMINISTIC_READ_FILE_MAX_SIZE_BYTES } from "./path-policy.js";
-import { commandsOf, programName, READ_PROGRAMS, readRequest, readStagePath, SEARCH_PROGRAMS } from "../command-tool-calls.js";
+import {
+  commandsOf, LIST_PROGRAMS, listRequest, programName, READ_PROGRAMS, readRequest, readStagePath, SEARCH_PROGRAMS,
+} from "../command-tool-calls.js";
 import { runTextStage, TEXT_STAGE_NAMES } from "./text-stages.js";
 
 export { commandToolCalls, withCommandToolTargets } from "../command-tool-calls.js";
@@ -45,15 +50,29 @@ const MAX_TIMEOUT_MS = 120_000;
 
 // What to use for a command this tool does not run.
 const ELSEWHERE = {
-  ls: "use list_files",
-  find: "use list_files, or `rg --files -g 'PATTERN'` to find files by name",
-  du: "use list_files",
+  du: "use ls -l",
   git: "use git_history",
   diff: "read both files and compare them",
 };
 
 export const COMMAND_TOOL_SUMMARY = "grep or rg to search and cat, head, tail or sed -n 'A,Bp' to read, "
   + "each optionally piped into head, tail, wc, sort, uniq, cut, tr or grep";
+// Which kind of command a program starts: a search, a read or a listing.
+function kindOf(name) {
+  if (SEARCH_PROGRAMS.has(name)) return "search";
+  if (READ_PROGRAMS.has(name)) return "read";
+  if (LIST_PROGRAMS.has(name)) return "list";
+  return null;
+}
+
+// Why this call does not carry out a kind of command its tool was not issued
+// for, and where that kind goes when the caller knows.
+function kindRefusal(leader, kind, kinds) {
+  if (kinds.elsewhere?.[kind]) return `Error: ${leader} is not run by this tool; ${kinds.elsewhere[kind]}.`;
+  if (kind === "read") return `Error: ${leader} reads a file, and reading files this way is not issued to this role. ${kinds.readElsewhere || "Search with grep or rg instead."}`;
+  if (kind === "search") return `Error: ${leader} searches, and searching this way is not issued to this role. Read a file with cat, head, tail or sed -n 'A,Bp'.`;
+  return `Error: ${leader} lists files, and listing them this way is not issued to this role.`;
+}
 
 // The policy speaks of the shell it was written for.
 function policyErrorText(error) {
@@ -67,9 +86,22 @@ function policyErrorText(error) {
     .replace(/the shell is limited to read-only inspection utilities/g, "this tool only reads");
 }
 
-function unsupportedProgramError(name) {
+function unsupportedProgramError(name, kinds = {}) {
   const elsewhere = ELSEWHERE[name] ? ` For ${name}, ${ELSEWHERE[name]}.` : "";
-  return `Error: ${name || "that command"} is not available here. This tool runs ${COMMAND_TOOL_SUMMARY}.${elsewhere}`;
+  const summary = kinds.read === false && kinds.search === false
+    ? "ls to list a directory, optionally piped into head, tail, wc, sort, uniq, cut, tr or grep"
+    : `${COMMAND_TOOL_SUMMARY}${kinds.list === false ? "" : "; ls lists a directory"}`;
+  return `Error: ${name || "that command"} is not available here. This tool runs ${summary}.${elsewhere}`;
+}
+
+// `ls` or `find` answered by the toolkit's directory walk.
+function runListing(argv, input, context) {
+  const name = programName(argv[0]);
+  if (input != null) return { stdout: "", stderr: `${name} does not read piped input; start the command with it`, status: 2 };
+  const request = listRequest(argv);
+  if (!request || request.error) return { stdout: "", stderr: request?.error || `${name} is not available here`, status: 2 };
+  const listed = context.listEntries(request);
+  return { stdout: String(listed?.stdout || ""), stderr: String(listed?.stderr || ""), status: listed?.status ?? 0, note: listed?.note || "" };
 }
 
 // The commands of one authorized line as pipelines, each with the operator
@@ -116,11 +148,11 @@ function runSearch(argv, input, { cwd, env, timeout, spawnSyncImpl }) {
 
 // A file a stage names. The policy vetted the path when it authorized the
 // command; this reads it as text.
-function vettedTextReader(cwd) {
+function vettedTextReader(cwd, lists) {
   return (name) => {
     const absolute = path.resolve(cwd, name);
     const stat = fs.statSync(absolute);
-    if (stat.isDirectory()) throw new Error("is a directory");
+    if (stat.isDirectory()) throw new Error(lists ? `is a directory; list it with \`ls ${name}\`` : "is a directory");
     if (stat.size > DETERMINISTIC_READ_FILE_MAX_SIZE_BYTES) throw new Error("is larger than 5 MB; read a line range of it instead");
     return fs.readFileSync(absolute, "utf8");
   };
@@ -137,10 +169,14 @@ function runPipeline(pipeline, context) {
   let last = { stdout: "", stderr: "", status: 0 };
   const errors = [];
   let truncated = false;
+  let note = "";
   for (const [index, segment] of pipeline.stages.entries()) {
     const written = shellSubcommandArgv(segment, context.cwd);
     const name = programName(written[0]);
-    if (SEARCH_PROGRAMS.has(name)) {
+    if (LIST_PROGRAMS.has(name)) {
+      last = runListing([name, ...written.slice(1)], input, context);
+      if (last.note) note = last.note;
+    } else if (SEARCH_PROGRAMS.has(name)) {
       last = runSearch(searchArgv(segment, context.cwd, index === 0), input, context);
       if (last.truncated) truncated = true;
     } else {
@@ -149,7 +185,7 @@ function runPipeline(pipeline, context) {
     if (last.stderr) errors.push(last.stderr);
     input = last.stdout;
   }
-  return { stdout: last.stdout, stderr: errors.join("\n"), status: last.status, truncated };
+  return { stdout: last.stdout, stderr: errors.join("\n"), status: last.status, truncated, note };
 }
 
 async function runOne(command, cwd, scopePredicates, options) {
@@ -163,26 +199,27 @@ async function runOne(command, cwd, scopePredicates, options) {
   for (const pipeline of pipelines) {
     for (const segment of pipeline.stages) {
       const name = programName(shellSubcommandArgv(segment, cwd)[0]);
-      if (!SEARCH_PROGRAMS.has(name) && !TEXT_STAGE_NAMES.includes(name)) return unsupportedProgramError(name);
+      if (!kindOf(name) && !TEXT_STAGE_NAMES.includes(name)) return unsupportedProgramError(name, options.kinds);
     }
-    // A role issued only one of the two tools gets only that kind of command.
+    // A tool carries out every kind of command (search, read, listing) its
+    // role was not denied.
     const leader = programName(shellSubcommandArgv(pipeline.stages[0], cwd)[0]);
-    if (READ_PROGRAMS.has(leader) && options.kinds.read === false) {
-      return `Error: ${leader} reads a file, and reading files this way is not issued to this role. ${options.kinds.readElsewhere || "Search with grep or rg instead."}`;
-    }
-    if (SEARCH_PROGRAMS.has(leader) && options.kinds.search === false) {
-      return `Error: ${leader} searches, and searching this way is not issued to this role. Read a file with cat, head, tail or sed -n 'A,Bp'.`;
-    }
+    const kind = kindOf(leader);
+    if (kind === "list" && typeof options.listEntries !== "function") return unsupportedProgramError(leader, { ...options.kinds, list: false });
+    if (kind != null && options.kinds[kind] === false) return kindRefusal(leader, kind, options.kinds);
   }
+  const lists = options.kinds.list !== false && typeof options.listEntries === "function";
   const context = {
     cwd,
     env: scrubBashSubprocessEnv(options.env),
     timeout: options.timeout,
     spawnSyncImpl: options.spawnSyncImpl,
-    readText: vettedTextReader(cwd),
+    readText: vettedTextReader(cwd, lists),
+    listEntries: (request) => options.listEntries(request, cwd, scopePredicates),
   };
   const outputs = [];
   const errors = [];
+  const listingNotes = [];
   let status = 0;
   let truncated = false;
   // Output the file reader returned is bounded by the reader, with its own
@@ -196,6 +233,14 @@ async function runOne(command, cwd, scopePredicates, options) {
       : null;
     if (request) {
       let read;
+      let directory = false;
+      try { directory = lists && fs.statSync(path.resolve(cwd, request.path)).isDirectory(); } catch { directory = false; }
+      if (directory) {
+        status = 1;
+        outputs.push(`Error: ${request.path} is a directory; list it with \`ls ${request.path}\`.\n`);
+        readerOutputs += 1;
+        continue;
+      }
       try {
         if (request.tail != null) {
           // The file reader counts from the top: the last N lines start at total - N + 1.
@@ -219,6 +264,8 @@ async function runOne(command, cwd, scopePredicates, options) {
     const result = runPipeline(pipeline, context);
     status = result.status;
     truncated ||= result.truncated;
+    // Said after the output, so a stage that counts lines never counts it.
+    if (result.note) listingNotes.push(result.note);
     let stdout = result.stdout;
     const leader = programName(first[0]);
     const cap = stdout && READ_PROGRAMS.has(leader) && typeof options.lineCap === "function"
@@ -231,7 +278,7 @@ async function runOne(command, cwd, scopePredicates, options) {
     if (stdout) outputs.push(stdout);
     if (result.stderr) errors.push(result.stderr);
   }
-  const body = [outputs.join("").trimEnd(), errors.join("\n")].filter(Boolean).join("\n");
+  const body = [outputs.join("").trimEnd(), errors.join("\n"), [...new Set(listingNotes)].join("\n")].filter(Boolean).join("\n");
   const notes = truncated ? "\n... (a search produced more than 32 MB; its output was cut before the pipe)" : "";
   // A search that finds nothing exits 1 without an error; that is an answer.
   const failed = status !== 0 && !(status === 1 && errors.length === 0);
@@ -244,15 +291,20 @@ async function runOne(command, cwd, scopePredicates, options) {
  * @param {object} [options]
  * @param {(request: object, cwd: string, scopePredicates: object | null) => string | Promise<string>} [options.readFile]
  *   the file reader a whole-pipeline read is handed to
- * @param {{search?: boolean, read?: boolean, readElsewhere?: string}} [options.kinds]
- *   which kinds of command this tool carries out; both unless one is false
+ * @param {{search?: boolean, read?: boolean, list?: boolean, readElsewhere?: string,
+ *   elsewhere?: {search?: string, read?: string, list?: string}}} [options.kinds]
+ *   which kinds of command this tool carries out: every kind (search, read,
+ *   and a listing with ls or find) that is not false. `elsewhere` says where
+ *   a kind this tool does not carry out goes.
+ * @param {(request: object, cwd: string, scopePredicates: object | null) => {stdout: string, stderr: string, status: number, note?: string}} [options.listEntries]
+ *   the directory walk that answers ls and find (the toolkit's execListEntries)
  * @param {(text: string) => string | Promise<string>} [options.redactOutput]
  *   applied to everything a search or a piped read returns
  * @param {(path: string | null) => number} [options.lineCap]
  *   the most lines a piped read of that file may return; 0 for no limit
  */
 export function createCommandTool({
-  env = process.env, spawnSyncImpl = spawnSync, readFile = null, kinds = {}, redactOutput = null, lineCap = null,
+  env = process.env, spawnSyncImpl = spawnSync, readFile = null, kinds = {}, redactOutput = null, lineCap = null, listEntries = null,
 } = {}) {
   return async function runCommandTool(args = {}, cwd, scopePredicates = null) {
     const commands = commandsOf(args);
@@ -266,6 +318,7 @@ export function createCommandTool({
       kinds,
       redactOutput,
       lineCap,
+      listEntries,
       timeout: Math.min(Number(args.timeout) > 0 ? Number(args.timeout) : DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS),
     };
     const results = [];

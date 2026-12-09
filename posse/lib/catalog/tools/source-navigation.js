@@ -23,6 +23,27 @@ export function atlasReplacesNativeTool(name, role = "") {
     && !atlasNativeToolIsComplementary(name, role);
 }
 
+// Which kinds of command a role's `read` and `search` carry out. Listing (ls,
+// find) rides on whichever of the two the role holds, so each role keeps
+// exactly what it had when listing was a tool of its own:
+// - a planner's dispatched code investigation never listed directories;
+// - on the local surface Atlas replaces file reading and content search for
+//   roles it is not complementary to, and they keep `read` to list with. A
+//   surface Remote issued names the tools it grants, and nothing is withheld
+//   from those here.
+export function commandToolKinds({
+  role = "", atlasAvailable = false, disableSystemTools = false, researchInvestigation = false, localSurface = false,
+} = {}) {
+  const replaced = (name) => localSurface && atlasAvailable && atlasReplacesNativeTool(name, role)
+    // Planners retain exact file access alongside Atlas retrieval.
+    && !(role === "planner" && name === "read");
+  return {
+    read: !replaced("read"),
+    search: !replaced("search"),
+    list: !(role === "researcher" && atlasAvailable && disableSystemTools && researchInvestigation),
+  };
+}
+
 // File-read size policy, in bytes.
 export const READ_FILE_LIMITS = Object.freeze({
   // jsonPath/search/maxBytes reads parse or scan the whole file, so they get a

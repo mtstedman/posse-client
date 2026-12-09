@@ -110,7 +110,7 @@ function normalizeContractShape(contract = {}) {
 }
 
 const EXACT_NAME_EXAMPLE_PREFERENCE = Object.freeze({
-  tools: ["read", "search", "list_files"],
+  tools: ["read", "search"],
   atlas: ["symbol.get", "code.window", "symbol.search"],
 });
 
@@ -273,20 +273,11 @@ export class ToolContract {
         lines.push("- Dev mutation route: unavailable. Do not attempt native apply_patch or shell writes; report the missing issued edit capability.");
       }
     }
-    if (contract.role === "researcher") {
-      const chainRead = toolRenderer.tryRender(TOOL_REFS.tools.chainRead);
-      const chainVerdict = toolRenderer.tryRender(TOOL_REFS.tools.chainVerdict);
+    if (contract.role === "planner") {
       const readFile = toolRenderer.tryRender(TOOL_REFS.tools.readFile);
-      if (chainRead && chainVerdict) {
-        const readFileRule = readFile ? `, not ${readFile}` : "";
-        lines.push(`- Exact-source fallback: use ${chainRead}${readFileRule}. When ATLAS is active, successful ATLAS retrieval is sufficient; use fallback only for exact context still missing. Pair the first page of a new file with ${chainVerdict}; relevant continuation pages inherit that verdict.`);
-      }
-    } else if (contract.role === "planner") {
-      const readFile = toolRenderer.tryRender(TOOL_REFS.tools.readFile);
-      const listFiles = toolRenderer.tryRender(TOOL_REFS.tools.listFiles);
       const searchFiles = toolRenderer.tryRender(TOOL_REFS.tools.searchFiles);
-      if (readFile && listFiles && searchFiles) {
-        lines.push(`- File content path: use ${readFile}/${listFiles}/${searchFiles} for exact missing context.`);
+      if (readFile && searchFiles) {
+        lines.push(`- File content path: use ${readFile}/${searchFiles} for exact missing context.`);
       }
     } else if (contract.role === "assessor") {
       const bash = toolRenderer.tryRender(TOOL_REFS.tools.bash);

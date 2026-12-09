@@ -10,6 +10,17 @@ export function validResourceBinding(binding) {
   return binding && /^[a-f0-9]{64}$/.test(binding.resource_id || '') && binding.file_id === 'payload' && validCorpusFilename(binding.name);
 }
 
+// A picture over the resource size limit is carried by a case as files named <name>_part_1, <name>_part_2, ...
+// The aliases whose files, joined in this order, are the picture an alias stands for: every part when the
+// alias is one of them or the name they share, otherwise the alias alone.
+export function resourcePartAliases(resources, alias) {
+  const base = alias.replace(/_part_\d+$/, ''), prefix = `${base}_part_`;
+  if (alias === base && Object.hasOwn(resources, alias)) return [alias];
+  const parts = Object.keys(resources).filter(name => name.startsWith(prefix) && /^\d+$/.test(name.slice(prefix.length)))
+    .sort((a, b) => Number(a.slice(prefix.length)) - Number(b.slice(prefix.length)));
+  return parts.length > 1 ? parts : [alias];
+}
+
 // Verified payloads, most recent last. Inflating and checksumming an archive is
 // synchronous work on the owner's event loop, and inspection pages, image
 // operations and every run all ask for the same few resources.

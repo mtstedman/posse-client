@@ -31,79 +31,79 @@ agent call. Prefetch support does not remove its callable definition.
 
 ### `artificer`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.agent_handoff`, `tools.bash`, `tools.clean_image`, `tools.compose_sprite_sheet`, `tools.custom_tools`, `tools.download_file`, `tools.edit_file`, `tools.extract_image_text`, `tools.generate_image`, `tools.git_history`, `tools.hash_file`, `tools.inspect_file`, `tools.list_files`, `tools.make_dir`, `tools.move_file`, `tools.prune_artifact_output`, `tools.read`, `tools.read_image_metadata`, `tools.search`, `tools.sub_agent`, `tools.validate_artifact_output`, `tools.write_file`.
+Deterministic: `tools.ack_operator_feedback`, `tools.agent_handoff`, `tools.bash`, `tools.clean_image`, `tools.compose_sprite_sheet`, `tools.custom_tools`, `tools.download_file`, `tools.edit_file`, `tools.extract_image_text`, `tools.generate_image`, `tools.git_history`, `tools.hash_file`, `tools.inspect_file`, `tools.make_dir`, `tools.move_file`, `tools.prune_artifact_output`, `tools.read`, `tools.read_image_metadata`, `tools.search`, `tools.sub_agent`, `tools.validate_artifact_output`, `tools.write_file`.
 
 Atlas: `atlas.traverse_ref`.
 
 ### `assessor`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.agent_handoff`, `tools.bash`, `tools.custom_tools`, `tools.extract_image_text`, `tools.final_review`, `tools.git_history`, `tools.hash_file`, `tools.inspect_environment`, `tools.inspect_file`, `tools.list_files`, `tools.project_db_query`, `tools.read`, `tools.read_image_metadata`, `tools.run_scoped_checks`, `tools.run_unit_test`, `tools.search`, `tools.validate_artifact_output`, `tools.view_image`.
+Deterministic: `tools.ack_operator_feedback`, `tools.agent_handoff`, `tools.bash`, `tools.custom_tools`, `tools.extract_image_text`, `tools.final_review`, `tools.git_history`, `tools.hash_file`, `tools.inspect_environment`, `tools.inspect_file`, `tools.project_db_query`, `tools.read`, `tools.read_image_metadata`, `tools.run_scoped_checks`, `tools.run_unit_test`, `tools.search`, `tools.validate_artifact_output`, `tools.view_image`.
 
 Atlas: `atlas.code.lens`, `atlas.code.skeleton`, `atlas.code.structure`, `atlas.code.survey`, `atlas.code.window`, `atlas.memory.feedback`, `atlas.memory.get`, `atlas.memory.surface`, `atlas.review.analyze`, `atlas.review.delta`, `atlas.review.risk`, `atlas.symbol.callers`, `atlas.symbol.get`, `atlas.symbol.search`, `atlas.traverse_ref`.
 
 ### `dev`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.agent_handoff`, `tools.custom_tools`, `tools.edit_file`, `tools.extract_image_text`, `tools.final_review`, `tools.git_history`, `tools.inspect_environment`, `tools.inspect_file`, `tools.install_dependencies`, `tools.list_files`, `tools.make_dir`, `tools.move_file`, `tools.project_db_query`, `tools.prune_artifact_output`, `tools.read`, `tools.read_image_metadata`, `tools.request_scope`, `tools.run_unit_test`, `tools.search`, `tools.setup_database`, `tools.sub_agent`, `tools.validate_artifact_output`.
+Deterministic: `tools.ack_operator_feedback`, `tools.agent_handoff`, `tools.custom_tools`, `tools.edit_file`, `tools.extract_image_text`, `tools.final_review`, `tools.git_history`, `tools.inspect_environment`, `tools.inspect_file`, `tools.install_dependencies`, `tools.make_dir`, `tools.move_file`, `tools.project_db_query`, `tools.prune_artifact_output`, `tools.read`, `tools.read_image_metadata`, `tools.request_scope`, `tools.run_unit_test`, `tools.search`, `tools.setup_database`, `tools.sub_agent`, `tools.validate_artifact_output`.
 
 Atlas: `atlas.code.lens`, `atlas.code.skeleton`, `atlas.code.structure`, `atlas.code.survey`, `atlas.code.window`, `atlas.memory.feedback`, `atlas.memory.get`, `atlas.memory.surface`, `atlas.symbol.callers`, `atlas.symbol.get`, `atlas.symbol.search`, `atlas.traverse_ref`.
 
 ### `experiment-assessor`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read`, `tools.search`.
+Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.read`, `tools.search`.
 
 Atlas: none.
 
 ### `experiment-corpus-prep`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read`, `tools.search`.
+Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.read`, `tools.search`.
 
 Atlas: none.
 
 ### `experiment-diagnostic`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read`, `tools.search`.
+Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.read`, `tools.search`.
 
 Atlas: none.
 
 ### `experiment-idea`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read`, `tools.search`.
+Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.read`, `tools.search`.
 
 Atlas: none.
 
 ### `experiment-integration`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read`, `tools.search`.
+Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.read`, `tools.search`.
 
 Atlas: none.
 
 ### `experiment-proctor`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read`, `tools.search`.
+Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.read`, `tools.search`.
 
 Atlas: none.
 
 ### `experiment-setup`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read`, `tools.search`.
+Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.read`, `tools.search`.
 
 Atlas: none.
 
 ### `experiment-writer`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.list_files`, `tools.read`, `tools.search`.
+Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.read`, `tools.search`.
 
 Atlas: none.
 
 ### `planner`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.agent_handoff`, `tools.custom_tools`, `tools.dispatch_agent`, `tools.get_brief`, `tools.git_history`, `tools.inspect_environment`, `tools.inspect_file`, `tools.list_files`, `tools.project_db_query`, `tools.read`, `tools.request_clarification`, `tools.run_unit_test`, `tools.search`, `tools.setup_environment`.
+Deterministic: `tools.ack_operator_feedback`, `tools.agent_handoff`, `tools.custom_tools`, `tools.dispatch_agent`, `tools.get_brief`, `tools.git_history`, `tools.inspect_environment`, `tools.inspect_file`, `tools.project_db_query`, `tools.read`, `tools.request_clarification`, `tools.run_unit_test`, `tools.search`, `tools.setup_environment`.
 
 Atlas: `atlas.code.lens`, `atlas.code.skeleton`, `atlas.code.structure`, `atlas.code.survey`, `atlas.memory.feedback`, `atlas.memory.get`, `atlas.memory.surface`, `atlas.symbol.callers`, `atlas.symbol.get`, `atlas.symbol.search`, `atlas.traverse_ref`.
 
 ### `researcher`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.agent_claim`, `tools.agent_handoff`, `tools.chain_read`, `tools.chain_verdict`, `tools.custom_tools`, `tools.dispatch_agent`, `tools.git_history`, `tools.hash_file`, `tools.inspect_file`, `tools.list_files`, `tools.read`, `tools.search`, `tools.sub_agent`, `tools.web_research_handoff`.
+Deterministic: `tools.ack_operator_feedback`, `tools.agent_claim`, `tools.agent_handoff`, `tools.custom_tools`, `tools.dispatch_agent`, `tools.git_history`, `tools.hash_file`, `tools.inspect_file`, `tools.read`, `tools.search`, `tools.sub_agent`, `tools.web_research_handoff`.
 
 Atlas: `atlas.code.lens`, `atlas.code.skeleton`, `atlas.code.structure`, `atlas.code.survey`, `atlas.code.window`, `atlas.fetch_ref`, `atlas.memory.feedback`, `atlas.memory.get`, `atlas.memory.surface`, `atlas.symbol.callers`, `atlas.symbol.get`, `atlas.symbol.search`, `atlas.traverse_ref`.
 
@@ -224,53 +224,6 @@ Execute a supported read-only inspection utility and return stdout+stderr. Suppo
 |---|---|---|---|---|
 | `command` | `string` | Required |  | Shell command to execute |
 | `timeout` | `integer` | Optional | min 1; max 120000 | Timeout in milliseconds. Default: 60000; maximum: 120000. |
-
-### `tools.chain_read`
-
-Remote roles: `researcher`.
-
-| Contract field | Value |
-|---|---|
-| Canonical name | `chain_read` |
-| Tool reference token | `tools.chain_read` |
-| Provider callable name | Resolved from this token against the actual issued surface. |
-| Access | `read` |
-| Batchable input | No |
-| Parallel calls | No |
-| System-prefetch capable | No |
-
-Read exact missing file context through the deterministic fallback. When ATLAS is active, successful ATLAS source retrieval already counts as file-content evidence. This reader covers remaining ATLAS evidence gaps, an unsupported operation, or when ATLAS is unavailable. The first read of a file locks the chain until you classify that file as relevant or irrelevant. Large files may be paged with offset/limit; after the file is tagged relevant, later continuation pages inherit that verdict. Use issued ATLAS retrieval for indexed evidence and withheld ranges when available. A previously relevant file restored from the audit ledger retains its verdict. Optional search/jsonPath/maxBytes uses the same structured extraction as the issued exact-file reader.
-
-| Parameter | Type | Requirement | Constraints | Description |
-|---|---|---|---|---|
-| `jsonPath` | `string` | Optional |  | Dot-separated JSON path to extract from a JSON file. |
-| `limit` | `integer` | Optional |  | Maximum number of lines to read. Default: 2000; researcher reads with Atlas use the issued per-call bounds. |
-| `maxBytes` | `integer` | Optional |  | Maximum bytes to return in structured mode. |
-| `offset` | `integer` | Optional |  | Starting line number, 1-based. Default: 1 |
-| `path` | `string` | Required |  | Path to the file to read (relative to project root). |
-| `search` | `string` | Optional | max length 200 | Case-insensitive regex pattern to search within the selected line range. Unsafe nested-quantifier patterns are treated as literal text; results are capped at 100 matches. |
-| `searchContext` | `integer` | Optional | min 0 | Context lines around each search match in structured mode. Used only with search; default 2. |
-
-### `tools.chain_verdict`
-
-Remote roles: `researcher`.
-
-| Contract field | Value |
-|---|---|
-| Canonical name | `chain_verdict` |
-| Tool reference token | `tools.chain_verdict` |
-| Provider callable name | Resolved from this token against the actual issued surface. |
-| Access | `read` |
-| Batchable input | No |
-| Parallel calls | No |
-| System-prefetch capable | No |
-
-Classify the currently locked file as relevant or irrelevant, unlocking the next file read. Relevant continuation pages inherit that verdict. Mark the file relevant or irrelevant. The classification stays in the local audit ledger for duplicate suppression and research telemetry. ATLAS evidence remains the primary indexed source, and terminal handoff selection remains explicit. Irrelevant files are logged for later read suppression.
-
-| Parameter | Type | Requirement | Constraints | Description |
-|---|---|---|---|---|
-| `summary` | `string` | Conditional | min length 1 | What you found. Required for irrelevant verdicts so later pruning preserves why the file was excluded. |
-| `verdict` | `string` | Required | values "relevant", "irrelevant" | Whether this file is relevant to the research task. |
 
 ### `tools.clean_image`
 
@@ -675,7 +628,7 @@ Remote roles: `artificer`, `assessor`, `dev`, `experiment-assessor`, `experiment
 | Parallel calls | Yes |
 | System-prefetch capable | No |
 
-Inspect git history deterministically (log, show, blame, diff) without shell access. show accepts a commit revision and reports commit changes; it does not return file contents. Revision:path selectors (for example HEAD:src/app.js) are unsupported. Use path to filter history/diffs, and the issued read/chain_read tool or code.window for current source. Historical file blobs are not exposed by this tool.
+Inspect git history deterministically (log, show, blame, diff) without shell access. show accepts a commit revision and reports commit changes; it does not return file contents. Revision:path selectors (for example HEAD:src/app.js) are unsupported. Use path to filter history/diffs, and the issued read tool or code.window for current source. Historical file blobs are not exposed by this tool.
 
 | Parameter | Type | Requirement | Constraints | Description |
 |---|---|---|---|---|
@@ -770,28 +723,6 @@ Request environment-setup approval (Ask by default) to install the dependencies 
 | `manager` | `string` | Optional | values "npm", "pnpm", "yarn", "bun", "composer", "pip", "uv", "poetry", "bundler", "cargo", "go" | Package manager to run. Default: detected from the directory's manifests and lockfiles. |
 | `path` | `string` | Optional |  | Repository-relative package directory; defaults to the job worktree root. |
 | `reason` | `string` | Required | min length 1; max length 1000 |  |
-
-### `tools.list_files`
-
-Remote roles: `artificer`, `assessor`, `dev`, `experiment-assessor`, `experiment-corpus-prep`, `experiment-diagnostic`, `experiment-idea`, `experiment-integration`, `experiment-proctor`, `experiment-setup`, `experiment-writer`, `planner`, `researcher`.
-
-| Contract field | Value |
-|---|---|
-| Canonical name | `list_files` |
-| Tool reference token | `tools.list_files` |
-| Provider callable name | Resolved from this token against the actual issued surface. |
-| Access | `read` |
-| Batchable input | No |
-| Parallel calls | Yes |
-| System-prefetch capable | No |
-
-List files in a directory, optionally filtering by name pattern. Returns at most 200 file paths and marks the result when additional matches were truncated.
-
-| Parameter | Type | Requirement | Constraints | Description |
-|---|---|---|---|---|
-| `directory` | `string` | Optional |  | Directory to list. Default: working directory |
-| `pattern` | `string` | Optional |  | File name pattern filter, e.g. '*.js', '*.ts'. Default: all files |
-| `recursive` | `boolean` | Optional |  | Search subdirectories recursively. Default: true |
 
 ### `tools.make_dir`
 
@@ -962,7 +893,7 @@ Remote roles: `artificer`, `assessor`, `dev`, `experiment-assessor`, `experiment
 | Parallel calls | Yes |
 | System-prefetch capable | No |
 
-Read files with cat, head, tail or sed -n 'A,Bp', written as in a shell: `sed -n '120,180p' lib/a.js`. Reading one file returns its lines numbered. Output can be piped into head, tail, wc, sort, uniq, cut, tr or grep. Paths are relative to the working directory. No shell runs, so no other program is available.
+Read a file with cat, head, tail or sed -n 'A,Bp', or list a directory with ls, written as in a shell: `sed -n '120,180p' lib/a.js`. One file returns its lines numbered. Pipes into head, tail, wc, sort, uniq, cut, tr and grep work; nothing else runs.
 
 | Parameter | Type | Requirement | Constraints | Description |
 |---|---|---|---|---|
@@ -1158,7 +1089,7 @@ Remote roles: `artificer`, `assessor`, `dev`, `experiment-assessor`, `experiment
 | Parallel calls | Yes |
 | System-prefetch capable | No |
 
-Search file contents with rg (ripgrep) or grep, written as in a shell: `rg -n 'createJob\(' lib -g '*.js' \| head -20`. Every rg option works; `rg --files -g 'PATTERN'` finds files by name. Output can be piped into head, tail, wc, sort, uniq, cut, tr or another grep. Paths are relative to the working directory. No shell runs, so no other program is available.
+Search file contents with rg (ripgrep) or grep, written as in a shell: `rg -n 'createJob\(' lib -g '*.js' \| head -20`. Every rg option works; `rg --files -g 'PATTERN'` finds files by name. Pipes into head, tail, wc, sort, uniq, cut, tr and grep work; nothing else runs.
 
 | Parameter | Type | Requirement | Constraints | Description |
 |---|---|---|---|---|

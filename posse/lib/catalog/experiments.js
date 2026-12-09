@@ -30,7 +30,7 @@ export const EXPERIMENT_RUNNER_ROLES = Object.freeze(["coordinator", "writer", "
 export const EXPERIMENT_DIAGNOSTIC_ROLE = "diagnostic";
 export const EXPERIMENT_RUNNER_STATES = Object.freeze({ RUNNING: "running", REVIEW: "awaiting_decision", COMPLETE: "completed", BUDGET: "budget_exhausted", INTERRUPTED: "interrupted", ERROR: "error", CANCELLED: "cancelled" });
 export const EXPERIMENT_NUMERIC_SCORERS = Object.freeze(["absolute_error", "squared_error", "exact_match"]);
-export const EXPERIMENT_SANDBOX_LIMITS = Object.freeze({ cpus: 2, memoryMB: 8192, scratchMB: 4096, defaultScratchMB: 16, wallSeconds: 1800, cases: EXPERIMENT_MAX_CASES, payloadBytes: 1048576, evaluationBytes: 1048576, corpusEvaluationBytes: 8 * 1024 * 1024 });
+export const EXPERIMENT_SANDBOX_LIMITS = Object.freeze({ cpus: 2, memoryMB: 8192, scratchMB: 4096, defaultScratchMB: 16, wallSeconds: 1800, cases: EXPERIMENT_MAX_CASES, payloadBytes: 4 * 1048576, evaluationBytes: 1048576, corpusEvaluationBytes: 8 * 1024 * 1024 });
 export const EXPERIMENT_PAYLOAD_API = Object.freeze({
   protocol: "jsonl.numeric.v1", input: { case_id: "opaque case identifier", input: "JSON value" },
   output: { case_id: "same case identifier", prediction: "finite number" },

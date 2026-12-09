@@ -6,7 +6,6 @@ const RESEARCHER_SCHEMA_DIET_DESCRIPTIONS = Object.freeze({
   "tools.read": "Read a file with cat, head, tail or sed -n 'A,Bp' command lines. With Atlas active, use this only for non-source artifacts, changed source, or the documented Atlas fallback. "
     + `One read returns at most ${ATLAS_RESEARCHER_READ_MAX_LINES} lines of indexed source and ${ATLAS_CHAIN_READ_MAX_LINES} of any other file.`,
   "tools.ack_operator_feedback": "Acknowledge newly delivered operator feedback after incorporating it into the current work.",
-  "tools.list_files": "List up to 200 paths under a directory, optionally by name pattern.",
   "tools.search": "Search repository text with rg or grep command lines; output can be piped into head, tail, wc, sort, uniq, cut, tr or grep.",
   "tools.git_history": "Inspect bounded repository history for commits, file changes, or blame context.",
   "tools.inspect_file": "Inspect one file's bounded metadata or content without mutation.",
@@ -14,9 +13,13 @@ const RESEARCHER_SCHEMA_DIET_DESCRIPTIONS = Object.freeze({
 
 });
 
-export function applyResearcherSchemaDiet(tool, { preserveDescription = false } = {}) {
+// `lists`: this researcher's read also lists directories (a dispatched
+// investigation's does not), so its description says so.
+export function applyResearcherSchemaDiet(tool, { preserveDescription = false, lists = false } = {}) {
   const normalizedName = String(tool?.name || "");
-  const compactDescription = RESEARCHER_SCHEMA_DIET_DESCRIPTIONS[normalizedName];
+  const compactDescription = normalizedName === "tools.read" && lists
+    ? RESEARCHER_SCHEMA_DIET_DESCRIPTIONS[normalizedName].replace("command lines.", "command lines, or list a directory with ls.")
+    : RESEARCHER_SCHEMA_DIET_DESCRIPTIONS[normalizedName];
   const { annotations: _annotations, ...withoutAnnotations } = tool;
   const inputSchema = stripAgentSchemaDescriptions(tool.inputSchema);
   // Keep semantic help that JSON types and limits cannot express. The facade

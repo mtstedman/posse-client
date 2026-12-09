@@ -155,6 +155,11 @@ function cloneJson(value) {
 // One authored entry per callable tool. Provider schemas, execution metadata,
 // observations, lazy Atlas discovery, and inventories all project from this
 // catalog; do not add parallel schema or summary dictionaries.
+// How a read or search call that only lists (ls, find) is recorded.
+const COMMAND_LISTING_OBSERVATION = Object.freeze({
+  type: "tool.list", label: "List", format: "list", targetKeys: ["path", "directory", "pattern"], commandKey: "command",
+});
+
 export const TOOL_CATALOG = {
   custom_tools: {
     schema: TOOL_CUSTOM_TOOLS,
@@ -221,19 +226,21 @@ export const TOOL_CATALOG = {
   read: {
     schema: TOOL_READ,
     access: "read",
-    summary: "Read files with cat, head, tail or sed -n line ranges, optionally piped into a text filter.",
-    observation: { type: "tool.read", label: "Read", format: "file", pathKeys: ["file_path", "path"], commandKey: "command", includeRange: true },
+    summary: "Read files with cat, head, tail or sed -n line ranges and list directories with ls, optionally piped into a text filter.",
+    observation: { type: "tool.read", label: "Read", format: "file", pathKeys: ["file_path", "path"], commandKey: "command", includeRange: true, listing: COMMAND_LISTING_OBSERVATION },
   },
   chain_read: {
     schema: TOOL_CHAIN_READ,
     access: "read",
-    summary: "Read exact missing context; the first page is paired with chain_verdict and relevant continuations inherit it.",
+    surfaced: false,
+    summary: "Archived audited read: the first page is paired with chain_verdict and relevant continuations inherit it.",
     observation: { type: "tool.chain_read", label: "ChainRead", format: "file", pathKeys: ["path"], requireTarget: true, pair: "chain_read+chain_verdict" },
   },
   chain_verdict: {
     schema: TOOL_CHAIN_VERDICT,
     access: "read",
-    summary: "Record whether a newly read file was relevant; later pages inherit a relevant verdict.",
+    surfaced: false,
+    summary: "Archived verdict on an audited read; later pages inherit a relevant verdict.",
     observation: { type: "tool.chain_verdict", label: "ChainReview", format: "chain_verdict", pathKeys: ["path"], pair: "chain_read+chain_verdict" },
   },
   pull_brief: {
@@ -285,10 +292,11 @@ export const TOOL_CATALOG = {
     summary: "Run a single SQL statement against the project's configured application database.",
     observation: { type: "tool.project_db_query", label: "ProjectDbQuery", format: "generic", targetKeys: ["query"] },
   },
-  list_files: {
+  list_files_archived: {
     schema: TOOL_LIST_FILES,
     access: "read",
-    summary: "List directories and files within the allowed workspace scope.",
+    surfaced: false,
+    summary: "Archived structured file listing that ls through read or search replaced.",
     observation: { type: "tool.list", label: "List", format: "list", targetKeys: ["path", "directory", "pattern"] },
   },
   search_files_archived: {
@@ -302,7 +310,7 @@ export const TOOL_CATALOG = {
     schema: TOOL_SEARCH,
     access: "read",
     summary: "Search file contents with rg or grep command lines, optionally piped into a text filter.",
-    observation: { type: "tool.search", label: "Search", format: "search", targetKeys: ["path", "directory", "file_path"], commandKey: "command" },
+    observation: { type: "tool.search", label: "Search", format: "search", targetKeys: ["path", "directory", "file_path"], commandKey: "command", listing: COMMAND_LISTING_OBSERVATION },
   },
   git_history: {
     schema: TOOL_GIT_HISTORY,
@@ -747,33 +755,23 @@ export function getDeterministicMcpToolNames(role, {
   // always read-only). The MCP gateway's runtimeToolAvailable() hides the tool
   // unless this repo's admin config enables it with a usable grant.
   if (["planner", "dev", "assessor"].includes(role)) tools.push("project_db_query");
-  // The audited read (chain_read then chain_verdict) is the evidence trail of a
-  // researcher working alone without ATLAS. A researcher a planner dispatched
-  // for a bounded investigation reports to that planner, which judges the
-  // findings itself: it reads with the plain reader, and the verdict call no
-  // longer doubles every file it opens.
-  if (role === "researcher" && !atlasAvailable && !researchInvestigation) {
-    const readIdx = tools.indexOf("read");
-    if (readIdx !== -1) tools.splice(readIdx, 1);
-    tools.push("chain_read", "chain_verdict");
-  }
+  // Every researcher reads with the plain reader. The audited read
+  // (chain_read then chain_verdict) is archived: no role is issued it.
   if (atlasAvailable) {
     // Remove redundant source tools from every role's issued surface. Keep
-    // directory browsing available without an ATLAS-first round trip.
+    // directory browsing available without an ATLAS-first round trip: read
+    // stays for it, with file reading withheld where Atlas replaces it
+    // (commandToolKinds), so the role lists with ls and nothing more.
     for (const toolName of ATLAS_REPLACED_NATIVE_TOOLS) {
-      // Planners retain exact file access alongside Atlas retrieval.
-      if (role === "planner" && toolName === "read") continue;
+      if (toolName === "read") continue;
       if (!atlasReplacesNativeTool(toolName, role)) continue;
       const index = tools.indexOf(toolName);
       if (index !== -1) tools.splice(index, 1);
     }
   }
-  if (role === "researcher" && atlasAvailable && disableSystemTools && researchInvestigation) {
-    // Dispatched code researchers start from a focused assignment. Keep
-    // directory discovery available to the normal researcher and planner.
-    const index = tools.indexOf("list_files");
-    if (index !== -1) tools.splice(index, 1);
-  }
+  // A dispatched code researcher starts from a focused assignment: its read
+  // and search carry no directory listing (commandToolKinds). The normal
+  // researcher and the planner keep it.
   if (agentHandoff && ["researcher", "planner", "dev", "artificer", "assessor"].includes(role)) {
     tools.unshift("agent_handoff");
   }

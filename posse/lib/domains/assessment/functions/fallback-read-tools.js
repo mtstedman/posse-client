@@ -2,7 +2,6 @@ const ASSESSOR_FALLBACK_READ_TOOL_KEYS = new Set([
   "tools.read",
   "tools.chain_read",
   "tools.chain_verdict",
-  "tools.list_files",
   "tools.search",
   "tools.git_history",
   "tools.inspect_file",

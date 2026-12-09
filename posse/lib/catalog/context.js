@@ -29,7 +29,7 @@ export const CONTEXT_PRESSURE_THRESHOLDS = Object.freeze({
 export const CONTEXT_BOUNDING_DIGEST_KINDS = Object.freeze([
   "generic",
   "search",
-  "list_files",
+  "list",
   "symbol_card",
   "code_structure",
 ]);
@@ -45,11 +45,11 @@ export const CONTEXT_BOUNDING_POLICIES = Object.freeze({
     tailChars: 1000,
     digest: "search",
   }),
-  list_files: Object.freeze({
+  list: Object.freeze({
     capChars: 6000,
     headChars: 4200,
     tailChars: 800,
-    digest: "list_files",
+    digest: "list",
   }),
   // get_brief is normally compact after markdown/JSON deduplication. Retain a
   // transport-safe first response for pathological research bundles while the

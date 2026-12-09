@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { CORPUS_INSPECTION_FORMATS, CORPUS_INSPECTION_DETAILS, CORPUS_INSPECTION_LIMITS as L } from '../../../catalog/experiment-inspection.js';
-import { readCorpusResource, validResourceBinding } from './corpus-inputs.js';
+import { readCorpusResource, resourcePartAliases, validResourceBinding } from './corpus-inputs.js';
 import { viewImageWithinScope } from '../../../shared/tools/functions/toolkit/view-image.js';
 import { asMcpContentResult } from '../../../shared/tools/functions/mcp-content-result.js';
 import { convertImageFileToPngExplicit, convertImageToJpeg, decodePngToRgba, encodeRgbaToPngAsync, detectImageFormat, readImageDimensions, resolveExplicitImageConverters } from '../../../shared/tools/functions/toolkit/image-codec.js';
@@ -32,15 +32,21 @@ export async function inspectCorpusResource(evaluation, args, { signal, viewImag
   const { case_index: index, alias, format, offset = 0, region, detail } = args;
   if (!Number.isInteger(index) || index < 0 || index >= evaluation.cases.length || !CORPUS_INSPECTION_FORMATS.includes(format)
     || !Number.isInteger(offset) || offset < 0 || !/^[a-z][a-z0-9_]{0,63}$/.test(alias || '') || ((region !== undefined || detail !== undefined) && format !== 'image')) throw new Error('Invalid corpus inspection.');
-  const item = evaluation.cases[index], binding = Object.hasOwn(item.resources, alias) && item.resources[alias];
-  if (!validResourceBinding(binding)) throw new Error('Unknown corpus resource alias.');
-  const resource = evaluation.resources[binding.resource_id];
-  if (!resource || resource.manifest?.resource_id !== binding.resource_id) throw new Error('Missing corpus resource.');
+  // An image carried as several files is shown as the one picture they make; text and hex show the named file.
+  const item = evaluation.cases[index], names = format === 'image' ? resourcePartAliases(item.resources, alias) : [alias];
+  const bindings = names.map(name => Object.hasOwn(item.resources, name) && item.resources[name]);
+  if (bindings.some(binding => !validResourceBinding(binding))) throw new Error('Unknown corpus resource alias.');
+  const resources = bindings.map(binding => evaluation.resources[binding.resource_id]);
+  if (resources.some((resource, part) => !resource || resource.manifest?.resource_id !== bindings[part].resource_id)) throw new Error('Missing corpus resource.');
   let bytes;
-  try { bytes = await readCorpusResource(resource); } catch { throw new Error('Corpus resource is unavailable or failed integrity checks.'); }
+  try {
+    const parts = [];
+    for (const resource of resources) parts.push(await readCorpusResource(resource));
+    bytes = parts.length === 1 ? parts[0] : Buffer.concat(parts);
+  } catch { throw new Error('Corpus resource is unavailable or failed integrity checks.'); }
   signal?.throwIfAborted();
   if (offset > bytes.length || (format === 'image' && offset !== 0)) throw new Error('Invalid resource offset.');
-  const result = { case_index: index, alias, bytes: bytes.length };
+  const result = { case_index: index, alias, bytes: bytes.length, ...(names.length > 1 ? { joined_parts: names } : {}) };
   if (format !== 'image') {
     const end = Math.min(bytes.length, offset + (format === 'hex' ? L.hexBytes : L.textBytes));
     return { result: { ...result, format, offset, content: bytes.subarray(offset, end).toString(format === 'hex' ? 'hex' : 'utf8'), next_offset: end < bytes.length ? end : null }, images: [] };

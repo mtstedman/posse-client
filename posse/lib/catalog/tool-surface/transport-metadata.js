@@ -25,7 +25,7 @@ export const TOOLS_SUITE = [
   { name: "ack_operator_feedback", mutatesWorktree: false, budgetExempt: true, advertise: ["function", "mcp"] },
   { name: "write_file", mutatesWorktree: true, advertise: ["function", "mcp"] },
   { name: "edit_file", mutatesWorktree: true, advertise: ["function", "mcp"] },
-  { name: "list_files", mutatesWorktree: false, advertise: ["function", "mcp"] },
+  { name: "list_files_archived", mutatesWorktree: false, advertise: [] },
   { name: "search", mutatesWorktree: false, advertise: ["function", "mcp"] },
   { name: "search_files_archived", mutatesWorktree: false, advertise: [] },
   { name: "git_history", mutatesWorktree: false, advertise: ["function", "mcp"] },
@@ -51,8 +51,10 @@ export const TOOLS_SUITE = [
   // don't touch the git working tree; capability is gated by per-repo config.
   { name: "project_db_query", mutatesWorktree: false, advertise: ["function", "mcp"] },
   // Researcher chain-read tools: offered on both transports now.
-  { name: "chain_read", mutatesWorktree: false, advertise: ["function", "mcp"] },
-  { name: "chain_verdict", mutatesWorktree: false, advertise: ["function", "mcp"] },
+  // Archived: the audited read and its verdict. The executors and the ledger
+  // stay registered, and no transport offers them.
+  { name: "chain_read", mutatesWorktree: false, advertise: [] },
+  { name: "chain_verdict", mutatesWorktree: false, advertise: [] },
   // MCP-first mutation/test helpers. Safe read-only checks are also exposed on
   // embedded function transports so OpenAI/Grok do not fall back to bash lint.
   { name: "move_file", mutatesWorktree: true, advertise: ["mcp"] },

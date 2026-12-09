@@ -208,7 +208,7 @@ function nativeExplorationResultHasEvidence(resultText) {
   const text = String(resultText ?? "").trim();
   if (!text) return false;
   if (text.startsWith(NATIVE_DUPLICATE_READ_SUPPRESSED_PREFIX)) return false;
-  return !/^(?:No files found\.|No matches found\.)$/i.test(text);
+  return !/^(?:No files found\.|No matches found\.|\(no output\))$/i.test(text);
 }
 
 export function nativeExplorationResultDigest(resultText) {

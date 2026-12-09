@@ -9,7 +9,7 @@ export const TOOL_GIT_HISTORY = {
     "Inspect git history deterministically (log, show, blame, diff) " +
     "without shell access. show accepts a commit revision and reports commit changes; it does not return file contents. " +
     "Revision:path selectors (for example HEAD:src/app.js) are unsupported. Use path to filter history/diffs, " +
-    "and the issued read/chain_read tool or code.window for current source. Historical file blobs are not exposed by this tool.",
+    "and the issued read tool or code.window for current source. Historical file blobs are not exposed by this tool.",
   parameters: {
     type: "object",
     properties: {

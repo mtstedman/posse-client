@@ -737,7 +737,10 @@ function explicitConverterArgs(converter, format, srcPath, destPath, transform =
   // the output half grey.
   if (converter === "magick" || converter === "convert") {
     // `coder:path[0]` pins the decoder and reads only the first frame.
-    return ["-regard-warnings", `${IMAGEMAGICK_INPUT_CODERS[format]}:${srcPath}[0]`,
+    // A whole JPEG that is only wanted small is decoded at a reduced scale, so one past the size
+    // ImageMagick will open at full scale can still be shown whole.
+    return ["-regard-warnings", ...(format === "jpeg" && maxSide && !region ? ["-define", `jpeg:size=${maxSide * 2}x${maxSide * 2}`] : []),
+      `${IMAGEMAGICK_INPUT_CODERS[format]}:${srcPath}[0]`,
       ...(region ? ["-crop", `${region[2]}x${region[3]}+${region[0]}+${region[1]}`, "+repage"] : []),
       ...(maxSide ? ["-resize", `${maxSide}x${maxSide}>`] : []),
       "-interlace", "none", `PNG32:${destPath}`];

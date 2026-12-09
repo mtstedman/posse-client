@@ -105,7 +105,7 @@ const PROTECTED_AGENT_TOOLS = new Set(["agent_handoff", "sub_agent_next_input"])
 
 // Testing toggle for every issued tool: comma/space-separated names removed
 // from newly minted agent contracts. A plain or `tools.`-prefixed name
-// (read, search, list_files) removes a native tool; a dotted or
+// (read, search) removes a native tool; a dotted or
 // `atlas.`-prefixed name (code.lens, atlas.symbol.get) removes an Atlas action.
 // A `<role>:` prefix (researcher:tools.read) limits the entry to gates
 // minted for that role; unprefixed entries apply to every role. Entries for

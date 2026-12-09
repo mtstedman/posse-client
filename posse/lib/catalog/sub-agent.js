@@ -178,7 +178,6 @@ export const RESEARCH_REPAIR_REASONS = Object.freeze({
 
 export const SUB_AGENT_EVIDENCE_SAFE_NATIVE_TOOLS = Object.freeze([
   "tools.read",
-  "tools.list_files",
   "tools.search",
   "tools.git_history",
   "tools.inspect_file",

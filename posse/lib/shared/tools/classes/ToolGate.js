@@ -6,6 +6,7 @@ import {
   sourceFileVersionForGate,
 } from "../../../domains/integrations/functions/deterministic-mcp/source-file-gate.js";
 import { atlasNestedAction } from "../functions/atlas-nested-action.js";
+import { commandToolCallIsListing } from "../functions/command-tool-calls.js";
 import { ATLAS_GATEWAY_FAMILIES } from "../../../catalog/atlas-tools.js";
 
 export { ATLAS_CHAIN_READ_MAX_LINES } from "../../../domains/integrations/functions/deterministic-mcp/source-file-gate.js";
@@ -224,6 +225,11 @@ export class ToolGate {
 
   checkNativeToolAllowed(toolName, args = {}, { cwd = null } = {}) {
     if (!this.isActive() || !this.isGatedTool(toolName)) {
+      return { allowed: true, reason: "not_gated" };
+    }
+    // A directory listing (ls, find) delivers no source, whichever tool
+    // carries it: it was never gated as a tool of its own.
+    if (commandToolCallIsListing(args)) {
       return { allowed: true, reason: "not_gated" };
     }
     // Text search discovers addresses; it does not deliver a governing body.

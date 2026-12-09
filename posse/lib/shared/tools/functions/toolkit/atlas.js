@@ -324,7 +324,7 @@ export function prepareAtlasDeterministicPayload(action, args = {}, {
   const payload = unified.args;
   const fallbackOnlyNested = nestedFallbackOnlyAction(payload);
   if (ATLAS_FALLBACK_ONLY_ACTIONS.has(normalizedAction) || fallbackOnlyNested) {
-    throw new Error("ATLAS file.read is intentionally not exposed. Use code.window in file mode, its continuation handle, or code.lens for indexed source. Use the issued deterministic read/chain_read tool for exact file content.");
+    throw new Error("ATLAS file.read is intentionally not exposed. Use code.window in file mode, its continuation handle, or code.lens for indexed source. Use the issued deterministic read tool for exact file content.");
   }
   if (payload.repo_id && !payload.repoId) payload.repoId = String(payload.repo_id);
   if (atlasActionSupportsRepoId(normalizedAction)) {

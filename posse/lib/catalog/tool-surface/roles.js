@@ -88,16 +88,16 @@ export const TOOL_ROLE_LIBRARY = Object.freeze({
       // allowWrite:false): read/inspect tools plus project_db_query — whose
       // write capability comes from the projectDbWrite override, not the
       // file-write grant. No file mutation tools on this lane.
-      read: ["ack_operator_feedback", "read", "list_files", "search", "git_history", "inspect_file", "project_db_query", "inspect_environment"],
+      read: ["ack_operator_feedback", "read", "search", "git_history", "inspect_file", "project_db_query", "inspect_environment"],
       // Exact files_to_create are not written ahead of a code dev/fix
       // provider: edit_file creates each one (empty find, whole content as
       // replace). write_file remains registered for artificer output but is
       // not issued on this surface.
-      write: ["ack_operator_feedback", "read", "list_files", "search", "git_history", "inspect_file", "request_scope", "edit_file", "move_file", "make_dir", "prune_artifact_output", "read_image_metadata", "validate_artifact_output", "extract_image_text", "run_unit_test", "project_db_query", "inspect_environment", "install_dependencies", "setup_database"],
+      write: ["ack_operator_feedback", "read", "search", "git_history", "inspect_file", "request_scope", "edit_file", "move_file", "make_dir", "prune_artifact_output", "read_image_metadata", "validate_artifact_output", "extract_image_text", "run_unit_test", "project_db_query", "inspect_environment", "install_dependencies", "setup_database"],
     }),
     artificer: Object.freeze({
       read: ["ack_operator_feedback"],
-      write: ["ack_operator_feedback", "read", "list_files", "search", "git_history", "inspect_file", "hash_file", "write_file", "edit_file", "move_file", "make_dir", "prune_artifact_output", "read_image_metadata", "validate_artifact_output", "clean_image", "compose_sprite_sheet", "extract_image_text", "download_file", "bash"],
+      write: ["ack_operator_feedback", "read", "search", "git_history", "inspect_file", "hash_file", "write_file", "edit_file", "move_file", "make_dir", "prune_artifact_output", "read_image_metadata", "validate_artifact_output", "clean_image", "compose_sprite_sheet", "extract_image_text", "download_file", "bash"],
       imageGeneration: ["generate_image"],
     }),
     // Assessor carries project_db_query on the READ lane so it can verify the
@@ -105,20 +105,20 @@ export const TOOL_ROLE_LIBRARY = Object.freeze({
     // execution capability cap keeps it read-only regardless of the operator
     // grant, and the contract gate drops the tool when no read grant exists.
     assessor: Object.freeze({
-      read: ["ack_operator_feedback", "read", "list_files", "search", "git_history", "inspect_file", "hash_file", "read_image_metadata", "validate_artifact_output", "extract_image_text", "view_image", "run_scoped_checks", "run_unit_test", "bash", "project_db_query", "inspect_environment"],
-      write: ["ack_operator_feedback", "read", "list_files", "search", "git_history", "inspect_file", "hash_file", "read_image_metadata", "validate_artifact_output", "extract_image_text", "view_image", "run_scoped_checks", "run_unit_test", "bash", "project_db_query", "inspect_environment"],
+      read: ["ack_operator_feedback", "read", "search", "git_history", "inspect_file", "hash_file", "read_image_metadata", "validate_artifact_output", "extract_image_text", "view_image", "run_scoped_checks", "run_unit_test", "bash", "project_db_query", "inspect_environment"],
+      write: ["ack_operator_feedback", "read", "search", "git_history", "inspect_file", "hash_file", "read_image_metadata", "validate_artifact_output", "extract_image_text", "view_image", "run_scoped_checks", "run_unit_test", "bash", "project_db_query", "inspect_environment"],
     }),
     researcher: Object.freeze({
-      read: ["ack_operator_feedback", "read", "chain_read", "chain_verdict", "list_files", "search", "git_history", "inspect_file", "hash_file"],
-      write: ["ack_operator_feedback", "read", "chain_read", "chain_verdict", "list_files", "search", "git_history", "inspect_file", "hash_file"],
+      read: ["ack_operator_feedback", "read", "search", "git_history", "inspect_file", "hash_file"],
+      write: ["ack_operator_feedback", "read", "search", "git_history", "inspect_file", "hash_file"],
     }),
     // The planner never gets file-write tools, but it carries project_db_query
     // so it can inspect data while planning and execute a database-only work
     // item itself; the issued capability and operator grant decide whether
     // that is read-only or read/write.
     planner: Object.freeze({
-      read: ["ack_operator_feedback", "get_brief", "read", "list_files", "search", "git_history", "inspect_file", "run_unit_test", "project_db_query", "inspect_environment", "setup_environment", "request_clarification"],
-      write: ["ack_operator_feedback", "get_brief", "read", "list_files", "search", "git_history", "inspect_file", "run_unit_test", "project_db_query", "inspect_environment", "setup_environment", "request_clarification"],
+      read: ["ack_operator_feedback", "get_brief", "read", "search", "git_history", "inspect_file", "run_unit_test", "project_db_query", "inspect_environment", "setup_environment", "request_clarification"],
+      write: ["ack_operator_feedback", "get_brief", "read", "search", "git_history", "inspect_file", "run_unit_test", "project_db_query", "inspect_environment", "setup_environment", "request_clarification"],
     }),
     // Internal one-turn JSON model passes are not Jobs and therefore cannot
     // possess an Agent-bound MCP gate. Their prompts explicitly prohibit tool
@@ -131,12 +131,12 @@ export const TOOL_ROLE_LIBRARY = Object.freeze({
       read: EXPERIMENT_AGENT_READ_TOOLS, write: EXPERIMENT_AGENT_READ_TOOLS,
     })])),
     default: Object.freeze({
-      read: ["read", "list_files", "search", "git_history", "inspect_file", "hash_file"],
-      write: ["read", "list_files", "search", "git_history", "inspect_file", "hash_file", "write_file", "edit_file", "bash"],
+      read: ["read", "search", "git_history", "inspect_file", "hash_file"],
+      write: ["read", "search", "git_history", "inspect_file", "hash_file", "write_file", "edit_file", "bash"],
     }),
   }),
   deterministicMcp: Object.freeze({
-    read: Object.freeze(["ack_operator_feedback", "read", "list_files", "search", "git_history", "inspect_file", "hash_file"]),
+    read: Object.freeze(["ack_operator_feedback", "read", "search", "git_history", "inspect_file", "hash_file"]),
     write: Object.freeze(["request_scope", "write_file", "edit_file", "move_file", "make_dir", "prune_artifact_output"]),
     // Read-only image inspection (dev/artificer/assessor). clean_image and
     // compose_sprite_sheet are mutations gated to artificer separately — keep
@@ -258,7 +258,8 @@ export const TOOL_OBSERVATION_ALIASES = Object.freeze({
   read_file: "read",
   write: "write_file",
   edit: "edit_file",
-  glob: "list_files",
+  glob: "list_files_archived",
+  list_files: "list_files_archived",
   grep: "search",
   search_files: "search",
   shell: "bash",

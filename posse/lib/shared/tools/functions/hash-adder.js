@@ -70,7 +70,7 @@ import { contextForHashRefs, hasHashRefScope, recordHashSurfaceFailure } from ".
 import { boundingPolicyFor, boundedResultSlices, normalizeObjectType, overflowDigest, renderBoundedResult } from "./result-bounding.js";
 import { boundSourceWindowEnvelope, packAdditionalSourceWindows } from "./source-window-budget.js";
 import { AGENT_HANDOFF_CLAIM_CITATION_FIELDS } from "../../../catalog/handoff.js";
-import { withCommandToolTargets } from "./command-tool-calls.js";
+import { commandToolCallIsListing, withCommandToolTargets } from "./command-tool-calls.js";
 
 // Ambient-stamping experiment (2026-07-16) is FLAG-GATED after the run28
 // lesson: changing the stamp floor globally mid-experiment shifted agent
@@ -1494,7 +1494,12 @@ export function appendHashRefIfMajor(toolName, result, {
   if (!hasHashRefScope(hashContext)) return result;
   // A read or search command names its file in its words; source provenance
   // is kept per file, as it was for a path argument.
+  // A call that only lists (ls, find) is bounded as a listing whichever of
+  // read and search carried it.
+  const listing = commandToolCallIsListing(args);
   args = withCommandToolTargets(toolName, args) || {};
+  // A listing is no source read: it is stored and bounded under its own name.
+  if (listing) toolName = "list";
   if (!shouldSurfaceHashRef(toolName, result, { minChars, ambient })) {
     if (typeof result === "string") {
       recordSample(hashContext, toolName, {

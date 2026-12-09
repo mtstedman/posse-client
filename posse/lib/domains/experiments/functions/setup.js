@@ -1,6 +1,7 @@
 import { experimentSetupSchema } from "../../../catalog/experiment-runner.js";
 import { experimentSetupContract as catalogSetupContract } from "../../../catalog/experiment-runner.js";
 import { experimentBudget } from './budget.js';
+import { EXPERIMENT_SANDBOX_LIMITS } from "../../../catalog/experiments.js";
 export function experimentSetupContract() {
   const contract = catalogSetupContract();
   contract.example.budget = experimentBudget();
@@ -25,7 +26,7 @@ export function validateExperimentSetup(setup) {
     if (setup.plan.baseline.mode !== "capture") errors.push("The runner requires baseline capture.");
     try { snapshotFiles(setup.plan, setup.files); } catch (error) { errors.push(error.message); }
   }
-  if (Buffer.byteLength(JSON.stringify(setup) || "") > 524288) errors.push("Setup exceeds 512 KiB.");
+  if (Buffer.byteLength(JSON.stringify(setup) || "") > EXPERIMENT_SANDBOX_LIMITS.payloadBytes + 524288) errors.push("Setup exceeds its size limit (the payload limit plus 512 KiB).");
   return { ok: errors.length === 0, setup_digest: errors.length ? null : experimentDigest(setup), errors,
     summary: errors.length ? null : { objective: setup.plan.objective, max_iterations: setup.plan.max_iterations, acceptance: setup.plan.acceptance || { mode: "human" }, models: setup.models, budget: setup.budget, skills: setup.skills || {}, candidate_checks: setup.candidate_checks || [], integration: setup.integration || null, metrics: setup.plan.metrics, files: setup.plan.files.map(file => file.path) } };
 }

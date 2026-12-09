@@ -12,7 +12,7 @@ export function normalizeObjectType(value) {
 // symbol.search bounding is a transport invariant (atlas_search_result_paging,
 // default on — an explicit "off" is an operator escape hatch, not a baseline):
 // unbounded search results were a primary retained-input regression while the
-// flag defaulted off. search/list_files keep their long-standing
+// flag defaulted off. search/list keep their long-standing
 // unconditional policies.
 const SEARCH_PAGING_POLICY_KEYS = new Set(["symbol.search", "atlas.symbol.search"]);
 
@@ -194,7 +194,7 @@ export function overflowDigest(text, policy, toolName, args = {}) {
     if (args.output_mode) base.output_mode = args.output_mode;
   }
   if (digestKind === "search") return { ...base, ...parseSearchRows(text) };
-  if (digestKind === "list_files") return { ...base, ...listDigest(text) };
+  if (digestKind === "list") return { ...base, ...listDigest(text) };
   if (digestKind === "symbol_card") return { ...base, ...symbolCardDigest(text) };
   if (digestKind === "code_structure") return { ...base, ...codeStructureDigest(text) };
   return { ...base, ...genericDigest(text) };

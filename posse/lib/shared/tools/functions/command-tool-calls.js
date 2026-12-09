@@ -9,6 +9,8 @@ import { sedLineRange } from "./toolkit/text-stages.js";
 
 export const SEARCH_PROGRAMS = new Set(["rg", "grep", "egrep", "fgrep"]);
 export const READ_PROGRAMS = new Set(["cat", "head", "tail", "sed"]);
+// Listings. Either tool carries them out, in process (see listRequest).
+export const LIST_PROGRAMS = new Set(["ls", "find"]);
 
 export function programName(word) {
   return String(word || "").replace(/\\/g, "/").split("/").pop().toLowerCase().replace(/\.exe$/, "");
@@ -95,6 +97,69 @@ export function readStagePath(argv) {
   return files.length === 1 ? files[0] : null;
 }
 
+const LS_FLAGS = "aAl1RFhtrSdp";
+const FIND_TESTS = ["-name", "-iname", "-path", "-type", "-maxdepth", "-mindepth"];
+const LIST_SUPPORTED = {
+  ls: "ls takes -a -A -l -1 -R -F -h -t -r -S -d and paths",
+  find: "find takes starting paths, -name, -iname, -path, -type f|d, -maxdepth and -mindepth",
+};
+
+// An `ls` or `find` command as the listing it asks for, or `{ error }` naming
+// the word this tool does not carry out. Nothing outside the lists above is
+// accepted, so no find action (-exec, -delete) or expression operator is.
+export function listRequest(argv) {
+  const name = programName(argv[0]);
+  const words = argv.slice(1);
+  const unsupported = (word) => ({ error: `${name} ${word} is not supported here: ${LIST_SUPPORTED[name]}.` });
+  if (name === "ls") {
+    const flags = new Set();
+    const paths = [];
+    let operandsOnly = false;
+    for (const word of words) {
+      if (operandsOnly || !word.startsWith("-") || word === "-") { paths.push(word); continue; }
+      if (word === "--") { operandsOnly = true; continue; }
+      if (word === "--all") { flags.add("a"); continue; }
+      if (word === "--almost-all") { flags.add("A"); continue; }
+      if (word === "--recursive") { flags.add("R"); continue; }
+      if (word.startsWith("--") || [...word.slice(1)].some((flag) => !LS_FLAGS.includes(flag))) return unsupported(word);
+      for (const flag of word.slice(1)) flags.add(flag);
+    }
+    return {
+      program: "ls",
+      paths: paths.length > 0 ? paths : ["."],
+      recursive: flags.has("R"),
+      hidden: flags.has("a") || flags.has("A"),
+      long: flags.has("l"),
+      self: flags.has("d"),
+      sort: flags.has("t") ? "time" : flags.has("S") ? "size" : "name",
+      reverse: flags.has("r"),
+    };
+  }
+  if (name !== "find") return null;
+  const request = { program: "find", paths: [], minDepth: 0, maxDepth: Infinity, type: null, tests: [] };
+  let index = 0;
+  while (index < words.length && !words[index].startsWith("-") && words[index] !== "(" && words[index] !== "!") request.paths.push(words[index++]);
+  for (; index < words.length; index += 1) {
+    const word = words[index];
+    // The default action, written out.
+    if (word === "-print") continue;
+    if (!FIND_TESTS.includes(word)) return unsupported(word);
+    const value = words[++index];
+    if (value == null) return { error: `find ${word} needs a value.` };
+    if (word === "-type") {
+      if (value !== "f" && value !== "d") return unsupported(`-type ${value}`);
+      request.type = value;
+    } else if (word === "-maxdepth" || word === "-mindepth") {
+      if (!/^\d+$/.test(value)) return { error: `find ${word} needs a whole number.` };
+      request[word === "-maxdepth" ? "maxDepth" : "minDepth"] = Number(value);
+    } else {
+      request.tests.push({ test: word.slice(1), pattern: value });
+    }
+  }
+  if (request.paths.length === 0) request.paths.push(".");
+  return request;
+}
+
 const SEARCH_VALUE_FLAGS = new Set(["-e", "-f", "-g", "-t", "-T", "-A", "-B", "-C", "-m", "-r", "-M", "-d", "-j",
   "--regexp", "--glob", "--iglob", "--type", "--type-not", "--max-count", "--replace", "--max-depth", "--context",
   "--after-context", "--before-context", "--max-columns", "--sort", "--sortr", "--include", "--exclude", "--exclude-dir"]);
@@ -123,8 +188,9 @@ function searchTarget(argv) {
  * What a `search` or `read` call asks for, one entry per pipeline. A read
  * names its file and, when the whole pipeline is one read, the same line range
  * the file reader takes. A search names its pattern and the paths it searches.
+ * A listing (ls, find) names the paths it lists and the name a find looks for.
  *
- * @returns {Array<{kind: "read"|"search"|"other", command: string, whole?: boolean, path?: string|null,
+ * @returns {Array<{kind: "read"|"search"|"list"|"other", command: string, whole?: boolean, path?: string|null,
  *   offset?: number, limit?: number, tail?: number, pattern?: string, paths?: string[]}>}
  */
 export function commandToolCalls(args = {}) {
@@ -139,6 +205,11 @@ export function commandToolCalls(args = {}) {
         calls.push({ kind: "read", command, whole: Boolean(request), ...(request || { path: readStagePath(first) }) });
       } else if (SEARCH_PROGRAMS.has(name)) {
         calls.push({ kind: "search", command, ...searchTarget(first) });
+      } else if (LIST_PROGRAMS.has(name)) {
+        const request = listRequest(first);
+        const named = request?.tests?.find((entry) => entry.test === "name" || entry.test === "iname" || entry.test === "path");
+        const paths = request?.paths || [];
+        calls.push({ kind: "list", command, paths, ...(paths.length > 0 ? { path: paths[0] } : {}), ...(named ? { pattern: named.pattern } : {}) });
       } else {
         calls.push({ kind: "other", command });
       }
@@ -148,9 +219,9 @@ export function commandToolCalls(args = {}) {
 }
 
 /**
- * The arguments of a `search` or `read` call with the file or pattern its one
- * command names added, under the names the structured tools used (path,
- * offset, limit, pattern). Anything else is returned unchanged.
+ * The arguments of a `search` or `read` call with the file, directory or
+ * pattern its one command names added, under the names the structured tools
+ * used (path, offset, limit, pattern). Anything else is returned unchanged.
  */
 export function withCommandToolTargets(toolName, args) {
   const name = String(toolName || "").replace(/^tools[.:]/, "");
@@ -168,7 +239,15 @@ export function withCommandToolTargets(toolName, args) {
     };
   }
   if (call.kind === "search") return { ...args, pattern: call.pattern, ...(call.path ? { path: call.path } : {}) };
+  if (call.kind === "list") return { ...args, ...(call.path ? { path: call.path } : {}), ...(call.pattern ? { pattern: call.pattern } : {}) };
   return args;
+}
+
+// True when every command of a `search` or `read` call is a listing, so the
+// call is recorded and bounded as one whichever tool carried it.
+export function commandToolCallIsListing(args = {}) {
+  const calls = commandToolCalls(args);
+  return calls.length > 0 && calls.every((call) => call.kind === "list");
 }
 
 // The first command line of a call, for a one-line label.

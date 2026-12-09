@@ -242,7 +242,7 @@ export function unlockGateForDeadAtlasResult(resultText, { scopeKey = null, reas
   const label = gate.atlasLabel || "ATLAS";
   return [
     `[${label} unavailable] Continue with deterministic research tools`,
-    `(read, search, list_files, inspect_file, ...), including for files without prior ${label} discovery.`,
+    `(read, search, inspect_file, ...), including for files without prior ${label} discovery.`,
     `Do not retry ${label} first.`,
   ].join(" ");
 }

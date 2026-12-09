@@ -381,7 +381,7 @@ function buildResearchRetrySalvageBlock(job, ctx = {}) {
 function buildResearchRetryShapeBlock({ atlasActive = false } = {}) {
   const atlasLine = atlasActive
     ? "- Retry shape: make only targeted ATLAS checks needed to validate prior evidence, then final synthesis."
-    : "- Retry shape: ATLAS is not active; make only targeted search/chain_read checks needed to validate prior evidence, then final synthesis.";
+    : "- Retry shape: ATLAS is not active; make only targeted search/read checks needed to validate prior evidence, then final synthesis.";
   return [
     "RESEARCH RETRY SHAPE BREAKER:",
     "- This retry is bounded synthesis, not a fresh open-ended research pass.",

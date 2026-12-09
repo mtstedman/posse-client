@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { IMAGE_TOOLS, IMAGE_OPERATIONS, IMAGE_TOOL_LIMITS as L } from '../../../catalog/experiment-skills.js';
 import { validateToolArguments } from '../../../shared/tools/functions/schema-validation.js';
 import { encodeRgbaToPngAsync, resolveExplicitImageConverters } from '../../../shared/tools/functions/toolkit/image-codec.js';
-import { readCorpusResource, validResourceBinding } from '../functions/corpus-inputs.js';
+import { readCorpusResource, resourcePartAliases, validResourceBinding } from '../functions/corpus-inputs.js';
 import { decodeSkillImage, cutSkillImageRegion, skillImageDecodesWhole } from '../functions/image-decode.js';
 import { applyImageOperation } from '../functions/image-operations.js';
 
@@ -31,12 +31,18 @@ export class ExperimentImageTools {
       return { bytes: artifact.bytes, id: hash(artifact.bytes), root: artifact.root };
     }
     const item = this.evaluation?.cases?.[source.case_index];
-    const binding = item?.resources && Object.hasOwn(item.resources, source.alias) && item.resources[source.alias];
-    if (!validResourceBinding(binding)) throw Error('Unknown corpus image alias. Select an in-scope corpus case.');
-    const resource = this.evaluation.resources[binding.resource_id];
-    if (!resource || resource.manifest?.resource_id !== binding.resource_id) throw Error('Missing corpus resource binding.');
+    // A picture carried as several files is worked on as the one picture they make.
+    const names = item?.resources && typeof source.alias === 'string' ? resourcePartAliases(item.resources, source.alias) : [];
+    const bindings = names.map(name => Object.hasOwn(item.resources, name) && item.resources[name]);
+    if (!bindings.length || bindings.some(binding => !validResourceBinding(binding))) throw Error('Unknown corpus image alias. Select an in-scope corpus case.');
+    const resources = bindings.map(binding => this.evaluation.resources[binding.resource_id]);
+    if (resources.some((resource, part) => !resource || resource.manifest?.resource_id !== bindings[part].resource_id)) throw Error('Missing corpus resource binding.');
     let bytes;
-    try { bytes = await this.load(resource); } catch { throw Error('Corpus image is unavailable or failed integrity checks.'); }
+    try {
+      const parts = [];
+      for (const resource of resources) parts.push(await this.load(resource));
+      bytes = parts.length === 1 ? parts[0] : Buffer.concat(parts);
+    } catch { throw Error('Corpus image is unavailable or failed integrity checks.'); }
     signal?.throwIfAborted();
     // A large image is never decoded whole: the role names the region it wants and only that is cut out.
     const whole = hash(bytes);

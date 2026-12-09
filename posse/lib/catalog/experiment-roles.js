@@ -30,7 +30,7 @@ export const EXPERIMENT_RUNNER_AGENT_ROLES = Object.freeze({
 
 // The local ceiling mirrors Remote's: Node may narrow this, never widen it.
 export const EXPERIMENT_AGENT_READ_TOOLS = Object.freeze([
-  "ack_operator_feedback", "read", "list_files", "search", "git_history", "inspect_file",
+  "ack_operator_feedback", "read", "search", "git_history", "inspect_file",
 ]);
 
 export function isExperimentAgentRole(value) {

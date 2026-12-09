@@ -56,7 +56,7 @@ import { CUSTOM_TOOLS_AGENT_REQUEST_TIMEOUT_MS } from "../../../catalog/custom-t
 import { executeDispatchAgent, submitWebResearchHandoff } from "../../../domains/web-research/classes/WebResearchRuntime.js";
 import { FINAL_REVIEW_REVIEWER_STATUS } from "../../../catalog/final-review.js";
 import { jobWriteActivity } from "../../../domains/scheduler/classes/JobWriteActivity.js";
-import { commandToolCalls, withCommandToolTargets } from "../functions/command-tool-calls.js";
+import { commandToolCallIsListing, commandToolCalls, withCommandToolTargets } from "../functions/command-tool-calls.js";
 import { materializeDisplayedSourceCoverage, numberedReadCoverageHunks, ripgrepRowCoverageHunks, sourceCoverageIsSuppressive, prepareSourceCoverage, sourceCoverageOwnerForSession, suppressCoveredSourceInterval } from "../../../domains/research/functions/owner-source-admission.js";
 import { observeAtlasRequest } from "../functions/atlas-request-observation.js";
 import { isSymbolGetBatch, planSymbolGetBatch, combineSymbolGetBatchResults, symbolGetBatchLabels } from "../../../domains/atlas/functions/v2/retrieval/symbol-get-batch.js";
@@ -2789,7 +2789,8 @@ export class PersistentMcpOwner {
         // A search hit inside a declaration names it, and a repository-wide
         // search for one defined name says where it is defined and how many
         // indexed callers it has, so the next step can go through the index.
-        if (requested.suite === "tools" && requested.name === "search" && mcpToolCallSuccess(response)) {
+        if (requested.suite === "tools" && requested.name === "search" && mcpToolCallSuccess(response)
+          && !commandToolCallIsListing(message?.params?.arguments || {})) {
           const policy = sessionToolPolicy(session);
           response = {
             ...response,

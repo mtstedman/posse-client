@@ -620,6 +620,42 @@ export function createDeterministicToolkit({
     return edited(`File edited: ${displayPath}`);
   }
 
+  const LIST_MAX_ENTRIES = 200;
+
+  // The files and directories under `dir` an agent may see, depth first in
+  // directory order (by name when `sorted`): skipped directories, hidden and
+  // unreadable paths and git-ignored entries are left out, links are neither
+  // listed nor followed, and at most `limit` accepted entries come back.
+  // Every listing the agent gets (list_files_archived, ls, find) is this walk.
+  function collectListing({ cwd, dir, scopePredicates, maxDepth = Infinity, accept, descend = null, limit = LIST_MAX_ENTRIES, sorted = false }) {
+    const entries = [];
+    let truncated = false;
+    const isGitIgnored = isWorkspaceRootIgnoredByGit(dir) ? () => false : makeGitIgnoreChecker(cwd);
+    const walk = (currentDir, depth) => {
+      if (truncated) return;
+      let children;
+      try { children = fs.readdirSync(currentDir, { withFileTypes: true }); } catch { return; }
+      if (sorted) children.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+      for (const child of children) {
+        if (truncated) return;
+        if (skipDirs.has(child.name)) continue;
+        const full = path.join(currentDir, child.name);
+        if (agentHiddenPathReasonForAbsolute(cwd, full)) continue;
+        if (isUnreadablePath(cwd, full, scopePredicates)) continue;
+        if (isGitIgnored(full)) continue;
+        const isDir = child.isDirectory();
+        if (!isDir && !child.isFile()) continue;
+        if (accept({ name: child.name, full, isDir, depth })) {
+          if (entries.length >= limit) { truncated = true; return; }
+          entries.push({ name: child.name, full, isDir, depth });
+        }
+        if (isDir && depth < maxDepth && (!descend || descend({ name: child.name, full, isDir, depth }))) walk(full, depth + 1);
+      }
+    };
+    walk(dir, 1);
+    return { entries, truncated };
+  }
+
   function execListFiles(args, cwd, scopePredicates) {
     let dir;
     try {
@@ -634,59 +670,148 @@ export function createDeterministicToolkit({
     const recursive = args.recursive !== false;
     const pattern = args.pattern || null;
     const globRegex = pattern ? new RegExp("^" + pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$") : null;
-    const results = [];
-    const maxResults = 200;
-    let truncated = false;
-    const isGitIgnored = isWorkspaceRootIgnoredByGit(dir) ? () => false : makeGitIgnoreChecker(cwd);
-
-    function walk(currentDir) {
-      if (truncated) return;
-      let entries;
-      try { entries = fs.readdirSync(currentDir, { withFileTypes: true }); } catch { return; }
-      for (const entry of entries) {
-        if (truncated) return;
-        if (skipDirs.has(entry.name)) continue;
-        const full = path.join(currentDir, entry.name);
-        if (agentHiddenPathReasonForAbsolute(cwd, full)) continue;
-        if (isUnreadablePath(cwd, full, scopePredicates)) continue;
-        if (isGitIgnored(full)) continue;
-        if (entry.isDirectory()) {
-          if (recursive) walk(full);
-        } else if (entry.isFile() && (!globRegex || globRegex.test(entry.name))) {
-          if (results.length >= maxResults) {
-            truncated = true;
-            return;
-          }
-          results.push(toDisplayPath(cwd, full));
-        }
-      }
-    }
-
     try {
-      if (recursive) {
-        walk(dir);
-      } else {
-        const entries = fs.readdirSync(dir, { withFileTypes: true });
-        for (const entry of entries) {
-          if (skipDirs.has(entry.name)) continue;
-          const full = path.join(dir, entry.name);
-          if (agentHiddenPathReasonForAbsolute(cwd, full)) continue;
-          if (isUnreadablePath(cwd, full, scopePredicates)) continue;
-          if (isGitIgnored(full)) continue;
-          if (entry.isFile() && (!globRegex || globRegex.test(entry.name))) {
-            if (results.length >= maxResults) {
-              truncated = true;
-              break;
-            }
-            results.push(toDisplayPath(cwd, full));
-          }
-        }
-      }
-      const output = results.join("\n") || "No files found.";
+      const { entries, truncated } = collectListing({
+        cwd,
+        dir,
+        scopePredicates,
+        maxDepth: recursive ? Infinity : 1,
+        accept: (entry) => !entry.isDir && (!globRegex || globRegex.test(entry.name)),
+      });
+      const output = entries.map((entry) => toDisplayPath(cwd, entry.full)).join("\n") || "No files found.";
       return truncated ? `${output}\n... (truncated after 200 files)` : output;
     } catch (err) {
       return `Error listing files: ${sanitizeAbsolutePathsInText(err.message, cwd)}`;
     }
+  }
+
+  // A shell name pattern (`*`, `?`, `[a-z]`) as a regular expression over a
+  // whole name. In a -path pattern `*` crosses directories, as find's does.
+  function shellPatternRegex(pattern, { ignoreCase = false } = {}) {
+    let source = "";
+    const text = String(pattern);
+    for (let index = 0; index < text.length; index += 1) {
+      const char = text[index];
+      if (char === "*") source += "[\\s\\S]*";
+      else if (char === "?") source += "[\\s\\S]";
+      else if (char === "[") {
+        const close = text.indexOf("]", index + 2);
+        if (close === -1) { source += "\\["; continue; }
+        const body = text.slice(index + 1, close).replace(/\\/g, "\\\\").replace(/^!/, "^");
+        source += `[${body}]`;
+        index = close;
+      } else if (char === "\\" && index + 1 < text.length) source += text[++index].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      else source += char.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+    return new RegExp(`^${source}$`, ignoreCase ? "i" : "");
+  }
+
+  // `ls` and `find`, as command-tool-calls.js parsed them, carried out over
+  // collectListing: no program runs. Returns what the program would print and
+  // exit with; a listing cut at the entry cap says so in `note`.
+  function execListEntries(request, cwd, scopePredicates) {
+    const lines = [];
+    const errors = [];
+    let truncated = false;
+    const resolved = [];
+    for (const requested of request.paths) {
+      try {
+        const target = readPath(cwd, requested, scopePredicates);
+        const hiddenErr = agentHiddenPathError(cwd, target, requested);
+        if (hiddenErr) { errors.push(`${request.program}: ${hiddenErr}`); continue; }
+        const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+        if (!stat || (!stat.isDirectory() && !stat.isFile())) {
+          errors.push(`${request.program}: ${toDisplayPath(cwd, target)}: No such file or directory`);
+          continue;
+        }
+        resolved.push({ requested, target, isDir: stat.isDirectory() });
+      } catch (err) {
+        errors.push(`${request.program}: ${sanitizeAbsolutePathsInText(String(err?.message || err), cwd)}`);
+      }
+    }
+    const room = () => LIST_MAX_ENTRIES - lines.length;
+    try {
+      if (request.program === "find") {
+        const tests = request.tests.map(({ test, pattern }) => ({
+          test,
+          regex: shellPatternRegex(pattern, { ignoreCase: test === "iname" }),
+        }));
+        const matches = (entry) => {
+          if (entry.depth < request.minDepth) return false;
+          if (request.type && (request.type === "d") !== entry.isDir) return false;
+          const shown = toDisplayPath(cwd, entry.full);
+          return tests.every(({ test, regex }) => (test === "path"
+            ? regex.test(shown) || regex.test(`./${shown}`)
+            : regex.test(entry.name)));
+        };
+        for (const { target, isDir } of resolved) {
+          if (truncated) break;
+          const self = { name: path.basename(target), full: target, isDir, depth: 0 };
+          if (matches(self)) {
+            if (room() <= 0) { truncated = true; break; }
+            lines.push(toDisplayPath(cwd, target));
+          }
+          if (!isDir || request.maxDepth < 1) continue;
+          const listing = collectListing({ cwd, dir: target, scopePredicates, maxDepth: request.maxDepth, accept: matches, limit: room(), sorted: true });
+          for (const entry of listing.entries) lines.push(toDisplayPath(cwd, entry.full));
+          truncated ||= listing.truncated;
+        }
+      } else {
+        const needStat = request.long || request.sort !== "name";
+        const describe = (entry, label) => {
+          let stat = null;
+          if (needStat) { try { stat = fs.statSync(entry.full); } catch { stat = null; } }
+          return { ...entry, label: entry.isDir ? `${label}/` : label, size: stat?.size ?? 0, mtimeMs: stat?.mtimeMs ?? 0 };
+        };
+        const order = (rows) => {
+          if (request.sort === "time") rows.sort((left, right) => right.mtimeMs - left.mtimeMs);
+          else if (request.sort === "size") rows.sort((left, right) => right.size - left.size);
+          if (request.reverse) rows.reverse();
+          return rows;
+        };
+        const print = (row) => (request.long
+          ? `${row.isDir ? "d" : "-"} ${String(row.isDir ? "-" : row.size).padStart(10)} ${new Date(row.mtimeMs).toISOString().slice(0, 16).replace("T", " ")} ${row.label}`
+          : row.label);
+        const visible = (entry) => request.hidden || !entry.name.startsWith(".");
+        // Paths named outright (files, or directories under -d) come first, as ls prints them.
+        const named = resolved.filter((entry) => request.self || !entry.isDir);
+        const directories = resolved.filter((entry) => !request.self && entry.isDir);
+        for (const row of order(named.map((entry) => describe({ full: entry.target, isDir: entry.isDir }, entry.requested.replace(/\/+$/, "") || "/")))) {
+          if (room() <= 0) { truncated = true; break; }
+          lines.push(print(row));
+        }
+        for (const { target } of directories) {
+          if (truncated) break;
+          const listing = collectListing({
+            cwd,
+            dir: target,
+            scopePredicates,
+            maxDepth: request.recursive ? Infinity : 1,
+            accept: visible,
+            // A hidden directory's contents stay hidden with it.
+            descend: visible,
+            limit: room(),
+            sorted: true,
+          });
+          truncated ||= listing.truncated;
+          // A recursive listing names each entry by its path, so a line can be
+          // read or searched as it stands; one directory's entries are names.
+          const heading = !request.recursive && (resolved.length > 1 || errors.length > 0);
+          if (heading) lines.push(`${lines.length > 0 ? "\n" : ""}${toDisplayPath(cwd, target)}:`);
+          const rows = listing.entries
+            .map((entry) => describe(entry, request.recursive ? toDisplayPath(cwd, entry.full) : entry.name));
+          for (const row of order(rows)) lines.push(print(row));
+        }
+      }
+    } catch (err) {
+      errors.push(`${request.program}: ${sanitizeAbsolutePathsInText(String(err?.message || err), cwd)}`);
+    }
+    return {
+      stdout: lines.length > 0 ? `${lines.join("\n")}\n` : "",
+      stderr: errors.join("\n"),
+      status: errors.length > 0 ? (request.program === "ls" ? 2 : 1) : 0,
+      note: truncated ? `... (truncated after ${LIST_MAX_ENTRIES} entries; list a narrower path or add a name pattern)` : "",
+    };
   }
 
   // Entries beside a missing path, nearest first. `close` marks a plural,
@@ -2036,7 +2161,8 @@ export function createDeterministicToolkit({
     execReadFile: wrapDeterministicExecutor("read_file", execReadFile),
     execWriteFile: wrapDeterministicExecutor("write_file", execWriteFile),
     execEditFile: wrapDeterministicExecutor("edit_file", execEditFile),
-    execListFiles: wrapDeterministicExecutor("list_files", execListFiles),
+    execListFiles: wrapDeterministicExecutor("list_files_archived", execListFiles),
+    execListEntries,
     execSearchFiles: wrapDeterministicExecutor("search_files", execSearchFiles),
     execGitHistory: wrapDeterministicExecutor(
       "git_history",
