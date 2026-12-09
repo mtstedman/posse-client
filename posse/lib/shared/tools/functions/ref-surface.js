@@ -40,6 +40,48 @@ export function traversalRefSurface(ref, {
   };
 }
 
+// What the model reads. Inside the runtime a ref travels as an object so the
+// stages that build a result can attach what they know about it. By the time
+// a result is delivered, an object holding nothing but `ref` says no more
+// than the handle does, so it is delivered as the handle: `"#6qzs"`, the same
+// string the model passes back. A ref that still carries something (a
+// continuation's kind and range, a non-citable marker) keeps its fields.
+const REF_SURFACE_FIELDS = new Set(["evidence_ref", "traversal_ref"]);
+const REF_SURFACE_LIST_FIELDS = new Set(["evidence_refs", "traversal_refs"]);
+
+function bareRefHandle(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const keys = Object.keys(value);
+  return keys.length === 1 && keys[0] === "ref" && typeof value.ref === "string" && value.ref
+    ? value.ref
+    : null;
+}
+
+// Flattens in place and returns how many refs were flattened.
+export function flattenBareRefSurfaces(value) {
+  if (!value || typeof value !== "object") return 0;
+  let flattened = 0;
+  for (const [key, child] of Array.isArray(value) ? value.entries() : Object.entries(value)) {
+    if (REF_SURFACE_FIELDS.has(key)) {
+      const handle = bareRefHandle(child);
+      if (handle) {
+        value[key] = handle;
+        flattened += 1;
+        continue;
+      }
+    } else if (REF_SURFACE_LIST_FIELDS.has(key) && Array.isArray(child)) {
+      child.forEach((entry, index) => {
+        const handle = bareRefHandle(entry);
+        if (!handle) return;
+        child[index] = handle;
+        flattened += 1;
+      });
+    }
+    flattened += flattenBareRefSurfaces(child);
+  }
+  return flattened;
+}
+
 export function renderEvidenceRefStub({ ref } = {}) {
   const surface = evidenceRefSurface(ref);
   if (!surface) return "";

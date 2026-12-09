@@ -69,7 +69,9 @@ export function parseLeadingJsonValue(text) {
 }
 
 function coveredRecovery(parsed) {
-  const ref = String(parsed?.reaccess?.ref || parsed?.evidence_ref?.ref || parsed?.evidenceRef?.ref || "").trim();
+  // A delivered result carries a bare evidence ref as its handle string.
+  const evidenceRef = typeof parsed?.evidence_ref === "string" ? parsed.evidence_ref : parsed?.evidence_ref?.ref;
+  const ref = String(parsed?.reaccess?.ref || evidenceRef || parsed?.evidenceRef?.ref || "").trim();
   const authorization = String(parsed?.reaccess?.authorization || "").trim();
   if (!ref || !authorization) return null;
   return { traversal_ref: ref, reaccessAuthorization: authorization };

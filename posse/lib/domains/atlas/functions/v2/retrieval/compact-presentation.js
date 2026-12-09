@@ -440,7 +440,8 @@ function compactStructureEdge(edge, scope, handleById, listedIds) {
     // its name and file, so repeating that 64-hex ID on every edge that touches
     // it is duplicated representation. A session handle is short and stays; an
     // endpoint outside the inventory keeps its ID because nothing else holds it.
-    const handle = id ? handleById.get(id) : null;
+    // The caller may already have issued this end a session handle.
+    const handle = textOrNull(edge[`${prefix}SymbolHandle`]) || (id ? handleById.get(id) : null);
     const ref = handle || (id && !listedIds.has(id) ? id : null);
     return {
       ...(ref ? { ref } : {}),

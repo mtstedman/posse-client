@@ -3,7 +3,7 @@
 
 import { COMPACT_RELATIONSHIP_PROJECTION } from "../../../catalog/atlas-presentation.js";
 import { filterToolsListMessage, toolsListError, recordToolsListFailure, recordProviderIssuedToolSurface } from "../functions/mcp-owner-tool-surface.js";
-import { appendSymbolHandles, labelSymbolHandles, researcherStructureExecutorArgs, structureProjection, structureMaxChars, compactResearcherTypedAtlasResult, compactSkeletonOutlineResult, normalizeResearcherTypedAtlasResultFieldNames } from "../functions/mcp-owner-atlas-presentation.js";
+import { appendSymbolHandles, labelSymbolHandles, researcherStructureExecutorArgs, structureProjection, structureMaxChars, compactResearcherTypedAtlasResult, compactSkeletonOutlineResult, normalizeResearcherTypedAtlasResultFieldNames, flattenModelRefSurfaces, deliveredAtlasResultLayout } from "../functions/mcp-owner-atlas-presentation.js";
 import "../functions/ref-surface.js";
 export { __testResearcherStructureExecutorArgs, __testStructureProjection, __testStructureMaxChars } from "../functions/mcp-owner-atlas-presentation.js";
 import { routeResearcherDispatcherCall, noteResearcherTypedTraversalPromotion } from "../functions/mcp-owner-atlas-routing.js";
@@ -59,7 +59,7 @@ import { jobWriteActivity } from "../../../domains/scheduler/classes/JobWriteAct
 import { commandToolCalls, withCommandToolTargets } from "../functions/command-tool-calls.js";
 import { materializeDisplayedSourceCoverage, numberedReadCoverageHunks, ripgrepRowCoverageHunks, sourceCoverageIsSuppressive, prepareSourceCoverage, sourceCoverageOwnerForSession, suppressCoveredSourceInterval } from "../../../domains/research/functions/owner-source-admission.js";
 import { observeAtlasRequest } from "../functions/atlas-request-observation.js";
-import { isSymbolGetBatch, planSymbolGetBatch, combineSymbolGetBatchResults } from "../../../domains/atlas/functions/v2/retrieval/symbol-get-batch.js";
+import { isSymbolGetBatch, planSymbolGetBatch, combineSymbolGetBatchResults, symbolGetBatchLabels } from "../../../domains/atlas/functions/v2/retrieval/symbol-get-batch.js";
 import { observeAtlasExecution } from "../functions/atlas-result-status.js";
 import { roleUsesBoundedRefTraversal } from "../../../catalog/tool-surface/ref-traversal.js";
 import { sourceSelectorFingerprint } from "../../../domains/research/classes/SourceCoverageOwner.js";
@@ -221,9 +221,9 @@ export function __testResetResearchSynthesisPolicySnapshots() {
 }
 
 function projectAtlasModelResult(result, session, toolName, toolArgs = {}) {
-  const projected = normalizeResearcherTypedAtlasResultFieldNames(
+  const projected = flattenModelRefSurfaces(normalizeResearcherTypedAtlasResultFieldNames(
     omitAtlasCacheMetadata(result), session, toolName, toolArgs,
-  );
+  ), toolName, toolArgs);
   const worded = agentSelectorErrorWording(labelSymbolHandles(projected, session), toolName, toolArgs);
   const capped = toolArgs && typeof toolArgs === "object" ? SOFT_CAPPED_ARGUMENTS.get(toolArgs) : null;
   return capped
@@ -1935,6 +1935,13 @@ export class PersistentMcpOwner {
     // Count the final delivered payload once, including native gateway reads,
     // dispatch results and every source block, rather than hash-ref fragments.
     const sendResponse = (response, status, body) => {
+      // The one place a tool result leaves the owner: give it its delivered
+      // layout here, after every stage that assembles or measures it by block.
+      if (message?.method === "tools/call" && body?.message?.result) {
+        body.message.result = deliveredAtlasResultLayout(
+          body.message.result, message.params?.name, message.params?.arguments || {},
+        );
+      }
       sendJson(response, status, body);
       try {
         ContextMeter.forContext(hashRefToolContext(session))?.recordMcpResponse(message.method, body?.message?.result);
@@ -3285,7 +3292,7 @@ export class PersistentMcpOwner {
         reservedPhysicalCalls: () => this._researchCallReservations.get(researchBudgetKey(boot)) };
       const batchResult = appendResearchWorkBudget(
         projectAtlasModelResult(
-          combineSymbolGetBatchResults(responses.map(response => response.result), plan.overflow),
+          combineSymbolGetBatchResults(responses.map(response => response.result), plan.overflow, symbolGetBatchLabels(effectiveToolArgs)),
           args.session,
           "atlas.symbol.get",
           args.toolArgs || {},

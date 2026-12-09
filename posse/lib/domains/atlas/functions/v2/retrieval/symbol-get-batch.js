@@ -19,6 +19,25 @@ export function flattenSharedFileItems(items) {
   });
 }
 
+// What the caller asked for in each batch position, in the caller's own
+// words: the name it sent, or the symbol handle. Each delivered item is
+// labelled with it, so an item is identified by what was requested and not by
+// its position in a list.
+export function symbolGetBatchLabels(args) {
+  const items = args?.symbols != null
+    ? (Array.isArray(args.symbols) ? args.symbols : [])
+    : flattenSharedFileItems(Array.isArray(args?.items) ? args.items : []);
+  return items.slice(0, SYMBOL_GET_BATCH_POLICY.maxItems).map((item) => {
+    if (typeof item === "string") return item.trim() || null;
+    if (!item || typeof item !== "object") return null;
+    const label = item.symbolRef?.name ?? item.name ?? item.symbolHandle ?? item.symbolId ?? null;
+    // A resolved canonical id is not something the caller wrote; the item's
+    // own header already carries its handle.
+    return typeof label === "string" && label.trim() && !/^[0-9a-f]{64}:\d+$/u.test(label.trim())
+      ? label.trim() : null;
+  });
+}
+
 export function planSymbolGetBatch(args, {resolveSymbolId = null, sourcePathForId = null} = {}) {
   const sharedFile = args?.symbols != null;
   const field = sharedFile ? "symbols" : "items";
@@ -145,12 +164,12 @@ function rebaseBatchItems(items, shift) {
   }));
 }
 
-export function combineSymbolGetBatchResults(results, overflow = {}) {
+export function combineSymbolGetBatchResults(results, overflow = {}, labels = []) {
   // One selector with nothing excluded needs no batch envelope: its own header
   // is already the first block, exactly as for an unbatched call.
   if (results.length === 1 && Object.keys(overflow).length === 0) return results[0];
   const content = [{ type: "text", text: "" }];
-  const items = results.map((result) => {
+  const items = results.map((result, position) => {
     const offset = content.length;
     const blocks = Array.isArray(result?.content) ? result.content : [];
     const nestedItems = nestedBatchItems(blocks);
@@ -185,6 +204,7 @@ export function combineSymbolGetBatchResults(results, overflow = {}) {
     // Items keep request order, so their position is the index; only a failed
     // item says so explicitly.
     return {
+      ...(labels[position] ? { selector: labels[position] } : {}),
       ...(isError ? { isError, errorCode: batchItemErrorCode(result) } : {}),
       ...(nestedItems ? { items: rebaseBatchItems(nestedItems, offset - 1) } : {}),
       contentBlocks: Array.from({ length: content.length - offset }, (_, i) => offset + i),
