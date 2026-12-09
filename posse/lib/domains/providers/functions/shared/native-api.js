@@ -100,9 +100,10 @@ export async function callNativeApiAgentTurn(provider, promptText, options = {})
     inputSchema: tool.parameters || tool.input_schema || tool.inputSchema || { type: "object", properties: {} },
   }));
   // A transcript carries the whole conversation, including the latest user
-  // turn, so the flattened prompt is not sent beside it.
+  // turn, so the flattened prompt is not sent beside it; only the caller's
+  // per-request tail follows it.
   const transcript = Array.isArray(options.transcript) && options.transcript.length ? options.transcript : null;
-  const request = buildNativeDispatchRequest(provider, transcript ? "" : promptText, {
+  const request = buildNativeDispatchRequest(provider, transcript ? String(options.transcriptTail || "") : promptText, {
     ...options, role: "preflight", systemPrompt: options.systemPrompt, transcript,
     maxTurns: 1, maxOutputTokens: normalizeMaxOutputTokens(options.maxOutputTokens) || 2048,
     stallTimeoutMs: resolveProviderStallTimeout(options.stallTimeout) * 1000,

@@ -65,6 +65,8 @@ export async function callAgentProvider(providerName, prompt, options = {}) {
       systemPrompt: options.systemPrompt || null,
       tools: options.tools || [],
       transcript,
+      // Per-request text sent after the transcript, outside its cached prefix.
+      transcriptTail: transcript ? String(options.transcriptTail || "") : "",
       reasoningEffort: options.reasoningEffort || (options.tools?.length ? "low" : "medium"),
       promptCache: options.promptCache === true,
       allowToolBatching: options.allowToolBatching === true,

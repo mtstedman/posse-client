@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 
-import { AGENT_SESSION_PATTERN } from "../../../catalog/agent.js";
+import { AGENT_SESSION_PATTERN, AGENT_SESSION_TOOL_HISTORY_MAX_CHARS } from "../../../catalog/agent.js";
 import { agentDefinitionDigest, agentSessionIdleExpired, validateAgentDefinition } from "../../agents/functions/definition.js";
+import { boundConversation, conversationToolCallIds, storableToolExchange } from "../../agents/functions/transcript.js";
 import { demand, digest, matchesGrant } from "../functions/policy.js";
 import { repositoryID } from "../functions/paths.js";
 import { assertRegisteredCapability } from "../functions/registered-trust.js";
@@ -258,7 +259,7 @@ export class AgentSessionRegistry {
     return { session: this.publicSession(session), token, pending, denied: deny === true };
   }
 
-  complete({ session_id, token, reply, tool_calls = [], usage = null }, execution = null) {
+  complete({ session_id, token, reply, tool_calls = [], usage = null, exchange = [] }, execution = null) {
     const session = this.assertTurn(session_id, token);
     this.assertOwnership(session, execution);
     const active = session.active;
@@ -266,8 +267,11 @@ export class AgentSessionRegistry {
       id: active.turn_id, message: active.message, source_message: active.source_message || active.message, idempotency_key: active.idempotency_key || "", reply: String(reply || ""), tool_calls: structuredClone(tool_calls),
       usage: usage ? structuredClone(usage) : null, started_at: active.started_at, completed_at: nowIso(this.now),
     };
-    session.messages.push({ role: "user", content: active.message }, { role: "assistant", content: turn.reply });
-    if (session.messages.length > MAX_MESSAGES) session.messages = session.messages.slice(-MAX_MESSAGES);
+    // The turn's tool requests and results stay in the conversation between
+    // its message and reply, so the next turn sees what this one read and did.
+    const kept = storableToolExchange(exchange, conversationToolCallIds(session.messages), AGENT_SESSION_TOOL_HISTORY_MAX_CHARS);
+    session.messages.push({ role: "user", content: active.message }, ...kept, { role: "assistant", content: turn.reply });
+    session.messages = boundConversation(session.messages, { maxItems: MAX_MESSAGES, maxToolChars: AGENT_SESSION_TOOL_HISTORY_MAX_CHARS });
     session.turns.push(turn); session.status = "idle"; session.active = null; session.pending = null; session.updated_at = turn.completed_at;
     this.store.put(SESSION_KIND, session_id, session);
     return { session: this.publicSession(session), turn };

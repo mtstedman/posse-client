@@ -173,3 +173,94 @@ export function dispatchTranscript(transcript) {
     return { role: "user", text: String(item.content ?? "") };
   });
 }
+
+function isToolExchangeItem(item) {
+  return item?.role === "tool" || (item?.role === "assistant" && Array.isArray(item.tool_calls) && item.tool_calls.length > 0);
+}
+
+/**
+ * The tool requests and results of the turn whose user message sits at
+ * `turnStart`: what a later turn needs to see of this one besides its reply.
+ * Runtime repair exchanges are left out. An exchange larger than `maxChars`
+ * is not sent at all; the turn is then kept as text alone.
+ */
+export function turnToolExchange(messages, turnStart, maxChars = Infinity) {
+  if (!Number.isInteger(turnStart) || turnStart < 0) return [];
+  const exchange = messages.slice(turnStart + 1).filter(isToolExchangeItem);
+  return compactJson(exchange).length > maxChars ? [] : exchange;
+}
+
+/**
+ * A turn's tool exchange as a conversation stores it: every assistant request
+ * answered by exactly its own results, and call ids unique in the whole
+ * conversation, because native APIs reject a transcript that repeats one. A
+ * call id already used (a text-protocol id such as call_1_1 recurs every
+ * turn) is renamed, and that request's provider blocks, which name the old
+ * id, are dropped. A malformed exchange, or one over `maxChars`, stores
+ * nothing.
+ */
+export function storableToolExchange(exchange, usedIds = new Set(), maxChars = Infinity) {
+  if (!Array.isArray(exchange)) return [];
+  const used = new Set(usedIds), stored = [], awaiting = new Map();
+  for (const item of exchange) {
+    if (item?.role === "assistant") {
+      if (awaiting.size || !Array.isArray(item.tool_calls) || !item.tool_calls.length) return [];
+      let renamed = false;
+      const calls = [];
+      for (const call of item.tool_calls) {
+        if (!TOOL_CALL_ID.test(String(call?.id ?? "")) || typeof call.name !== "string" || !call.name
+          || !plainObject(call.arguments) || awaiting.has(call.id)) return [];
+        let id = call.id;
+        for (let n = 2; used.has(id); n++) { id = `${call.id.slice(0, 150)}.${n}`; renamed = true; }
+        used.add(id);
+        awaiting.set(call.id, id);
+        calls.push({ id, name: call.name, arguments: call.arguments });
+      }
+      stored.push({ role: "assistant", content: typeof item.content === "string" ? item.content : "", tool_calls: calls,
+        ...(typeof item.raw === "string" ? { raw: item.raw } : {}),
+        ...(!renamed && plainObject(item.provider_content) ? { provider_content: item.provider_content } : {}) });
+    } else if (item?.role === "tool") {
+      const id = awaiting.get(item.tool_call_id);
+      if (!id || typeof item.name !== "string" || typeof item.content !== "string") return [];
+      awaiting.delete(item.tool_call_id);
+      stored.push({ role: "tool", tool_call_id: id, name: item.name, content: item.content, is_error: item.is_error === true });
+    } else return [];
+  }
+  return awaiting.size || compactJson(stored).length > maxChars ? [] : stored;
+}
+
+/** The tool call ids a stored conversation already uses. */
+export function conversationToolCallIds(messages) {
+  return new Set(messages.flatMap(item => item?.role === "assistant" && Array.isArray(item.tool_calls)
+    ? item.tool_calls.map(call => call.id) : []));
+}
+
+/**
+ * Keeps a stored conversation within its limits. The latest turns keep their
+ * tool exchanges while they fit in `maxToolChars`; from the first turn that
+ * does not fit, older turns keep only their text. Past `maxItems` the oldest
+ * turns are dropped whole, so a request is never parted from its results.
+ */
+export function boundConversation(messages, { maxItems, maxToolChars }) {
+  const keep = messages.map(() => true);
+  let spent = 0, full = false, turnItems = [], turnChars = 0;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    if (isToolExchangeItem(messages[index])) {
+      turnItems.push(index);
+      turnChars += compactJson(messages[index]).length;
+    }
+    if (messages[index]?.role !== "user" && index > 0) continue;
+    if (full || spent + turnChars > maxToolChars) {
+      full = true;
+      for (const item of turnItems) keep[item] = false;
+    } else spent += turnChars;
+    turnItems = []; turnChars = 0;
+  }
+  let kept = messages.filter((_, index) => keep[index]);
+  if (kept.length > maxItems) {
+    kept = kept.slice(-maxItems);
+    const first = kept.findIndex(item => item?.role === "user");
+    kept = first < 0 ? [] : kept.slice(first);
+  }
+  return kept;
+}

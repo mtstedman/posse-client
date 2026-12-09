@@ -11,6 +11,11 @@ export const AGENT_DISPATCH_PROTOCOL_ERROR = "agent_protocol_error";
 export const AGENT_DEFINITION_MAX_BYTES = 256 * 1024;
 export const AGENT_NAME_PATTERN = /^[a-z][a-z0-9._-]{0,63}$/;
 export const AGENT_SESSION_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/;
+// A conversation keeps the tool requests and results of its latest turns, up
+// to this much serialized JSON, so a later turn sees what earlier ones read
+// and did. Older turns keep only their text. Bounded by the owner's 1 MiB
+// request limit, which a turn's exchange crosses on completion.
+export const AGENT_SESSION_TOOL_HISTORY_MAX_CHARS = 160_000;
 // `general` is accepted as a legacy on-disk value. New definitions default to
 // sandbox and make broader host reach explicit.
 export const AGENT_SCOPE_KINDS = Object.freeze(["sandbox", "folder", "repository", "global", "general"]);

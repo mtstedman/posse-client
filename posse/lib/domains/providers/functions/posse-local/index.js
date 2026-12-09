@@ -425,7 +425,7 @@ export async function callAgentTurn(promptText, options = {}) {
       .replace("return exactly one JSON object and no explanatory text", "return one JSON object or a JSON array of independent calls, with no explanatory text");
   }
   const transcript = options.transcript?.length ? options.transcript : null;
-  const request = buildNativeDispatchRequest("posse-local", transcript ? "" : promptText, {
+  const request = buildNativeDispatchRequest("posse-local", transcript ? String(options.transcriptTail || "") : promptText, {
     ...options, modelName, role: "preflight", reasoningEffort: "none", transcript,
     systemPrompt: [options.systemPrompt, instructions].filter(Boolean).join("\n\n"),
     maxTurns: 1, maxOutputTokens: Math.min(profile.maxOutputTokens, Number(options.maxOutputTokens) || profile.maxOutputTokens),

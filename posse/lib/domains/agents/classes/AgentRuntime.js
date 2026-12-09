@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { AGENT_TURN_PROTOCOL } from "../../../catalog/agent.js";
+import { AGENT_SESSION_TOOL_HISTORY_MAX_CHARS, AGENT_TURN_PROTOCOL } from "../../../catalog/agent.js";
 import { AutomationOwnerClient, ensureAutomationOwner } from "../../automation/classes/AutomationOwnerClient.js";
 import { estimateBillableTokens, estimateCallCost } from "../../billing/functions/pricing.js";
 import { validateToolArguments } from "../../../shared/tools/functions/schema-validation.js";
@@ -8,7 +8,7 @@ import { agentProviderSuppliesToolProtocol, agentProviderUsesNativeTools, callAg
 import { compileAgentPolicy } from "../functions/remote-policy.js";
 import { resolveAgentWorkingDirectory } from "../functions/scope.js";
 import { parseAgentToolTurn, toolCallFingerprint } from "../functions/tool-turn.js";
-import { dispatchTranscript, renderConversation, toolCallId, toolOutputFailed, toolResultContent } from "../functions/transcript.js";
+import { dispatchTranscript, renderConversation, toolCallId, toolOutputFailed, toolResultContent, turnToolExchange } from "../functions/transcript.js";
 
 // Provider thinking counts against these caps, so they leave room for a plan
 // before its tool calls.
@@ -219,7 +219,7 @@ export class AgentRuntime {
       const effectiveMessage = started.turn_message || turnMessage.trim();
       return await this.continueTurn({
         client, definition, session: started.session, token: started.token, turnID: started.turn_id,
-        messages: [...started.messages, { role: "user", content: effectiveMessage }], tools: started.capabilities,
+        messages: [...started.messages, { role: "user", content: effectiveMessage }], turnStart: started.messages.length, tools: started.capabilities,
         systemPrompt: systemPrompt(compiled.systemPrompt, definition, started.capabilities, resolvedContext,
           { nativeTools: started.capabilities.length > 0 && agentProviderUsesNativeTools(route.provider),
             unbudgeted, providerToolProtocol: agentProviderSuppliesToolProtocol(route.provider), skillInstructions: started.skill_instructions || [] }), route, cwd,
@@ -272,7 +272,7 @@ export class AgentRuntime {
       }
       return await this.continueTurn({
         client, definition: resumed.session.definition || pending.definition, session: resumed.session, token: resumed.token,
-        turnID: pending.turn_id, messages, tools: pending.tools, systemPrompt: pending.system_prompt,
+        turnID: pending.turn_id, messages, turnStart: pending.turn_start, tools: pending.tools, systemPrompt: pending.system_prompt,
         route: pending.route, cwd, usage: usageTotals(pending.usage), toolCalls, executedCalls, toolSummary: null, startedAt: pending.started_at_ms,
         prompt: pending.message, unbudgeted: pending.unbudgeted === true, signal,
       });
@@ -327,21 +327,24 @@ export class AgentRuntime {
       let generated;
       try {
         // The execution record changes on every continuation, so it rides at
-        // the end of the request (after the conversation, in its last user
-        // turn) and the pinned system prompt stays byte-stable for caching.
+        // the end of the request and the pinned system prompt stays
+        // byte-stable for caching. A transcript carries it as trailing text
+        // rather than as its last item: the provider caches the conversation
+        // up to that item, and a prefix ending in the record is one no later
+        // request repeats.
         let prompt = renderConversation(state.messages);
         const transcript = native ? dispatchTranscript(state.messages) : null;
+        let transcriptTail = "";
         if (state.tools?.length) {
-          const record = executionContext(state.toolCalls);
-          prompt += `\n\n${record}`;
-          if (transcript?.length) transcript.push({ role: "user", text: record });
+          transcriptTail = executionContext(state.toolCalls);
+          prompt += `\n\n${transcriptTail}`;
         }
         const providerCall = this.callProvider(state.route.provider, prompt, {
           modelName: state.route.modelName, systemPrompt: state.systemPrompt, promptCache: true, cwd: state.cwd,
           reasoningEffort: state.definition.reasoning_effort, idleSeconds: state.definition.limits.wall_seconds, onActivity, onInactivityWatchdog,
           signal: controller.signal, tools: state.tools, allowToolBatching: canBatchToolCalls(state.tools, state.definition),
           maxOutputTokens: state.maxOutputTokens || (state.tools?.length ? TOOL_TURN_MAX_OUTPUT_TOKENS : undefined),
-          ...(native ? { transcript } : {}),
+          ...(native ? { transcript, transcriptTail } : {}),
         });
         generated = await abortable(providerCall, controller.signal);
       } catch (error) {
@@ -408,7 +411,8 @@ export class AgentRuntime {
           );
           continue;
         }
-        const completed = await state.client.request("agent.turn.complete", { session_id: state.session.id, token: state.token, reply: content, tool_calls: state.toolCalls, usage: state.usage });
+        const completed = await state.client.request("agent.turn.complete", { session_id: state.session.id, token: state.token, reply: content, tool_calls: state.toolCalls, usage: state.usage,
+          exchange: turnToolExchange(state.messages, state.turnStart, AGENT_SESSION_TOOL_HISTORY_MAX_CHARS) });
         return this.envelope(completed.session, state.turnID, "done", content, state.toolCalls, [], state.usage, null, state.toolSummary);
       }
       if (calls.length > TOOL_BATCH_MAX_CALLS || (calls.length > 1 && !canBatchToolCalls(state.tools, state.definition)))
@@ -449,7 +453,7 @@ export class AgentRuntime {
             turn_id: state.turnID, message: state.prompt, started_at_ms: state.startedAt, tool: call.name, input: call.arguments,
             summary: `${call.name}(${JSON.stringify(call.arguments).slice(0, 240)})`, arguments_digest: argumentsDigest,
             expires_at: isoAfter(state.definition.limits.wall_seconds), idempotency_key: idempotencyKey,
-            messages: [...state.messages, { ...request, tool_calls: request.tool_calls.filter(item => item.id === call.id), raw: call.raw }], tools: state.tools,
+            messages: [...state.messages, { ...request, tool_calls: request.tool_calls.filter(item => item.id === call.id), raw: call.raw }], turn_start: state.turnStart, tools: state.tools,
             system_prompt: state.systemPrompt, route: state.route, usage: state.usage, tool_calls: state.toolCalls,
             executed_calls: [...state.executedCalls], definition: state.definition,
           };
@@ -500,7 +504,8 @@ export class AgentRuntime {
       changes ? `I made ${changes} change${changes === 1 ? "" : "s"} before stopping.` : "Nothing was changed.",
       "Ask me to continue, or to take it one part at a time.",
     ].join(" ");
-    const completed = await state.client.request("agent.turn.complete", { session_id: state.session.id, token: state.token, reply, tool_calls: state.toolCalls, usage: state.usage });
+    const completed = await state.client.request("agent.turn.complete", { session_id: state.session.id, token: state.token, reply, tool_calls: state.toolCalls, usage: state.usage,
+      exchange: turnToolExchange(state.messages, state.turnStart, AGENT_SESSION_TOOL_HISTORY_MAX_CHARS) });
     return this.envelope(completed.session, state.turnID, "done", reply, state.toolCalls, [], state.usage, null, state.toolSummary);
   }
 
