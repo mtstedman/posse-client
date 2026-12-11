@@ -17,6 +17,8 @@ import { SqlCapabilityRegistry } from "./SqlCapabilityRegistry.js";
 import { PromptToolRegistry } from "./PromptToolRegistry.js";
 import { RegisteredAgentBridge } from "./RegisteredAgentBridge.js";
 import { AgentExposureRegistry } from "./AgentExposureRegistry.js";
+import { ItemTagRegistry } from "./ItemTagRegistry.js";
+import { ITEM_TAG_KINDS, ITEM_TAG_OPERATIONS } from "../../../catalog/item-tags.js";
 import { verifyMcpOAuthToken, bootConfigFromMcpOAuthClaims } from "../../integrations/functions/deterministic-mcp/oauth-token.js";
 import { automationDbPath, automationSocketPath, registeredAgentSocketPath, registeredAgentGatewayBackendPath, registeredAgentGatewayKeyPath, ensureAutomationOperatorToken, repositoryID } from "../functions/paths.js";
 import { gatewayKey, verifyGatewayFrame } from "../functions/gateway-auth.js";
@@ -46,6 +48,12 @@ export class AutomationOwner {
     this.registered = new RegisteredAgentBridge(this);
     this.experiments = new ExperimentService(this.store, { ...experimentRuntimeConfig(), assertOwner: () => this.service.assertOwner() });
     this.exposures = new AgentExposureRegistry(this);
+    this.tags = new ItemTagRegistry(this.store, {
+      [ITEM_TAG_KINDS.SCRIPT]: () => this.scripts.names(),
+      [ITEM_TAG_KINDS.SQL_CAPABILITY]: () => this.sqlCapabilities.names(),
+      [ITEM_TAG_KINDS.PROMPT_TOOL]: () => this.promptTools.names(),
+      [ITEM_TAG_KINDS.AGENT]: () => this.agentDefinitions.names(),
+    });
     this.socketPath = socketPath; this.operatorToken = operatorToken || ensureAutomationOperatorToken(); this.tickMs = tickMs;
     this.build = build; this.launch = launch;
     this.server = null; this.registeredServer = null; this.gatewayServer = null; this.registeredConnections = new Set(); this.timer = null; this.ownsStore = !store; this.socketFile = null; this.registeredSocketFile = null; this.gatewaySocketFile = null; this.gatewayNonces = new Set(); this.gatewayKey = null;
@@ -224,9 +232,11 @@ export class AutomationOwner {
       case "agent_schedule.run_now": return this.agentSchedules.runNow(args.id);
       case "agent.definition.list": return this.agentDefinitions.list();
       case "agent.definition.get": return this.agentDefinitions.load(args.name);
-      case "agent.definition.create": return this.agentDefinitions.create(args.name);
-      case "agent.definition.save": return this.agentDefinitions.save(args.definition, { create: args.create === true });
-      case "agent.definition.remove": return this.agentDefinitions.remove(args.name);
+      case "agent.definition.create": return this.tags.created(ITEM_TAG_KINDS.AGENT, args.name, () => this.agentDefinitions.create(args.name));
+      case "agent.definition.save": return args.create === true
+        ? this.tags.created(ITEM_TAG_KINDS.AGENT, args.definition?.name, () => this.agentDefinitions.save(args.definition, { create: true }))
+        : this.agentDefinitions.save(args.definition, { create: false });
+      case "agent.definition.remove": return this.tags.removed(ITEM_TAG_KINDS.AGENT, args.name, () => this.agentDefinitions.remove(args.name));
       case "agent.client.create": return this.registered.create(args);
       case "agent.client.rotate": return this.registered.rotate(args.id);
       case "agent.client.extend_exposure": return this.registered.extendForExposure(args.id, args.agent, args.operations, args.context_names);
@@ -245,7 +255,7 @@ export class AutomationOwner {
       }
       case "script.list": return this.scripts.list();
       case "script.show": return this.scripts.show(args.name, { repoPath: args.repo_path });
-      case "script.create": return this.scripts.create(args.spec);
+      case "script.create": return this.tags.created(ITEM_TAG_KINDS.SCRIPT, args.spec?.name, () => this.scripts.create(args.spec));
       case "script.manifest.save": return this.scripts.saveManifest(args.name, args.spec, args.expected_digest);
       case "script.code.get": return this.scripts.code(args.name);
       case "script.code.save": return this.scripts.saveCode(args.name, args.code, args.expected_digest);
@@ -255,13 +265,17 @@ export class AutomationOwner {
       case "script.secret.unset": return this.scripts.unsetSecret(args.tool, args.name);
       case "sql_capability.list": return this.sqlCapabilities.list();
       case "sql_capability.show": return this.sqlCapabilities.status(args.name);
-      case "sql_capability.save": return this.sqlCapabilities.save(args.definition);
+      case "sql_capability.save": return this.tags.created(ITEM_TAG_KINDS.SQL_CAPABILITY, args.definition?.name, () => this.sqlCapabilities.save(args.definition));
       case "sql_capability.test": return this.sqlCapabilities.test(args.name, args.input || {});
       case "sql_capability.grant": return this.sqlCapabilities.grant(args.name, { roles: args.roles });
       case "prompt_tool.list": return this.promptTools.list();
       case "prompt_tool.show": return this.promptTools.status(args.name);
-      case "prompt_tool.save": return this.promptTools.save(args.definition);
-      case "prompt_tool.remove": return this.promptTools.remove(args.name);
+      case "prompt_tool.save": return this.tags.created(ITEM_TAG_KINDS.PROMPT_TOOL, args.definition?.name, () => this.promptTools.save(args.definition));
+      case "prompt_tool.remove": return this.tags.removed(ITEM_TAG_KINDS.PROMPT_TOOL, args.name, () => this.promptTools.remove(args.name));
+      case ITEM_TAG_OPERATIONS.LIST: return this.tags.list(args);
+      case ITEM_TAG_OPERATIONS.SET: return this.tags.set(args.kind, args.name, args.tags);
+      case ITEM_TAG_OPERATIONS.ADD: return this.tags.add(args.kind, args.name, args.tags);
+      case ITEM_TAG_OPERATIONS.REMOVE: return this.tags.remove(args.kind, args.name, args.tags);
       case "script.secret.status": return this.scripts.secretStatus(this.scripts.load(args.tool).manifest);
       case "agent.turn.begin": return this.agents.begin(args);
       case "agent.turn.touch": return this.agents.touch(args);
@@ -328,6 +342,6 @@ function timingSafeEqual(left, right) {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 function safeError(error) {
-  const allowed = new Set(["request_too_large", "response_too_large", "invalid_request", "invalid_trigger", "forbidden", "unauthorized", "ambiguous_grant", "schema_mismatch", "grant_changed", "idempotency_conflict", "agent_request_busy", "agent_session_expired", "receipt_expired", "agent_budget_exceeded", "usage_unknown", "external_outcome_unknown", "draft_not_found", "skill_unavailable", "capability_unavailable", "owner_fenced", "owner_unavailable", "output_conflict", "schedule_attention", "resource_changed", "script_invalid", "script_not_found", "script_changed", "script_timeout", "script_failed", "script_secret_missing", "script_unavailable", "sql_capability_invalid", "sql_capability_not_found", "sql_capability_unavailable", "prompt_tool_invalid", "prompt_tool_not_found", "prompt_tool_result_missing", "prompt_tool_result_unknown", "agent_invalid", "agent_not_found", "agent_changed", "agent_scope_mismatch", "agent_session_invalid", "agent_session_not_found", "agent_session_mismatch", "agent_session_busy", "agent_turn_changed", "agent_confirmation_required", "agent_confirmation_missing", "agent_tool_failed", "experiment_not_found"]);
+  const allowed = new Set(["request_too_large", "response_too_large", "invalid_request", "invalid_trigger", "forbidden", "unauthorized", "ambiguous_grant", "schema_mismatch", "grant_changed", "idempotency_conflict", "agent_request_busy", "agent_session_expired", "receipt_expired", "agent_budget_exceeded", "usage_unknown", "external_outcome_unknown", "draft_not_found", "skill_unavailable", "capability_unavailable", "owner_fenced", "owner_unavailable", "output_conflict", "schedule_attention", "resource_changed", "script_invalid", "script_not_found", "script_changed", "script_timeout", "script_failed", "script_secret_missing", "script_unavailable", "sql_capability_invalid", "sql_capability_not_found", "sql_capability_unavailable", "prompt_tool_invalid", "prompt_tool_not_found", "prompt_tool_result_missing", "prompt_tool_result_unknown", "agent_invalid", "agent_not_found", "agent_changed", "agent_scope_mismatch", "agent_session_invalid", "agent_session_not_found", "agent_session_mismatch", "agent_session_busy", "agent_turn_changed", "agent_confirmation_required", "agent_confirmation_missing", "agent_tool_failed", "experiment_not_found", "tag_invalid"]);
   return { code: allowed.has(error?.code) ? error.code : "automation_error", message: allowed.has(error?.code) ? error.message : "Automation request failed; inspect local diagnostics" };
 }

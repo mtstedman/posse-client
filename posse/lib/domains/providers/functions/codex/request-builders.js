@@ -29,9 +29,8 @@ export function codexBaseInstructionsForRole(role) {
 export function buildCodexDeveloperInstructionRoute({
   promptPrelude = "",
   contractBlock = "",
-  stableContext = "",
 } = {}) {
-  const developerInstructions = [promptPrelude, contractBlock, stableContext]
+  const developerInstructions = [promptPrelude, contractBlock]
     .filter(Boolean).join("\n\n").trim();
   return { developerInstructions: developerInstructions || null };
 }

@@ -87,6 +87,8 @@ export class SqlCapabilityRegistry {
     return this.store.list("sql_capabilities").map(record => this.status(record.definition.name)).sort((a, b) => a.name.localeCompare(b.name));
   }
 
+  names() { return this.store.list("sql_capabilities").map(record => String(record?.definition?.name || "")).filter(Boolean); }
+
   entryFor(definition, definitionDigest) {
     return {
       id: this.entryID(definition.name), source: "sql", kind: "sql", capability: definition.name,

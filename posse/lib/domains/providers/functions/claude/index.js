@@ -25,6 +25,7 @@ import { buildClaudeAtlasAttachmentAsync, buildClaudeNativeMcpAttachmentAsync } 
 import { classifyClaudeCliFailure, __testClassifyClaudeCliFailure } from "./failure-classification.js";
 import { warmOauthSessionAsync } from "./oauth-warmup.js";
 import { buildNativeDispatchRequest, rejectRawCliControlOptions, runNativeDispatch } from "../shared/native-dispatch.js";
+import { leadWithStableContext } from "../shared/cache-layout.js";
 import { providerWebAccessEnabled } from "../shared/tool-policy-settings.js";
 
 export { __testClassifyClaudeCliFailure, getClaudeReadiness, getUsageSummary, isReady, refreshUsageSummary, warmOauthSessionAsync };
@@ -287,11 +288,11 @@ export async function callProvider(promptText, {
       remoteComposed: skipRolePrompt,
       remoteSystemPrompt: remoteSystemPromptText,
     });
-    const stablePromptText = recyclingMode === "resume"
-      ? ""
-      : [contractBlock, stableContext].filter(Boolean).join("\n\n");
+    const stablePromptText = recyclingMode === "resume" ? "" : contractBlock;
     const systemPromptInline = [renderProviderPromptContracts(remoteSystemPromptText, executionContract), stablePromptText].filter(Boolean).join("\n\n");
-    const finalPrompt = promptText;
+    // The per-job stable context leads the user message so the system prompt
+    // is a prefix every fresh session of this role can reuse from the cache.
+    const finalPrompt = recyclingMode === "resume" ? promptText : leadWithStableContext(promptText, stableContext);
 
     if (typeof recordFinalPrompt === "function") {
       recordFinalPrompt(finalPrompt, { systemPrompt: systemPromptInline || null, systemPromptFiles: [] });

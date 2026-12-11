@@ -16,7 +16,7 @@ import { convertImageToPng, convertImageToJpeg, decodePngToRgba, detectImageForm
 import { addAgentHiddenRipgrepGlobs, addRipgrepSkipGlobs, compactRipgrepStderr, formatRipgrepRequirementError, isWorkspaceRootIgnoredByGit, makeGitIgnoreChecker, parseRipgrepJsonMatches, regexPatternNeedsMultiline, resolveRipgrepCommand, ripgrepIncludeGlob } from "./ripgrep.js";
 import { sanitizeAbsolutePathsInText, toDisplayPath } from "../../../format/functions/display-paths.js";
 import { agentHiddenPathError, agentHiddenPathReasonForAbsolute, buildScopePredicates, DETERMINISTIC_READ_FILE_MAX_SIZE_BYTES, isSensitiveEnvFileOrTargetPath, isSensitiveEnvFilePath, isUnreadablePath, realMutationTarget, resolveDeterministicReadableFile, safePath, safeReadPath, splitShellSubcommands } from "./path-policy.js";
-import { realpathExistingPrefix } from "../../../../domains/runtime/functions/fs-safety.js";
+import { isInsideRoot, realpathExistingPrefix } from "../../../../domains/runtime/functions/fs-safety.js";
 import { protectedMutablePathReason, relativePathFromCwd } from "../../../../domains/runtime/functions/protected-paths.js";
 import { createTestExecutionExecutors } from "./test-execution.js";
 import { createObservationWrapper } from "./factory.js";
@@ -622,15 +622,85 @@ export function createDeterministicToolkit({
 
   const LIST_MAX_ENTRIES = 200;
 
+  // Where `absPath` really is, spelled under the workspace root, when every
+  // link on the way resolves and the place is inside the workspace (the root
+  // compared by its own real path, so a root reached through a link counts);
+  // null otherwise: dangling, cyclic, or leading out of the workspace.
+  function workspaceRealPath(cwd, absPath) {
+    let real;
+    let realRoot;
+    try {
+      real = fs.realpathSync.native(absPath);
+      realRoot = fs.realpathSync.native(cwd);
+    } catch {
+      return null;
+    }
+    if (!isInsideRoot(real, realRoot, { followSymlinks: false })) return null;
+    return path.join(path.resolve(cwd), path.relative(realRoot, real));
+  }
+
+  // The target a listing may show for the link at `linkPath`: an existing file
+  // or directory inside the workspace that a path naming it directly could be
+  // read at (not hidden, private, a .env file, or out of scope). Every other
+  // link (dangling, cyclic, leaving the workspace by any route, or aimed at
+  // such a path) gets null: it stays unlisted and its target is never shown.
+  function listableLinkTarget(cwd, linkPath, scopePredicates) {
+    const target = workspaceRealPath(cwd, linkPath);
+    if (!target) return null;
+    if (agentHiddenPathReasonForAbsolute(cwd, target)) return null;
+    if (isUnreadablePath(cwd, target, scopePredicates)) return null;
+    if (isSensitiveEnvFileOrTargetPath(target)) return null;
+    let stat;
+    try { stat = fs.statSync(target); } catch { return null; }
+    if (!stat.isDirectory() && !stat.isFile()) return null;
+    return { target, isDir: stat.isDirectory() };
+  }
+
+  // How a path named to ls, find or list_files is listed, or null when it
+  // lists as missing. A link named outright stands for its listable target.
+  // The walk runs where the entries really are (`walk`), so ignore rules and
+  // checks judge the real place, while output keeps the named spelling.
+  function namedListingRoot(cwd, target, scopePredicates) {
+    const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+    if (!stat) return null;
+    if (stat.isSymbolicLink() && path.resolve(target) !== path.resolve(cwd)) {
+      const link = listableLinkTarget(cwd, target, scopePredicates);
+      return link && { walk: link.target, isDir: link.isDir, link: link.target };
+    }
+    let isDir = stat.isDirectory();
+    if (stat.isSymbolicLink()) {
+      try { isDir = fs.statSync(target).isDirectory(); } catch { return null; }
+    } else if (!isDir && !stat.isFile()) return null;
+    // A path outside the workspace (a linked dependency, another readable
+    // root) is walked as written, as before.
+    return { walk: workspaceRealPath(cwd, target) ?? target, isDir, link: null };
+  }
+
+  // The display path of an entry found walking `root.walk`, spelled under
+  // the path the caller named.
+  function namedDisplayPath(cwd, root, full) {
+    return toDisplayPath(cwd, root.walk === root.target ? full : path.join(root.target, path.relative(root.walk, full)));
+  }
+
   // The files and directories under `dir` an agent may see, depth first in
   // directory order (by name when `sorted`): skipped directories, hidden and
-  // unreadable paths and git-ignored entries are left out, links are neither
-  // listed nor followed, and at most `limit` accepted entries come back.
+  // unreadable paths and git-ignored entries are left out, and at most
+  // `limit` accepted entries come back. A link is listed only when it has a
+  // listable target (see listableLinkTarget), even when the link itself is
+  // git-ignored; its entry carries `link` (that target) and the target's
+  // kind, and the walk never descends through it, so no tree is repeated and
+  // no cycle is followed. Every other link is left out.
   // Every listing the agent gets (list_files_archived, ls, find) is this walk.
   function collectListing({ cwd, dir, scopePredicates, maxDepth = Infinity, accept, descend = null, limit = LIST_MAX_ENTRIES, sorted = false }) {
     const entries = [];
     let truncated = false;
     const isGitIgnored = isWorkspaceRootIgnoredByGit(dir) ? () => false : makeGitIgnoreChecker(cwd);
+    const take = (entry) => {
+      if (!accept(entry)) return true;
+      if (entries.length >= limit) { truncated = true; return false; }
+      entries.push(entry);
+      return true;
+    };
     const walk = (currentDir, depth) => {
       if (truncated) return;
       let children;
@@ -642,13 +712,15 @@ export function createDeterministicToolkit({
         const full = path.join(currentDir, child.name);
         if (agentHiddenPathReasonForAbsolute(cwd, full)) continue;
         if (isUnreadablePath(cwd, full, scopePredicates)) continue;
+        if (child.isSymbolicLink()) {
+          const link = listableLinkTarget(cwd, full, scopePredicates);
+          if (link && !take({ name: child.name, full, isDir: link.isDir, depth, link: link.target })) return;
+          continue;
+        }
         if (isGitIgnored(full)) continue;
         const isDir = child.isDirectory();
         if (!isDir && !child.isFile()) continue;
-        if (accept({ name: child.name, full, isDir, depth })) {
-          if (entries.length >= limit) { truncated = true; return; }
-          entries.push({ name: child.name, full, isDir, depth });
-        }
+        if (!take({ name: child.name, full, isDir, depth })) return;
         if (isDir && depth < maxDepth && (!descend || descend({ name: child.name, full, isDir, depth }))) walk(full, depth + 1);
       }
     };
@@ -658,8 +730,8 @@ export function createDeterministicToolkit({
 
   function execListFiles(args, cwd, scopePredicates) {
     let dir;
+    const requestedDir = args.path ?? args.directory;
     try {
-      const requestedDir = args.path ?? args.directory;
       dir = requestedDir ? readPath(cwd, requestedDir, scopePredicates) : cwd;
       const hiddenErr = agentHiddenPathError(cwd, dir, requestedDir || ".");
       if (hiddenErr) return `Error: ${hiddenErr}`;
@@ -667,18 +739,21 @@ export function createDeterministicToolkit({
       return `Error: ${err.message}`;
     }
     if (!fs.existsSync(dir)) return `Error: Directory not found: ${toDisplayPath(cwd, dir)}`;
+    // A directory the read policy admits behind a link out of the workspace
+    // (a linked dependency, another readable root) is walked as written.
+    const root = { target: dir, walk: (requestedDir && namedListingRoot(cwd, dir, scopePredicates)?.walk) || dir };
     const recursive = args.recursive !== false;
     const pattern = args.pattern || null;
     const globRegex = pattern ? new RegExp("^" + pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$") : null;
     try {
       const { entries, truncated } = collectListing({
         cwd,
-        dir,
+        dir: root.walk,
         scopePredicates,
         maxDepth: recursive ? Infinity : 1,
         accept: (entry) => !entry.isDir && (!globRegex || globRegex.test(entry.name)),
       });
-      const output = entries.map((entry) => toDisplayPath(cwd, entry.full)).join("\n") || "No files found.";
+      const output = entries.map((entry) => namedDisplayPath(cwd, root, entry.full)).join("\n") || "No files found.";
       return truncated ? `${output}\n... (truncated after 200 files)` : output;
     } catch (err) {
       return `Error listing files: ${sanitizeAbsolutePathsInText(err.message, cwd)}`;
@@ -708,7 +783,11 @@ export function createDeterministicToolkit({
 
   // `ls` and `find`, as command-tool-calls.js parsed them, carried out over
   // collectListing: no program runs. Returns what the program would print and
-  // exit with; a listing cut at the entry cap says so in `note`.
+  // exit with; a listing cut at the entry cap says so in `note`. A listable
+  // link (see listableLinkTarget) shows where its content lives: ls prints
+  // `name -> target` (a directory target ending in `/`), find prints the
+  // link's path and matches -type by its target. A link named outright is
+  // listed like its target, its entries spelled under the named path.
   function execListEntries(request, cwd, scopePredicates) {
     const lines = [];
     const errors = [];
@@ -719,12 +798,12 @@ export function createDeterministicToolkit({
         const target = readPath(cwd, requested, scopePredicates);
         const hiddenErr = agentHiddenPathError(cwd, target, requested);
         if (hiddenErr) { errors.push(`${request.program}: ${hiddenErr}`); continue; }
-        const stat = fs.lstatSync(target, { throwIfNoEntry: false });
-        if (!stat || (!stat.isDirectory() && !stat.isFile())) {
+        const named = namedListingRoot(cwd, target, scopePredicates);
+        if (!named) {
           errors.push(`${request.program}: ${toDisplayPath(cwd, target)}: No such file or directory`);
           continue;
         }
-        resolved.push({ requested, target, isDir: stat.isDirectory() });
+        resolved.push({ requested, target, ...named });
       } catch (err) {
         errors.push(`${request.program}: ${sanitizeAbsolutePathsInText(String(err?.message || err), cwd)}`);
       }
@@ -736,32 +815,36 @@ export function createDeterministicToolkit({
           test,
           regex: shellPatternRegex(pattern, { ignoreCase: test === "iname" }),
         }));
-        const matches = (entry) => {
-          if (entry.depth < request.minDepth) return false;
-          if (request.type && (request.type === "d") !== entry.isDir) return false;
-          const shown = toDisplayPath(cwd, entry.full);
-          return tests.every(({ test, regex }) => (test === "path"
-            ? regex.test(shown) || regex.test(`./${shown}`)
-            : regex.test(entry.name)));
-        };
-        for (const { target, isDir } of resolved) {
+        for (const root of resolved) {
           if (truncated) break;
-          const self = { name: path.basename(target), full: target, isDir, depth: 0 };
+          const shown = (full) => namedDisplayPath(cwd, root, full);
+          const matches = (entry) => {
+            if (entry.depth < request.minDepth) return false;
+            if (request.type && (request.type === "d") !== entry.isDir) return false;
+            const display = shown(entry.full);
+            return tests.every(({ test, regex }) => (test === "path"
+              ? regex.test(display) || regex.test(`./${display}`)
+              : regex.test(entry.name)));
+          };
+          const self = { name: path.basename(root.target), full: root.walk, isDir: root.isDir, depth: 0 };
           if (matches(self)) {
             if (room() <= 0) { truncated = true; break; }
-            lines.push(toDisplayPath(cwd, target));
+            lines.push(shown(root.walk));
           }
-          if (!isDir || request.maxDepth < 1) continue;
-          const listing = collectListing({ cwd, dir: target, scopePredicates, maxDepth: request.maxDepth, accept: matches, limit: room(), sorted: true });
-          for (const entry of listing.entries) lines.push(toDisplayPath(cwd, entry.full));
+          if (!root.isDir || request.maxDepth < 1) continue;
+          const listing = collectListing({ cwd, dir: root.walk, scopePredicates, maxDepth: request.maxDepth, accept: matches, limit: room(), sorted: true });
+          for (const entry of listing.entries) lines.push(shown(entry.full));
           truncated ||= listing.truncated;
         }
       } else {
         const needStat = request.long || request.sort !== "name";
-        const describe = (entry, label) => {
+        const describe = (entry, name) => {
           let stat = null;
           if (needStat) { try { stat = fs.statSync(entry.full); } catch { stat = null; } }
-          return { ...entry, label: entry.isDir ? `${label}/` : label, size: stat?.size ?? 0, mtimeMs: stat?.mtimeMs ?? 0 };
+          const label = entry.link
+            ? `${name} -> ${toDisplayPath(cwd, entry.link)}${entry.isDir ? "/" : ""}`
+            : entry.isDir ? `${name}/` : name;
+          return { ...entry, label, size: stat?.size ?? 0, mtimeMs: stat?.mtimeMs ?? 0 };
         };
         const order = (rows) => {
           if (request.sort === "time") rows.sort((left, right) => right.mtimeMs - left.mtimeMs);
@@ -770,21 +853,21 @@ export function createDeterministicToolkit({
           return rows;
         };
         const print = (row) => (request.long
-          ? `${row.isDir ? "d" : "-"} ${String(row.isDir ? "-" : row.size).padStart(10)} ${new Date(row.mtimeMs).toISOString().slice(0, 16).replace("T", " ")} ${row.label}`
+          ? `${row.link ? "l" : row.isDir ? "d" : "-"} ${String(row.isDir ? "-" : row.size).padStart(10)} ${new Date(row.mtimeMs).toISOString().slice(0, 16).replace("T", " ")} ${row.label}`
           : row.label);
         const visible = (entry) => request.hidden || !entry.name.startsWith(".");
         // Paths named outright (files, or directories under -d) come first, as ls prints them.
         const named = resolved.filter((entry) => request.self || !entry.isDir);
         const directories = resolved.filter((entry) => !request.self && entry.isDir);
-        for (const row of order(named.map((entry) => describe({ full: entry.target, isDir: entry.isDir }, entry.requested.replace(/\/+$/, "") || "/")))) {
+        for (const row of order(named.map((entry) => describe({ full: entry.walk, isDir: entry.isDir, link: entry.link }, entry.requested.replace(/\/+$/, "") || "/")))) {
           if (room() <= 0) { truncated = true; break; }
           lines.push(print(row));
         }
-        for (const { target } of directories) {
+        for (const root of directories) {
           if (truncated) break;
           const listing = collectListing({
             cwd,
-            dir: target,
+            dir: root.walk,
             scopePredicates,
             maxDepth: request.recursive ? Infinity : 1,
             accept: visible,
@@ -797,9 +880,9 @@ export function createDeterministicToolkit({
           // A recursive listing names each entry by its path, so a line can be
           // read or searched as it stands; one directory's entries are names.
           const heading = !request.recursive && (resolved.length > 1 || errors.length > 0);
-          if (heading) lines.push(`${lines.length > 0 ? "\n" : ""}${toDisplayPath(cwd, target)}:`);
+          if (heading) lines.push(`${lines.length > 0 ? "\n" : ""}${toDisplayPath(cwd, root.target)}:`);
           const rows = listing.entries
-            .map((entry) => describe(entry, request.recursive ? toDisplayPath(cwd, entry.full) : entry.name));
+            .map((entry) => describe(entry, request.recursive ? namedDisplayPath(cwd, root, entry.full) : entry.name));
           for (const row of order(rows)) lines.push(print(row));
         }
       }

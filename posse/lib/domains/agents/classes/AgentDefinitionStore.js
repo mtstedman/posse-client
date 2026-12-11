@@ -80,6 +80,15 @@ export class AgentDefinitionStore {
       });
   }
 
+  // Every definition's name, invalid ones included, without loading any.
+  names() {
+    if (this.store) return this.store.list("agent_definitions").map(record => String(record?.definition?.name || "")).filter(Boolean);
+    if (!fs.existsSync(this.dir)) return [];
+    return fs.readdirSync(this.dir, { withFileTypes: true })
+      .filter(item => item.isFile() && item.name.endsWith(".json") && !item.name.startsWith("."))
+      .map(item => item.name.slice(0, -5)).sort();
+  }
+
   create(name) {
     if (this.store) {
       if (!AGENT_NAME_PATTERN.test(String(name || ""))) throw Object.assign(new Error("Agent name must be lower-case and file-safe"), { code: "agent_invalid" });

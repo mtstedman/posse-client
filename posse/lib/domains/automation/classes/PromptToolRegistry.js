@@ -44,6 +44,7 @@ export class PromptToolRegistry {
   }
 
   list() { return this.store.list("prompt_tools").map(record => this.status(record.definition.name)).sort((a, b) => a.name.localeCompare(b.name)); }
+  names() { return this.store.list("prompt_tools").map(record => String(record?.definition?.name || "")).filter(Boolean); }
 
   remove(name) { this.load(name); this.store.remove("prompt_tools", name); return { name, removed: true }; }
 }

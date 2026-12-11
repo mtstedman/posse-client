@@ -48,11 +48,15 @@ export class ScriptToolRegistry {
   }
   // Every tool folder with its load error, if any, plus test and secret state.
   list() {
+    return this.names()
+      .map(name => { try { return this.status(this.load(name)); } catch (error) { return { name, error: error.message, error_code: error.code || "script_invalid" }; } });
+  }
+  // Every tool folder's name, broken ones included, without loading any.
+  names() {
     if (!fs.existsSync(this.dir)) return [];
     return fs.readdirSync(this.dir, { withFileTypes: true })
       .filter(item => item.isDirectory() && !item.name.startsWith("."))
-      .map(item => item.name).sort()
-      .map(name => { try { return this.status(this.load(name)); } catch (error) { return { name, error: error.message, error_code: error.code || "script_invalid" }; } });
+      .map(item => item.name).sort();
   }
   status(tool) {
     const entry = this.store.get("entries", this.entryID(tool.manifest.name));
@@ -62,6 +66,8 @@ export class ScriptToolRegistry {
       name: tool.manifest.name, description: tool.manifest.description, effect: tool.manifest.effect, digest: tool.digest,
       published_digest: published, tested: Boolean(ready), stale: Boolean(published) && !ready,
       secrets: this.secretStatus(tool.manifest), dir: tool.dir,
+      // An agent tool names the agent it runs, so a list can show subagents.
+      ...(tool.manifest.invoke_agent ? { invoke_agent: tool.manifest.invoke_agent } : {}),
     };
   }
   // `repoPath` lets a client match grants to its repository without

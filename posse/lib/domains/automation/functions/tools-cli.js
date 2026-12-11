@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { SCRIPT_TOOL_LIMITS, SCRIPT_TOOL_MEDIA_KINDS, SCRIPT_TOOL_TEMPLATES, SCRIPT_TOOL_AGENT_TEMPLATE } from "../../../catalog/custom-tools.js";
+import { ITEM_TAG_KINDS } from "../../../catalog/item-tags.js";
 import { AutomationOwnerClient, ensureAutomationOwner } from "../classes/AutomationOwnerClient.js";
+import { TAG_FLAGS_USAGE, itemTagsByName, itemTagsOf, runItemTagCommand, runTagListCommand, tagSuffix } from "./tags-cli.js";
 
 export const SCRIPT_TOOL_TEST_PROTOCOL = "posse.script_tool_test.v1";
 const VALUE_FLAGS = new Set(["--agent", "--template", "--description", "--effect", "--param", "--env", "--secret", "--input", "--input-file", "--inputs-file", "--repo", "--roles", "--provider", "--model", "--folder"]);
@@ -32,7 +34,25 @@ export const TOOLS_USAGE = `Usage:
   posse tools prompt list
   posse tools prompt show <name>
   posse tools prompt save <definition.json|->              pre-run context declaration, stored centrally
-  posse tools prompt remove <name>`;
+  posse tools prompt remove <name>
+  posse tools tag <name> ${TAG_FLAGS_USAGE}
+                                                       show or change a script tool's tags
+  posse tools sql tag <name> ...                       the same for a SQL capability
+  posse tools prompt tag <name> ...                    the same for a prompt tool
+  posse tools tags [--json]                            every tag with its tools and agents
+                                                       (tags organize lists only; they never
+                                                       change a tool's digest, test or grants)`;
+
+// The tag commands take repeated --add/--remove values, so they are routed
+// before the general option parser.
+function toolTagCommand(argv) {
+  const [first, second] = argv.map(String);
+  if (first === "tags") return { list: true, rest: argv.slice(1) };
+  if (first === "tag") return { kind: ITEM_TAG_KINDS.SCRIPT, rest: argv.slice(1), usage: `posse tools tag <name> ${TAG_FLAGS_USAGE}` };
+  if (first === "sql" && second === "tag") return { kind: ITEM_TAG_KINDS.SQL_CAPABILITY, rest: argv.slice(2), usage: `posse tools sql tag <name> ${TAG_FLAGS_USAGE}` };
+  if (first === "prompt" && second === "tag") return { kind: ITEM_TAG_KINDS.PROMPT_TOOL, rest: argv.slice(2), usage: `posse tools prompt tag <name> ${TAG_FLAGS_USAGE}` };
+  return null;
+}
 
 function parse(argv) {
   const positional = [], flags = {};
@@ -54,30 +74,37 @@ function parse(argv) {
 export async function runToolsCli(argv = process.argv.slice(3), io = {}) {
   const out = io.stdout || process.stdout, err = io.stderr || process.stderr;
   const print = text => out.write(`${text}\n`);
-  const args = parse(argv);
-  const command = args.positional.shift() || "list";
-  if (command === "help" || args.has("--help")) { print(TOOLS_USAGE); return 0; }
+  const tagged = toolTagCommand(argv);
+  if (tagged?.rest.includes("--help")) { print(TOOLS_USAGE); return 0; }
+  const args = tagged ? null : parse(argv);
+  const command = tagged ? "tag" : args.positional.shift() || "list";
+  if (!tagged && (command === "help" || args.has("--help"))) { print(TOOLS_USAGE); return 0; }
   const client = io.client || await defaultClient(command);
   const request = async (operation, payload) => {
     try { return await client.request(operation, payload); } catch (error) {
       if (/Unknown operator automation operation/.test(error?.message || "")) {
-        throw Object.assign(new Error("The running automation owner predates script tools; restart it with `posse automation service install` (or stop the old owner) and retry"), { code: "owner_outdated" });
+        const feature = operation.startsWith("tag.") ? "item tags" : "script tools";
+        throw Object.assign(new Error(`The running automation owner predates ${feature}; restart it with \`posse automation service install\` (or stop the old owner) and retry`), { code: "owner_outdated" });
       }
       throw error;
     }
   };
+  if (tagged?.list) return await runTagListCommand({ argv: tagged.rest, request, print });
+  if (tagged) return await runItemTagCommand({ kind: tagged.kind, argv: tagged.rest, request, print, usageText: tagged.usage });
   switch (command) {
     case "sql": return await runSqlCommand(args, request, io, print);
     case "prompt": return await runPromptCommand(args, request, io, print);
     case "list": {
       const tools = await request("script.list", {});
-      if (args.has("--json")) { print(JSON.stringify(tools)); return 0; }
+      const tags = await itemTagsByName(request, ITEM_TAG_KINDS.SCRIPT);
+      if (args.has("--json")) { print(JSON.stringify(tags ? tools.map(tool => ({ ...tool, tags: tags.get(tool.name) || [] })) : tools)); return 0; }
       if (!tools.length) { print("No script tools yet. Create one with: posse tools new <name> --template bash"); return 0; }
       for (const tool of tools) {
-        if (tool.error) { print(`  ${tool.name.padEnd(28)} error: ${tool.error}`); continue; }
+        if (tool.error) { print(`  ${tool.name.padEnd(28)} error: ${tool.error}${tagSuffix(tags?.get(tool.name))}`); continue; }
         const state = tool.tested ? "tested" : tool.stale ? "test stale" : "needs test";
         const secrets = tool.secrets.length ? ` secrets ${tool.secrets.filter(item => item.set).length}/${tool.secrets.length} set` : "";
-        print(`  ${tool.name.padEnd(28)} ${tool.effect.padEnd(6)} ${state.padEnd(11)}${secrets}`.trimEnd());
+        const invokes = tool.invoke_agent ? ` → agent ${tool.invoke_agent.name}` : "";
+        print(`  ${tool.name.padEnd(28)} ${tool.effect.padEnd(6)} ${state.padEnd(11)}${secrets}${invokes}${tagSuffix(tags?.get(tool.name))}`.trimEnd());
       }
       return 0;
     }
@@ -127,10 +154,12 @@ export async function runToolsCli(argv = process.argv.slice(3), io = {}) {
     case "show": {
       if (args.positional.length !== 1) throw Object.assign(new Error("usage: posse tools show <name>"), { code: "invalid_request" });
       const tool = await request("script.show", { name: args.positional[0] });
-      if (args.has("--json")) { print(JSON.stringify(tool)); return 0; }
+      const tags = await itemTagsOf(request, ITEM_TAG_KINDS.SCRIPT, tool.name);
+      if (args.has("--json")) { print(JSON.stringify(tags ? { ...tool, tags } : tool)); return 0; }
       const manifest = tool.manifest;
       print(`${manifest.name} — ${manifest.description}`);
       print(`  effect       ${manifest.effect}`);
+      if (tags) print(`  tags         ${tags.length ? tags.join(", ") : `none — posse tools tag ${manifest.name} --add <tag>`}`);
       if (manifest.invoke_agent) {
         print(`  invokes      ${manifest.invoke_agent.name} (definition ${manifest.invoke_agent.digest})`);
       } else if (manifest.generate) {
@@ -215,15 +244,18 @@ async function runPromptCommand(args, request, io, print) {
   const action = args.positional.shift() || "list";
   if (action === "list") {
     const tools = await request("prompt_tool.list", {});
-    if (args.has("--json")) print(JSON.stringify(tools));
+    const tags = await itemTagsByName(request, ITEM_TAG_KINDS.PROMPT_TOOL);
+    if (args.has("--json")) print(JSON.stringify(tags ? tools.map(tool => ({ ...tool, tags: tags.get(tool.name) || [] })) : tools));
     else if (!tools.length) print("No prompt tools yet.");
-    else for (const tool of tools) print(`  ${tool.name.padEnd(32)} global · ${tool.description}`);
+    else for (const tool of tools) print(`  ${tool.name.padEnd(32)} global · ${tool.description}${tagSuffix(tags?.get(tool.name))}`);
     return 0;
   }
   if (action === "show") {
     if (args.positional.length !== 1) throw Object.assign(new Error("usage: posse tools prompt show <name>"), { code: "invalid_request" });
     const tool = await request("prompt_tool.show", { name: args.positional[0] });
-    print(args.has("--json") ? JSON.stringify(tool) : `${tool.name} — ${tool.description}\n  scope        global\n  storage      central Posse database`);
+    const tags = await itemTagsOf(request, ITEM_TAG_KINDS.PROMPT_TOOL, tool.name);
+    print(args.has("--json") ? JSON.stringify(tags ? { ...tool, tags } : tool)
+      : `${tool.name} — ${tool.description}\n  scope        global${tags ? `\n  tags         ${tags.join(", ") || "none"}` : ""}\n  storage      central Posse database`);
     return 0;
   }
   if (action === "save") {
@@ -250,16 +282,18 @@ async function runSqlCommand(args, request, io, print) {
   if (action === "list") {
     if (args.positional.length) throw Object.assign(new Error("usage: posse tools sql list"), { code: "invalid_request" });
     const capabilities = await request("sql_capability.list", {});
-    if (args.has("--json")) { print(JSON.stringify(capabilities)); return 0; }
+    const tags = await itemTagsByName(request, ITEM_TAG_KINDS.SQL_CAPABILITY);
+    if (args.has("--json")) { print(JSON.stringify(tags ? capabilities.map(item => ({ ...item, tags: tags.get(item.name) || [] })) : capabilities)); return 0; }
     if (!capabilities.length) { print("No SQL capabilities yet."); return 0; }
-    for (const capability of capabilities) print(`  ${capability.name.padEnd(32)} ${capability.tested ? "tested" : "needs test"} · ${capability.binding.folder_path}`);
+    for (const capability of capabilities) print(`  ${capability.name.padEnd(32)} ${capability.tested ? "tested" : "needs test"} · ${capability.binding.folder_path}${tagSuffix(tags?.get(capability.name))}`);
     return 0;
   }
   if (action === "show") {
     if (args.positional.length !== 1) throw Object.assign(new Error("usage: posse tools sql show <name>"), { code: "invalid_request" });
     const capability = await request("sql_capability.show", { name: args.positional[0] });
-    if (args.has("--json")) { print(JSON.stringify(capability)); return 0; }
-    print(`${capability.name} — ${capability.description}\n  binding      ${capability.binding.folder_path}\n  parameters   ${capability.parameter_order.join(", ") || "none"}\n  rows         ${capability.max_rows}\n  test         ${capability.tested ? `passed at ${capability.digest.slice(0, 12)}` : "required"}\n  storage      central Posse database`);
+    const tags = await itemTagsOf(request, ITEM_TAG_KINDS.SQL_CAPABILITY, capability.name);
+    if (args.has("--json")) { print(JSON.stringify(tags ? { ...capability, tags } : capability)); return 0; }
+    print(`${capability.name} — ${capability.description}\n  binding      ${capability.binding.folder_path}\n  parameters   ${capability.parameter_order.join(", ") || "none"}\n  rows         ${capability.max_rows}\n  test         ${capability.tested ? `passed at ${capability.digest.slice(0, 12)}` : "required"}${tags ? `\n  tags         ${tags.join(", ") || "none"}` : ""}\n  storage      central Posse database`);
     return 0;
   }
   if (action === "save") {

@@ -4,6 +4,8 @@ import fs from "node:fs";
 import "../classes/AgentDefinitionStore.js";
 import { AgentRuntime } from "../classes/AgentRuntime.js";
 import { runRegisteredAdminCli } from "./registered-agent-admin-cli.js";
+import { ITEM_TAG_KINDS } from "../../../catalog/item-tags.js";
+import { TAG_FLAGS_USAGE, itemTagsByName, itemTagsOf, runItemTagCommand, tagSuffix } from "../../automation/functions/tags-cli.js";
 
 const VALUE_FLAGS = new Set(["--session", "--conversation", "--resume", "--message", "-m", "--provider", "--idempotency-key"]);
 const BOOLEAN_FLAGS = new Set(["--json", "--request-json", "--budgeted", "--deny", "--help"]);
@@ -21,6 +23,8 @@ export const AGENT_USAGE = `Usage:
   posse agent create <name>
   posse agent register <name> [--user USER | --group GROUP] [--client ID]
   posse agent save <definition.json|->
+  posse agent tag <name> ${TAG_FLAGS_USAGE}
+                                       tags organize lists only; the definition and its digest are unchanged
   posse agent conversations [<name>] [--json]
   posse agent export <session-id> [--json]
   posse agent dispatch < request.json
@@ -62,6 +66,13 @@ export async function runAgentCli(argv = process.argv.slice(3), io = {}) {
   if (["clients", "repository", "service", "register", "registrations"].includes(argv[0])) return runRegisteredAdminCli(argv, io);
   const stdout = io.stdout || process.stdout, stderr = io.stderr || process.stderr, stdin = io.stdin || process.stdin;
   const print = value => stdout.write(`${value}\n`);
+  if (argv[0] === "tag") {
+    // Repeated --add/--remove values do not fit the run options below.
+    if (argv.includes("--help")) { print(AGENT_USAGE); return 0; }
+    const client = await (io.runtime || new AgentRuntime({ definitions: io.definitions || null })).owner();
+    return runItemTagCommand({ kind: ITEM_TAG_KINDS.AGENT, argv: argv.slice(1), request: (operation, args) => client.request(operation, args), print,
+      usageText: `posse agent tag <name> ${TAG_FLAGS_USAGE}` });
+  }
   const args = parse(argv);
   if (args.help || !args.positional.length || args.positional[0] === "help") { print(AGENT_USAGE); return 0; }
   const definitions = io.definitions || null;
@@ -75,15 +86,23 @@ export async function runAgentCli(argv = process.argv.slice(3), io = {}) {
     const client = await runtime.owner();
     return client.request(operation, args);
   };
+  // Tag reads decorate list and show; one that cannot reach the owner
+  // leaves them untagged.
+  const ownerRequest = async () => {
+    try { const client = await runtime.owner(); return (operation, args) => client.request(operation, args); }
+    catch { return async () => { throw new Error("Automation owner unavailable"); }; }
+  };
   const first = args.positional.shift();
   const command = COMMANDS.has(first) ? first : "direct";
   if (command === "direct") args.positional.unshift(first);
 
   if (command === "list") {
     const rows = (await definitionRequest("agent.definition.list")).map(item => ({ name: item.name, valid: item.errors.length === 0, description: item.definition?.description || "", model: item.definition?.model || "", errors: item.errors }));
+    const tags = definitions ? null : await itemTagsByName(await ownerRequest(), ITEM_TAG_KINDS.AGENT);
+    if (tags) for (const row of rows) row.tags = tags.get(row.name) || [];
     if (args.json) print(JSON.stringify(rows));
     else if (!rows.length) print("No agents yet. Create one in Bossy or run: posse agent new <name>");
-    else for (const row of rows) print(`${row.valid ? " " : "!"} ${row.name.padEnd(24)} ${row.valid ? `${row.model.padEnd(18)} ${row.description}` : row.errors.join("; ")}`.trimEnd());
+    else for (const row of rows) print(`${row.valid ? " " : "!"} ${row.name.padEnd(24)} ${row.valid ? `${row.model.padEnd(18)} ${row.description}` : row.errors.join("; ")}${tagSuffix(row.tags)}`.trimEnd());
     return 0;
   }
   if (command === "new" || command === "create") {
@@ -95,11 +114,14 @@ export async function runAgentCli(argv = process.argv.slice(3), io = {}) {
   if (command === "show") {
     requireCount(args.positional, 1, "posse agent show <name>");
     const loaded = await definitionRequest("agent.definition.get", { name: args.positional[0] });
-    if (args.json) print(JSON.stringify({ ...loaded.definition, digest: loaded.digest, storage: loaded.storage }));
+    // Tags sit beside the definition: the JSON keeps the definition's own
+    // fields and digest, with tags as a separate top-level field.
+    const tags = definitions ? null : await itemTagsOf(await ownerRequest(), ITEM_TAG_KINDS.AGENT, loaded.definition.name);
+    if (args.json) print(JSON.stringify({ ...loaded.definition, digest: loaded.digest, storage: loaded.storage, ...(tags ? { tags } : {}) }));
     else {
       const d = loaded.definition;
       const scopeBinding = d.scope.repo_id || d.scope.folder_path || "";
-      print(`${d.name} — ${d.description}\n  model       ${d.model}\n  scope       ${d.scope.kind}${scopeBinding ? ` ${scopeBinding}` : ""}\n  tools       ${d.tools.join(", ") || "none"}\n  skills      ${d.skills.join(", ") || "none"}\n  writes      ${d.autonomy.write_tools}${d.autonomy.write_tools === "allow" ? " (UNATTENDED)" : ""}\n  limits      ${d.limits.turns} turns · ${d.limits.calls} calls · $${d.limits.spend_usd} · ${d.limits.wall_seconds}s\n  digest      ${loaded.digest}\n  storage     central Posse database`);
+      print(`${d.name} — ${d.description}\n  model       ${d.model}\n  scope       ${d.scope.kind}${scopeBinding ? ` ${scopeBinding}` : ""}\n  tools       ${d.tools.join(", ") || "none"}\n  skills      ${d.skills.join(", ") || "none"}\n  writes      ${d.autonomy.write_tools}${d.autonomy.write_tools === "allow" ? " (UNATTENDED)" : ""}\n  limits      ${d.limits.turns} turns · ${d.limits.calls} calls · $${d.limits.spend_usd} · ${d.limits.wall_seconds}s${tags ? `\n  tags        ${tags.join(", ") || "none"}` : ""}\n  digest      ${loaded.digest}\n  storage     central Posse database`);
     }
     return 0;
   }

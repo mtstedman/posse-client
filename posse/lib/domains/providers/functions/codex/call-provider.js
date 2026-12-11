@@ -22,6 +22,7 @@ import { buildCodexAtlasAttachmentAsync, buildCodexDeveloperInstructionRoute, bu
 import { normalizeCodexSessionHandle } from "./session.js";
 import { runWithTerminalUsageFlush } from "./terminal-usage-flush.js";
 import { buildNativeDispatchRequest, rejectRawCliControlOptions, runNativeDispatch } from "../shared/native-dispatch.js";
+import { leadWithStableContext } from "../shared/cache-layout.js";
 
 export function buildCodexRuntimeContractBlock(executionContract, {
   skipRolePrompt = false,
@@ -273,9 +274,10 @@ export async function callProvider(promptText, {
     const developerInstructionRoute = buildCodexDeveloperInstructionRoute({
       promptPrelude,
       contractBlock,
-      stableContext: skipRolePrompt ? null : stableContext,
     });
-    const finalPrompt = promptText;
+    // The per-job stable context leads the user message so the developer
+    // instructions are a prefix every fresh session of this role can reuse.
+    const finalPrompt = skipRolePrompt ? promptText : leadWithStableContext(promptText, stableContext);
 
     if (typeof recordFinalPrompt === "function") {
       recordFinalPrompt(finalPrompt, { systemPrompt: developerInstructionRoute.developerInstructions });

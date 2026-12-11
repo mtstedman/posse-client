@@ -1534,8 +1534,23 @@ a starter that fails until you edit it.
   These tools are the only place a custom format is produced: agents work
   in text and call a tool for media.
 
+- **Tags** organize lists. Any script tool, SQL capability, prompt tool or
+  agent can carry up to 16 tags (lower-case letters and digits with `.` `_`
+  `-` inside, at most 32 characters), and one tag can label any number of
+  items: `posse tools tag <name> --add romjs,nes --remove old`, `posse tools
+  sql|prompt tag <name> ...`, `posse agent tag <name> --set romjs` or
+  `--clear`, and `posse tools tags` to list every tag with its items. Tags
+  live in the owner database beside the definitions (`tag.list`, `tag.set`,
+  `tag.add`, `tag.remove`), never in `tool.json` or an agent definition, so
+  tagging changes no digest, test, grant, pin or registration. Removing an
+  agent or prompt tool through the owner removes its tags; a tool folder
+  deleted by hand keeps an unlisted tag record that a new tool of that name
+  does not inherit. `posse tools list`, `posse agent list` and the `show`
+  commands print tags, and `posse tools list` names the agent an Invoke
+  agent tool runs.
+
 Bossy's Automation Studio Tools tab drives the same owner operations
-(`script.*`); it stores and runs nothing itself.
+(`script.*`, `tag.*`); it stores and runs nothing itself.
 
 ### User-defined agents
 
