@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { EXPERIMENT_WORKSPACE_SCHEMA, EXPERIMENT_WORKSPACE_ACTIONS, EXPERIMENT_OWNER_IDLE_EXIT_SECONDS } from '../../../catalog/experiment-workspace.js';
+import { WRITER_EVIDENCE_PROTOCOL, EXPERIMENT_WORKSPACE_SCHEMA, EXPERIMENT_WORKSPACE_ACTIONS, EXPERIMENT_OWNER_IDLE_EXIT_SECONDS } from '../../../catalog/experiment-workspace.js';
 import { privateJson } from './workspace-init.js';
 import { experimentDigest } from './snapshots.js';
 import { validateExperimentSetup } from './setup.js';
@@ -30,6 +30,11 @@ export async function workspaceExperimentCommand(action, directory, { request = 
   const runtime = await privateJson(path.join(manifest.owner, 'experiment-runtime.json'));
   if (experimentDigest(runtime) !== manifest.runtime_digest) throw new Error('Prepared runtime changed; initialize a new experiment.');
   let args = launch;
+  if (action === 'launch' && setup.plan.relics?.some(item => ['image', 'annotations'].includes(item.media))) {
+    const contract = await request(manifest.owner, 'experiment.setup_schema', {});
+    if (contract.runtime?.writer_evidence_protocol !== WRITER_EVIDENCE_PROTOCOL)
+      throw new Error('The workspace owner lacks writer evidence handoff support. Restart it with the updated Posse client and replay launch.');
+  }
   if (action !== 'launch') {
     let receipt;
     try { receipt = await privateJson(path.join(directory, 'launch-receipt.json')); }

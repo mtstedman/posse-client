@@ -49,7 +49,7 @@ export class ExperimentIntegration {
     // already measured and accepted; an explicit request may still integrate them.
     const runner = this.service.runner.load(campaignID);
     if (this.service.stopping || this.service.runner.active.has(campaignID) || !([S.GOAL, S.EXHAUSTED, S.CANCELLED].includes(c.state)
-      || ([S.READY, S.STAGED].includes(c.state) && [R.BUDGET, R.INTERRUPTED, R.ERROR, R.CANCELLED].includes(runner?.state)))
+      || ([S.READY, S.STAGED].includes(c.state) && [R.BUDGET, R.IDEAS, R.INTERRUPTED, R.ERROR, R.CANCELLED].includes(runner?.state)))
       || c.active_run || !c.iterations.some(row => row.decision?.value === "accept" && row.snapshot_digest === snapshot_digest)
       || c.current_baseline.snapshot_digest !== snapshot_digest) throw new Error("Integration requires a stopped campaign and its current accepted candidate.");
     if (this.store.list(K.INTEGRATIONS).some(r => [I.RUNNING, I.COMMITTING, I.MERGING].includes(r.state)

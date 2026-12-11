@@ -422,6 +422,7 @@ posse experiment launch /path/to/repo/.posse/experiments/algorithm-v1
 posse experiment progress /path/to/repo/.posse/experiments/algorithm-v1
 posse experiment status /path/to/repo/.posse/experiments/algorithm-v1
 posse experiment stop /path/to/repo/.posse/experiments/algorithm-v1
+posse experiment resume /path/to/repo/.posse/experiments/algorithm-v1
 posse experiment integrate /path/to/repo/.posse/experiments/algorithm-v1
 ```
 
@@ -680,11 +681,18 @@ idea call. Accepted source changes invalidate the remaining queue and trigger
 fresh ideas against the new snapshot. The queue is persisted, bounded by the
 ordinary run budget, and visible as counts in runner status. It can make at most
 four source-lookup turns per batch, then must delegate deeper discovery to the editor. A malformed
-response gets one local correction; three consecutive failed brief/preparation
-attempts end with `idea_attempts_exhausted`. Any already accepted improvement can
-still proceed through the configured integration path. Baseline-only work does
-not trigger integration. The ordinary model, token, spend, and time budgets
-remain hard limits on starting further model calls.
+response gets one local correction. Three consecutive unsuccessful preparations
+trigger a new idea batch. A second such round stops the runner with state
+`ideas_exhausted` and reason `idea_attempts_exhausted`. An accepted improvement
+can still proceed through the configured integration. The runner reports
+`budget_exhausted` when it reaches a configured resource limit.
+
+For visual findings the diagnostic cites a view it inspected. The writer receives
+the measured view and, for annotations, a source crop covering the same pixels.
+Runner status includes the client revision and the latest evidence check. A failed
+handoff retries the same brief once. A repeated failure pauses the queue at
+`blocked_on_evidence` with the operation and error. After restoring access,
+`posse experiment resume <workspace-directory>` retries the pending work.
 New runner records identify their dispatch mode; historical records without that
 field report `unspecified` and do not retroactively claim an idea-model role.
 

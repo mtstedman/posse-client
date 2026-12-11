@@ -1,3 +1,5 @@
+import { currentCommit } from '../../verification/functions/receipt-fingerprint.js';
+import { evidenceFailure, inlineImageAccepted, openWriterEvidence, viewedEvidence } from '../functions/visual-evidence.js';
 import { admitSnapshotRead } from '../functions/source-admission.js';
 import { experimentSkillContext, experimentSkillTools, experimentSkillSession } from '../functions/skills.js';
 import { experimentBudgetNudge, experimentUsageLimitReached } from '../functions/budget.js';
@@ -7,7 +9,7 @@ import { visibleEvaluation } from '../functions/holdout.js';
 import { EXPERIMENT_CORPUS_INSPECTION_TOOLS, EXPERIMENT_CORPUS_CASES_TOOL } from '../../../catalog/experiment-inspection.js';
 import { EXPERIMENT_CORPUS_EVALUATION_SCHEMA, EXPERIMENT_CORPUS_PAYLOAD_API } from '../../../catalog/experiment-corpus.js';
 import { EXPERIMENT_OBJECTS as K, EXPERIMENT_STATES as S, EXPERIMENT_RUNNER_STATES as R, EXPERIMENT_PAYLOAD_API, EXPERIMENT_DIAGNOSTIC_ROLE as DIAGNOSTIC } from "../../../catalog/experiments.js";
-import { AGENT_DISPATCH_PROTOCOL, AGENT_DISPATCH_PROTOCOL_ERROR, AGENT_INPUT_IMAGES } from "../../../catalog/agent.js";
+import { AGENT_DISPATCH_PROTOCOL, AGENT_DISPATCH_PROTOCOL_ERROR } from "../../../catalog/agent.js";
 import { dispatchAgentTurn, dispatchFailureMessage } from "../../agents/functions/dispatch-cli.js";
 import { agentProviderUsesNativeTools, resolveAgentProvider } from "../../agents/functions/provider-route.js";
 import { providerRefusalReason, refusalEntry, logProviderRefusal, PROVIDER_REFUSAL_LIMITS, PROVIDER_REFUSED, PROVIDER_REFUSED_REPEATEDLY } from "../functions/provider-refusal.js";
@@ -43,8 +45,7 @@ const DIRECT_REVIEW = Object.freeze({ approved: true, reason: "Direct value edit
 const fatal = ["experiment_budget", "model_usage_unknown", "owner_fenced", EXPERIMENT_PROMPT_LOG_UNAVAILABLE, PROVIDER_REFUSED_REPEATEDLY];
 // A setup that names a diagnostic model gets the diagnose-first loop; setups
 // approved before it existed keep their original loop.
-const inlineImageAccepted = image => !!image && AGENT_INPUT_IMAGES.mimeTypes.includes(image.mimeType) && typeof image.data === "string"
-  && image.data.length > 0 && image.data.length <= AGENT_INPUT_IMAGES.maxBase64Chars && image.data.length % 4 === 0;
+const clientRevision = currentCommit(import.meta.dirname);
 // The values a brief may sweep: only where the plan allows sweeps, and never
 // more than it allows.
 const sweepValues = (plan, values) => plan.sweep && Array.isArray(values) && values.length >= 2 ? values.slice(0, plan.sweep.max_values) : null;
@@ -89,6 +90,7 @@ export class ExperimentRunner {
   constructor(service, { dispatch = dispatchAgentTurn, now = Date.now, sessions = null, resolveProvider = model => resolveAgentProvider(model || "auto", "").provider } = {}) {
     // Agent sessions: a role turn that reads its source itself, under its own Posse agent role.
     this.viewRelic = viewRelic;
+    this.inspectResource = inspectCorpusResource;
     this.sessions = sessions; this.resolveProvider = resolveProvider; this.sessionCandidates = new Map();
     this.service = service; this.store = service.campaigns.store; this.dispatch = dispatch; this.now = now; this.active = new Map(); this.sourceIndex = new ExperimentSourceIndex(); this.roleSources = new Map(); this.workingSets = new Map();
     this.candidateChecks = new ExperimentCandidateChecks(this);
@@ -98,7 +100,7 @@ export class ExperimentRunner {
   hasPendingValidation() { return this.candidateChecks.pending(); }
   status(id) {
     const r = this.load(id); if (!r) return null;
-    return { state: r.state, phase: r.phase, dispatch_mode: r.dispatch_mode || "unspecified", ...(r.dispatch_mode === "deterministic" ? { idea_model: r.setup.models?.coordinator } : {}), setup_digest: r.setup_digest, skills: r.setup.skills || {}, ...(r.last_validation ? { candidate_validation: r.last_validation } : {}), usage: r.usage, proposal_queue: { remaining: r.idea_queue?.proposals?.length || 0, batches: r.idea_batches || 0, ...(diagnosing(r) ? { refreshed: r.idea_refreshes || 0, dropped: r.dropped_ideas?.length || 0 } : { invalidations: r.idea_invalidations || 0 }) }, ...(diagnosing(r) ? { diagnosis: diagnosisStatus(r), build_ahead: buildAheadStatus(r) } : {}), context_usage: r.context_usage || {}, last_action: r.last_action || null, preparations: r.preparations || [], last_lookup: r.last_lookup || null, ...(r.lookup_turns ? { lookup_turns: r.lookup_turns } : {}), ...(r.session_tools ? { session_tools: r.session_tools } : {}), ...(r.diagnosis_views ? { diagnosis_views: r.diagnosis_views } : {}), ...(r.view_errors ? { view_errors: r.view_errors } : {}), budget: r.setup.budget, models: r.setup.models, started_at: r.started_at, updated_at: r.updated_at, error: r.error || null, ...(r.error_detail ? { error_detail: r.error_detail } : {}), ...(r.provider_refusals ? { provider_refusals: r.provider_refusals } : {}), ...(r.slow_calls?.length ? { slow_calls: r.slow_calls } : {}), ...(r.no_effect?.length ? { no_effect: r.no_effect } : {}), ...(r.stopped ? { stopped: r.stopped } : {}), ...(r.agent_sessions ? { agent_sessions: r.agent_sessions } : {}), integration_error: r.integration_error || null };
+    return { state: r.state, phase: r.phase, dispatch_mode: r.dispatch_mode || "unspecified", ...(r.dispatch_mode === "deterministic" ? { idea_model: r.setup.models?.coordinator } : {}), setup_digest: r.setup_digest, client_revision: r.client_revision ?? null, ...(r.evidence_check ? { evidence_check: r.evidence_check } : {}), skills: r.setup.skills || {}, ...(r.last_validation ? { candidate_validation: r.last_validation } : {}), usage: r.usage, proposal_queue: { remaining: r.idea_queue?.proposals?.length || 0, batches: r.idea_batches || 0, ...(diagnosing(r) ? { refreshed: r.idea_refreshes || 0, dropped: r.dropped_ideas?.length || 0 } : { invalidations: r.idea_invalidations || 0 }) }, ...(diagnosing(r) ? { diagnosis: diagnosisStatus(r), build_ahead: buildAheadStatus(r) } : {}), context_usage: r.context_usage || {}, last_action: r.last_action || null, preparations: r.preparations || [], last_lookup: r.last_lookup || null, ...(r.lookup_turns ? { lookup_turns: r.lookup_turns } : {}), ...(r.session_tools ? { session_tools: r.session_tools } : {}), ...(r.diagnosis_views ? { diagnosis_views: r.diagnosis_views } : {}), ...(r.view_errors ? { view_errors: r.view_errors } : {}), budget: r.setup.budget, models: r.setup.models, started_at: r.started_at, updated_at: r.updated_at, error: r.error || null, ...(r.error_detail ? { error_detail: r.error_detail } : {}), ...(r.provider_refusals ? { provider_refusals: r.provider_refusals } : {}), ...(r.slow_calls?.length ? { slow_calls: r.slow_calls } : {}), ...(r.no_effect?.length ? { no_effect: r.no_effect } : {}), ...(r.stopped ? { stopped: r.stopped } : {}), ...(r.agent_sessions ? { agent_sessions: r.agent_sessions } : {}), integration_error: r.integration_error || null };
   }
   async launch({ setup, setup_digest, idempotency_key }) {
     const validation = validateExperimentSetup(setup);
@@ -113,10 +115,11 @@ export class ExperimentRunner {
     validateNumericEvaluation(setup.plan, this.service.evaluations[setup.plan.evaluation.ref]);
     await this.service.backend.preflight(setup.plan); this.service.assertOwner();
     if (this.service.stopping) throw new Error("Experiment owner is stopping.");
-    if (this.store.list(K.RUNNERS).some(r => [R.RUNNING, R.REVIEW].includes(r.state) && r.request_key !== idempotency_key)) throw new Error("Another test runner is active or awaiting review.");
+    if (this.store.list(K.RUNNERS).some(r => [R.RUNNING, R.REVIEW, R.EVIDENCE].includes(r.state) && r.request_key !== idempotency_key)) throw new Error("Another test runner is active or awaiting review.");
     const c = this.service.campaigns.create({ plan: setup.plan, files: setup.files, setup_digest, idempotency_key });
     if (!this.load(c.id)) {
-      this.save({ id: c.id, request_key: idempotency_key, setup_digest, setup: structuredClone(setup), state: R.RUNNING, phase: "planning", dispatch_mode: "deterministic",
+      this.save({ id: c.id, request_key: idempotency_key, setup_digest, setup: structuredClone(setup), client_revision: await clientRevision,
+        ...(setup.plan.relics?.some(r => ['annotations', 'image'].includes(r.media)) ? { evidence_check: { status: 'awaiting_baseline' } } : {}), state: R.RUNNING, phase: "planning", dispatch_mode: "deterministic",
         started_at: this.now(), deadline_at: setup.budget.wall_seconds > 0 ? this.now() + setup.budget.wall_seconds * 1000 : null, usage: { model_calls: 0, tokens: 0, spend_usd: 0 }, error: null });
       this.start(c.id);
     }
@@ -276,15 +279,23 @@ export class ExperimentRunner {
     return this.checkedCall(message, tools);
   }
 
-  async sourceDecision(record, role, context, finalTools, accepted, candidate, signal, reads = { entries: [], omitted: 0 }, { lookupTurns = EXPERIMENT_SOURCE_LIMITS.lookupTurns, extra = [], shown = [] } = {}) {
+  corpusLookups(evaluation, signal, plan) {
+    if (evaluation?.schema !== EXPERIMENT_CORPUS_EVALUATION_SCHEMA) return [];
+    return EXPERIMENT_CORPUS_INSPECTION_TOOLS.map(tool => ({
+      tool, run: tool === EXPERIMENT_CORPUS_CASES_TOOL ? args => corpusInspectionCases(evaluation, args)
+        : args => this.inspectResource(evaluation, args, { signal, relics: plan.relics }),
+    }));
+  }
+  async sourceDecision(record, role, context, finalTools, accepted, candidate, signal, reads = { entries: [], omitted: 0 }, { lookupTurns = EXPERIMENT_SOURCE_LIMITS.lookupTurns, extra = [], shown = [], inspected = [] } = {}) {
     // Held-out cases are absent from everything a role can list, view or transform.
     const evaluation = visibleEvaluation(record.setup.plan, this.service.evaluations[record.setup.plan.evaluation.ref]);
     if (candidate && typeof candidate === "object") this.sessionCandidates.set(record.id, candidate); else this.sessionCandidates.delete(record.id);
-    const resourceTools = evaluation?.schema === EXPERIMENT_CORPUS_EVALUATION_SCHEMA ? EXPERIMENT_CORPUS_INSPECTION_TOOLS : [];
+    const corpus = this.corpusLookups(evaluation, signal, record.setup.plan);
+    const resourceTools = corpus.map(item => item.tool);
     const skillTools = experimentSkillTools(record.setup.skills, role), skillSession = experimentSkillSession(record.setup.skills, evaluation, role);
     const skillContext = experimentSkillContext(record.setup.skills, role);
     // shown: pictures the harness attached for this decision. They stay until the role views something else.
-    let images = shown, preview = null;
+    let images = shown, preview = null, inspectionError = null;
     let batchReceipt = null;
     let lookups = 0, singles = 0;
     let notes = "";
@@ -301,8 +312,24 @@ export class ExperimentRunner {
       // lookups, a model call each, are not offered. A turn that carries an image is a single request.
       const selfRead = !images.length && this.sessionReads(record, role);
       const sourceTools = selfRead ? (batchable.length ? [experimentLookupBatchTool(batchable.map(item => item.tool), { source: false })] : []) : [readTool, searchTool, roleBatch];
-      const tools = open ? [...finalTools, ...sourceTools, ...resourceTools, ...skillTools, ...extra.map(item => item.tool)] : finalTools;
-      const call = await this.toolDecision(record, role, [{ role: "user", content: JSON.stringify({ ...context, ...(skillContext.length ? { skills: skillContext } : {}),
+      let finish = finalTools;
+      if (role === DIAGNOSTIC && inspected.length) {
+        const definition = structuredClone(diagnosisTool);
+        const item = definition.parameters.properties.findings.items;
+        item.required.push('view_id');
+        item.properties.view_id = { type: 'integer', minimum: 0, maximum: inspected.length,
+          description: 'ID of the inspected image supporting this finding, or 0 for a finding supported entirely by source or scores.' };
+        finish = [definition];
+      }
+      if (role === 'writer' && inspectionError) {
+        const decline = structuredClone(declineTool);
+        decline.parameters.required.push('missing_operation');
+        decline.parameters.properties.missing_operation = { anyOf: [decline.parameters.properties.missing_operation, { type: 'null' }],
+          description: 'If failed inspection prevents the edit, name the failed operation. Use null if the evidence you inspected rules out the change.' };
+        finish = finish.map(tool => tool.name === decline.name ? decline : tool);
+      }
+      const tools = open ? [...finish, ...sourceTools, ...resourceTools, ...skillTools, ...extra.map(item => item.tool)] : finish;
+      const call = await this.toolDecision(record, role, [{ role: "user", content: JSON.stringify({ ...context, ...(inspectionError ? { inspection_error: inspectionError } : {}), ...(skillContext.length ? { skills: skillContext } : {}),
         // Retained source grows by appending, so it stays ahead of every field
         // that changes between turns and remains a reusable prompt-cache prefix.
         ...sourcePacket(reads, batchReceipt ? { last_source_batch: batchReceipt } : {}, EXPERIMENT_SOURCE_LIMITS.workingSetBytes),
@@ -356,13 +383,16 @@ export class ExperimentRunner {
         else if (extraTool) result = await extraTool.run(call.arguments);
         else if ([readTool.name, searchTool.name].includes(call.name)) result = await this.lookup(record, call, accepted, candidate, signal, reads);
         else if (call.name === EXPERIMENT_CORPUS_CASES_TOOL.name) result = corpusInspectionCases(evaluation, call.arguments);
-        else keepPreview(await inspectCorpusResource(evaluation, call.arguments, { signal }));
+        else keepPreview(await corpus.find(item => item.tool.name === call.name).run(call.arguments));
       } catch (error) {
         if (signal.aborted || fatal.includes(error.code)) throw error;
         result = { error: error.message };
         // A picture a role asked for and did not get. Counted, so a relic that cannot be shown is seen in
         // status instead of only by the role.
-        if (extraTool?.image) record.view_errors = { count: (record.view_errors?.count || 0) + 1, last: String(error.message).slice(0, 200) };
+        if (extraTool?.image || call.arguments.format === 'image' || call.name === 'image.transform') {
+          inspectionError = { operation: call.name, detail: String(error.message).slice(0, 300) };
+          record.view_errors = { count: (record.view_errors?.count || 0) + 1, last: String(error.message).slice(0, 200) };
+        }
       }
       if (call.name === readTool.name && typeof result.content === "string") result = actionSummary({ action: readTool.name, result: { tool: call.name, request: call.arguments, ...result } }, EXPERIMENT_SOURCE_LIMITS.contextBytes).result;
       this.check(record, signal);
@@ -419,7 +449,7 @@ export class ExperimentRunner {
     try { result = await this.prepareCandidate(record, ...args); return result; }
     finally { record.in_flight = result?.staged ? "measuring" : null; try { this.service.assertOwner(); this.save(record); } catch { /* A replacement owner recovers this record. */ } }
   }
-  async prepareCandidate(record, instructions, signal, targets = [], { draft: built = null, review: builtReview = null, rebase = null, build = null, sweep = null, trustReview = false, set = null, revise = null } = {}) {
+  async prepareCandidate(record, instructions, signal, targets = [], { draft: built = null, review: builtReview = null, rebase = null, build = null, sweep = null, trustReview = false, set = null, revise = null, evidence = null } = {}) {
     const c = this.service.campaigns.load(record.id);
     const values = sweepValues(c.plan, sweep);
     if (c.state !== S.READY) throw new Error("Campaign is not ready for a candidate.");
@@ -430,7 +460,7 @@ export class ExperimentRunner {
     if (revise) targets = reviewSourceTargets(changeSummary(accepted.files, working, 8000));
     for (let attempt = 0; attempt <= CHECK_LIMITS.repairs; attempt++) {
       const draft = attempt === 0 && built ? { ...built, changes: Object.fromEntries(Object.entries(built.files).filter(([name, content]) => accepted.files[name] !== content)) }
-        : await this.draftCandidate(record, c, accepted.files, working, instructions, signal, targets, feedback, accepted.snapshot_digest, attempt === 0 ? rebase : null, attempt === 0 ? values : null, attempt === 0 ? set : null, attempt === 0 ? revise?.context : null);
+        : await this.draftCandidate(record, c, accepted.files, working, instructions, signal, targets, feedback, accepted.snapshot_digest, attempt === 0 ? rebase : null, attempt === 0 ? values : null, attempt === 0 ? set : null, attempt === 0 ? revise?.context : null, evidence);
       if (!draft.files) return build ? { ...draft, declined: true } : draft;
       // A repair turn describes the repair; the record keeps what the candidate is.
       intent ||= draft.hypothesis;
@@ -469,7 +499,7 @@ export class ExperimentRunner {
       targets = reviewSourceTargets(changeSummary(accepted.files, working, 8000));
     }
   }
-  async draftCandidate(record, c, accepted, working, instructions, signal, targets, feedback, snapshotDigest, rebase = null, sweep = null, set = null, revision = null) {
+  async draftCandidate(record, c, accepted, working, instructions, signal, targets, feedback, snapshotDigest, rebase = null, sweep = null, set = null, revision = null, evidence = null) {
     // A repair and a further round both edit the candidate; a first draft edits the accepted version.
     const onCandidate = !!(feedback || revision);
     if (set && c.plan.direct_edits && !feedback && !rebase) {
@@ -489,7 +519,22 @@ export class ExperimentRunner {
     // The writer changes what the program draws, so it may look at what the measured versions drew:
     // the same relic tools the diagnostic holds, within the writer's own lookup allowance.
     const relics = this.relicAccess(c, visibleEvaluation(c.plan, this.service.evaluations[c.plan.evaluation.ref]));
-    const lookups = relics ? { extra: [{ tool: relicsTool, run: args => listRelics(relics, args) }, { tool: relicTool, image: true, run: args => viewRelic(relics, args, { signal }) }] } : {};
+    const handlers = access => access ? [
+      { tool: relicsTool, run: args => listRelics(access, args) },
+      { tool: relicTool, image: true, run: args => this.viewRelic(access, args, { signal }) },
+    ] : [];
+    const lookups = { extra: handlers(relics), shown: [] };
+    if (record.retrying_evidence) context.retry_inspection = record.evidence_check;
+    if (evidence) {
+      const pinned = relics && { ...relics, runs: evidence.runs };
+      const available = handlers(pinned);
+      if (pinned) available.push(...this.corpusLookups(pinned.evaluation, signal, c.plan));
+      const view = await openWriterEvidence(evidence, available, signal);
+      lookups.shown = view.images;
+      context.evidence_view = view.receipt;
+      record.evidence_check = { status: 'verified', ...view.receipt };
+      this.save(record);
+    }
     const writerContext = { ...context, findings: agentFindings(c, "writer"),
       ...(relics ? { relics: { ...relicContext(c.plan), use: 'The brief already carries its diagnosis. View a relic only to confirm where and how the edit applies, not to repeat the investigation.' } } : {}),
       edit_rule: "Use the prefetched source and anchors. Make the change the idea needs at the size it needs: a local fix, or a replacement of a whole function, step or file where the present design is what loses score. test.submit_patch takes exact replacements and suits local edits; an empty before string fills an empty declared file and may accompany edits to existing files. A full-file candidate suits a rewrite. Remove code a change makes redundant instead of adding a special case beside it. Search/read only additional needed regions. Submit a supported hypothesis even when some cases remain unresolved. The harness runs the frozen evaluation after approval; no writer-side evaluation tool or advance proof of a score gain is required. Decline only when the edit cannot be supported by the available source and evidence. Lead the hypothesis with one concise sentence naming the concrete change and expected effect; omit workflow recaps and claimed check results. The coordinator supplies intent, not generated code or a diff.",
@@ -507,6 +552,8 @@ export class ExperimentRunner {
     let candidate, writer;
     try { writer = await this.sourceDecision(record, "writer", writerContext, tools, accepted, base, signal, prefetched, lookups);
     for (let repaired = false; ; repaired = true) {
+      if (writer.name === declineTool.name && writer.arguments.missing_operation)
+        throw evidenceFailure(writer.arguments.missing_operation, writer.arguments.reason);
       if (writer.name === declineTool.name) return { staged: false, reason: writer.arguments.reason };
       if (writer.name !== patchTool.name) { candidate = writer.arguments; break; }
       try { candidate = { changes: applyPatchEdits(working, writer.arguments.edits), hypothesis: writer.arguments.hypothesis,
@@ -547,7 +594,7 @@ export class ExperimentRunner {
   }
   async execute(record, call, signal) {
     this.check(record, signal);
-    if (call.name === "test.prepare") return this.prepare(record, call.arguments.instructions, signal, call.arguments.targets, { sweep: call.arguments.sweep_values, set: call.arguments.set });
+    if (call.name === "test.prepare") return this.prepare(record, call.arguments.instructions, signal, call.arguments.targets, { sweep: call.arguments.sweep_values, set: call.arguments.set, evidence: call.arguments.evidence });
     if (call.name === batchTool.name) return this.lookupBatch(record, call.arguments, this.service.campaigns.files(record.id).files, null, signal);
     if (call.name === "test.files") {
       const c = this.service.campaigns.load(record.id);
@@ -592,7 +639,7 @@ export class ExperimentRunner {
     });
   }
   integrate(record) {
-    if (![R.COMPLETE, R.BUDGET].includes(record.state) || !record.setup.integration || record.setup.integration.automatic === false || this.service.stopping) return;
+    if (![R.COMPLETE, R.IDEAS, R.BUDGET].includes(record.state) || !record.setup.integration || record.setup.integration.automatic === false || this.service.stopping) return;
     if (!this.service.campaigns.load(record.id).iterations.some(row => row.decision?.value === "accept")) return;
     try { this.service.integration.launch({ id: record.id, snapshot_digest: this.service.campaigns.files(record.id).snapshot_digest, integration: record.setup.integration, idempotency_key: "automatic_integration" }); }
     catch (error) { record.integration_error = error.message; this.save(record); }
@@ -606,8 +653,13 @@ export class ExperimentRunner {
     const skills = experimentSkillContext(record.setup.skills, "idea");
     let images = [];
     let notes = "";
-    const prepareTool = managerTools.find(tool => tool.name === "test.prepare");
+    let prepareTool = managerTools.find(tool => tool.name === "test.prepare");
     const diagnosed = diagnosing(record), diagnosis = diagnosed ? record.diagnoses?.findLast(item => item.findings) : null;
+    if (diagnosis?.findings.some(item => item.view)) {
+      prepareTool = structuredClone(prepareTool);
+      prepareTool.parameters.properties.addresses = diagnosedProposalsTool.parameters.properties.proposals.items.properties.addresses;
+      prepareTool.parameters.required.push("addresses");
+    }
     const ideaTool = diagnosed ? diagnosedProposalsTool : proposalsTool, groups = diagnosed ? agentGroupScores(c) : null;
     const relics = this.relicAccess(c, visibleEvaluation(c.plan, this.service.evaluations[c.plan.evaluation.ref]));
     // Evidence the ideas must answer to: where the score is lost, what is
@@ -656,9 +708,9 @@ export class ExperimentRunner {
         if (!diagnosed) record.idea_queue = { snapshot_digest: this.service.campaigns.files(c.id).snapshot_digest, proposals: proposals.slice(0, slots) };
         else {
           const findings = diagnosis?.findings.length || 0;
-          if (call.name === ideaTool.name && findings && proposals.some(proposal => !proposal.addresses?.length || proposal.addresses.some(id => id > findings)))
+          if ((call.name === ideaTool.name || diagnosis?.findings.some(item => item.view)) && findings && proposals.some(proposal => !proposal.addresses?.length || proposal.addresses.some(id => id > findings)))
             throw new Error(`Each brief must name the diagnosis findings it addresses (ids 1-${findings}).`);
-          const added = proposals.map(proposal => ({ ...proposal, ...(diagnosis && proposal.addresses?.length ? { addressed: addressedFindings(diagnosis, proposal.addresses) } : {}),
+          const added = proposals.map(proposal => ({ ...proposal, ...(diagnosis && proposal.addresses?.length ? { addressed: addressedFindings(diagnosis, proposal.addresses), evidence: proposal.addresses.map(id => diagnosis.findings.find(f => f.id === id)?.view).find(Boolean) ?? null } : {}),
             id: record.idea_seq = (record.idea_seq || 0) + 1 }));
           // A single prepared idea runs next; a batch joins the triaged queue.
           const admitted = admitProposals(record.idea_queue?.proposals || [], added, Math.min(slots, DIAGNOSIS.queue), { first: call.name === prepareTool.name });
@@ -724,9 +776,15 @@ export class ExperimentRunner {
     record.idea_refreshes = (record.idea_refreshes || 0) + 1; this.save(record);
   }
   async diagnoseSafely(record, c, target, signal) {
-    try { await this.diagnose(record, c, target, signal); }
+    try {
+      try { await this.diagnose(record, c, target, signal); }
+      catch (error) {
+        if (signal.aborted || error.code !== R.EVIDENCE) throw error;
+        await this.diagnose(record, c, target, signal);
+      }
+    }
     catch (error) {
-      if (signal.aborted || [...fatal, EXPERIMENT_SCOPE_UNREACHABLE].includes(error.code) || record.error === "model_usage_unknown") throw error;
+      if (signal.aborted || [...fatal, R.EVIDENCE, EXPERIMENT_SCOPE_UNREACHABLE].includes(error.code) || record.error === "model_usage_unknown") throw error;
       // One attempt per measured result. The loop goes on with the untriaged queue.
       const message = String(error.message || "Diagnosis did not complete.").slice(0, 500);
       record.diagnoses = [...(record.diagnoses || []), { after: target.after, error: message }].slice(-DIAGNOSIS.history);
@@ -745,8 +803,15 @@ export class ExperimentRunner {
     const latest = corpus && latestRun ? this.store.get(K.CASE_RESULTS, latestRun) : null;
     const compared = latest && priorRun ? this.store.get(K.CASE_RESULTS, priorRun) : null;
     const relics = this.relicAccess(c, visible);
+    const inspected = [];
+    const inspect = async args => {
+      const view = await this.viewRelic(relics, args, { signal });
+      const ref = viewedEvidence(relics, args, view);
+      if (ref) view.result.evidence_view_id = inspected.push(ref);
+      return view;
+    };
     const extra = [...(latest ? [{ tool: caseScoresTool, run: args => caseScorePage(c.plan, visible, latest, compared, args, DIAGNOSIS.casePage) }] : []),
-      ...(relics ? [{ tool: relicsTool, run: args => listRelics(relics, args) }, { tool: relicTool, image: true, run: args => viewRelic(relics, args, { signal }) }] : [])];
+      ...(relics ? [{ tool: relicsTool, run: args => listRelics(relics, args) }, { tool: relicTool, image: true, run: inspect }] : [])];
     const overview = await this.sourceIndex.overview(c.plan, accepted, signal);
     const previous = record.diagnoses?.findLast(item => item.findings), groups = agentGroupScores(c);
     const held = (record.idea_queue?.proposals || []).filter(proposal => proposal.held).map(proposal => proposal.id);
@@ -762,14 +827,21 @@ export class ExperimentRunner {
       diagnosis_rule: `Work out where the score is lost on the cases you may study. Report findings as general failure categories with case counts and the declared groups they affect, largest first. Never name a case position, coordinate, resource or answer value, and never describe a failure so that an edit could special-case particular cases or locations. Every finding names its evidence. For each finding answer reachable, meaning: can an edit to the editable files fix it? Judge from their source and instructions. Answer no when the cause lies outside them, such as fixed input data, read-only code or information the program never receives; keep unknown for what the evidence does not settle.${row ? " Say in delta which cases improved or regressed and why. unchanged_scores means every case scored exactly as the version it was compared with." : ""} Triage every queued idea on this evidence: keep it, amend it with replacement instructions, or drop it citing the measured iteration whose result disproves it; a candidate with unchanged scores disproves queued ideas that pull the same lever the same way. Without a measured reason, keep. List kept ids best first in order. Set needs_ideas when the queue is empty or a finding has no queued idea addressing it.` };
     // A diagnosis starts from what the program actually produced: the harness shows it the worst cases as
     // pictures, so seeing them does not depend on the role asking.
+    if (latest && !relics && c.plan.relics?.some(item => ['image', 'annotations'].includes(item.media)))
+      throw evidenceFailure(relicTool.name, "The owner has no measured relic store for this visual diagnosis.");
     const views = latest && relics ? await this.diagnosisViews(record, c, visible, latest, relics, target.after ? "latest" : "baseline", signal) : null;
-    if (views) context.evidence_views = views.context;
+    if (views) {
+      inspected.push(...views.references);
+      if (record.evidence_check?.status === 'awaiting_baseline') record.evidence_check = { status: 'baseline_available', views: inspected.length };
+      context.evidence_views = views.context;
+    }
+    context.diagnosis_rule += " Cite the numbered image or evidence_view_id in view_id for each visual finding. Keep case-specific details in that reference. Use source and scores for nonvisual findings.";
     record.diagnosis_count = (record.diagnosis_count || 0) + 1; this.save(record);
     const reads = this.heldSource(record, DIAGNOSTIC, c.plan, accepted, prefetchSource(c.plan, accepted, [], overview));
     let call;
-    try { call = await this.sourceDecision(record, DIAGNOSTIC, context, [diagnosisTool], accepted, candidate, signal, reads, { lookupTurns: DIAGNOSIS.lookups, extra, shown: views?.images || [] }); }
+    try { call = await this.sourceDecision(record, DIAGNOSTIC, context, [diagnosisTool], accepted, candidate, signal, reads, { lookupTurns: DIAGNOSIS.lookups, extra, shown: views?.images || [], inspected }); }
     finally { this.keepSource(record, DIAGNOSTIC, reads); }
-    this.applyDiagnosis(record, c, target, call.arguments);
+    this.applyDiagnosis(record, c, target, call.arguments, inspected);
   }
   // The worst cases of a measured version, drawn from its first picture relic. One case per distinct set of
   // groups first, so one failing group does not fill every view; then the next worst. Cases are named only
@@ -780,23 +852,40 @@ export class ExperimentRunner {
     const page = caseScorePage(c.plan, visible, latest, null, { order: "worst" }, visible.cases.length), grouped = page.columns.includes("groups");
     const at = page.columns.indexOf("score"), key = row => grouped ? JSON.stringify(row[1]) : "";
     const seen = new Set(), first = page.rows.filter(row => !seen.has(key(row)) && seen.add(key(row))), rest = page.rows.filter(row => !first.includes(row));
-    const images = [], rows = [];
+    const images = [], rows = [], references = [];
+    let failure, misses = 0;
+    const entries = relics.store?.manifest(relics.runs[version])?.relics[relic.id]?.entries;
     for (const row of [...first, ...rest]) {
-      if (images.length >= DIAGNOSIS.views) break;
+      if (entries && !Object.hasOwn(entries, visible.cases[row[0]].id)) continue;
+      if (images.length >= DIAGNOSIS.views || misses >= DIAGNOSIS.views) break;
       let view;
       try { view = await this.viewRelic(relics, { relic: relic.id, version, case_index: row[0] }, { signal }); }
-      catch (error) { if (signal?.aborted) throw error; continue; }
+      catch (error) {
+        if (signal?.aborted) throw error;
+        failure = `${relic.id} on development case ${row[0]} (${version}): ${error.message}`;
+        misses++;
+        continue;
+      }
       // One picture a request can carry; anything else would drop every image of the turn.
-      if (view.images?.length !== 1 || !inlineImageAccepted(view.images[0])) continue;
+      if (view.images?.length !== 1 || !inlineImageAccepted(view.images[0])) {
+        failure = `Preview of ${relic.id} on development case ${row[0]} could not be delivered.`;
+        misses++;
+        continue;
+      }
+      misses = 0;
+      references.push(viewedEvidence(relics, { relic: relic.id, version, case_index: row[0] }, view));
       images.push(view.images[0]); rows.push([images.length, row[0], ...(grouped ? [row[1]] : []), row[at]]);
     }
+    if (!images.length && failure) throw evidenceFailure(relicTool.name, failure);
     if (!images.length) return null;
     record.diagnosis_views = (record.diagnosis_views || 0) + images.length;
-    return { images, context: { relic: relic.id, version, columns: ["image", "case_index", ...(grouped ? ["groups"] : []), "score"], rows,
+    return { images, references, context: { relic: relic.id, version, columns: ["image", "case_index", ...(grouped ? ["groups"] : []), "score"], rows,
       note: `The attached images are the "${relic.id}" relic of the lowest-scoring cases you may study, in this order. Look at them first and say in your evidence what the program produced there and how it differs from what the plan asks for; then read source to find why. View other cases or relics with ${relicTool.name} when these do not settle it.` } };
   }
-  applyDiagnosis(record, c, target, args) {
-    const findings = args.findings.map((item, index) => ({ id: index + 1, category: item.category, cases: item.cases, groups: item.groups || [], reachable: item.reachable, evidence: item.evidence }));
+  applyDiagnosis(record, c, target, args, inspected = []) {
+    if (args.findings.some(item => item.view_id && !inspected[item.view_id - 1]))
+      throw evidenceFailure(diagnosisTool.name, "Finding cited a view the diagnostic did not inspect.");
+    const findings = args.findings.map((item, index) => ({ id: index + 1, category: item.category, cases: item.cases, groups: item.groups || [], reachable: item.reachable, evidence: item.evidence, ...(item.view_id ? { view: inspected[item.view_id - 1] } : {}) }));
     const main = findings.reduce((best, item) => item.cases > best.cases ? item : best);
     const measured = new Set(c.iterations.filter(row => row.status === "completed").map(row => row.number));
     const triage = applyTriage(record.idea_queue?.proposals || [], args, measured);
@@ -831,7 +920,7 @@ export class ExperimentRunner {
     const note = reason => { record.preparations = [...(record.preparations || []), { ok: false, ahead: true, reason: String(reason).slice(0, 200), model_calls: record.usage.model_calls }].slice(-8); };
     try {
       validateEditTargets(c.plan, accepted.files, proposal.targets || []);
-      const draft = await this.draftCandidate(record, c, accepted.files, accepted.files, proposal.instructions, signal, proposal.targets || [], null, accepted.snapshot_digest, null, sweepValues(c.plan, proposal.sweep_values), proposal.set);
+      const draft = await this.draftCandidate(record, c, accepted.files, accepted.files, proposal.instructions, signal, proposal.targets || [], null, accepted.snapshot_digest, null, sweepValues(c.plan, proposal.sweep_values), proposal.set, null, proposal.evidence);
       if (!draft.files) return note(draft.reason);
       const review = selectedCandidateChecks(record.setup, accepted.files, draft.files).length || (draft.direct && c.plan.direct_edits.review === false) ? null
         : await this.reviewCandidate(record, c, accepted.files, draft, { ok: true, results: [], skipped: true }, signal);
@@ -845,7 +934,8 @@ export class ExperimentRunner {
       // Out of budget or failed: the brief stays queued without code. A budget
       // stop then happens at the next paid decision, as usual.
       if (signal.aborted || ["model_usage_unknown", "owner_fenced", EXPERIMENT_PROMPT_LOG_UNAVAILABLE, PROVIDER_REFUSED_REPEATEDLY].includes(error.code) || record.error === "model_usage_unknown") throw error;
-      note(error.message);
+      if (error.code === R.EVIDENCE) proposal.evidence_retry = true;
+      else note(error.message);
     } finally {
       record.building_ahead = false;
       try { this.service.assertOwner(); this.save(record); } catch { /* A replacement owner recovers this record. */ }
@@ -875,7 +965,7 @@ export class ExperimentRunner {
     if (!build.fix_it) return this.prepare(record, proposal.instructions, signal, targets, { build, review: rebased.shared.length ? null : built.review,
       draft: { files: rebased.files, hypothesis: built.hypothesis, context: { ...built.context, targets, inventory: actionSummary({ action: "test.files", result: fileInventory(c.plan, accepted.files) }, 4096).result } } });
     // One fix-it attempt from the original brief, the earlier change and the new source.
-    const result = await this.prepare(record, proposal.instructions, signal, targets, { build, rebase: { conflicts: rebased.conflicts,
+    const result = await this.prepare(record, proposal.instructions, signal, targets, { build, evidence: proposal.evidence, rebase: { conflicts: rebased.conflicts,
       previous_change: changeSummary(base, files, AHEAD.previousChangeBytes),
       rule: "This idea was implemented against an earlier accepted version and its change no longer applies to the files now accepted. Re-implement the same idea once on the current accepted source. previous_change shows the earlier edit for reference only. Decline if the idea no longer fits." } });
     if (!result.declined) return result;
@@ -894,7 +984,7 @@ export class ExperimentRunner {
     // One attempt per measured candidate, whatever becomes of it.
     record.revised_through = last.number; this.save(record);
     const files = this.service.campaigns.snapshot(last.snapshot_digest).files, moves = groupMoves(c, last);
-    return { files, instructions: entry.instructions, context: { round: entry.round + 1, of: rounds, iteration: last.number,
+    return { files, evidence: entry.evidence, instructions: entry.instructions, context: { round: entry.round + 1, of: rounds, iteration: last.number,
       previous_change: changeSummary(accepted.files, files, AHEAD.previousChangeBytes),
       result: { kept: false, reason: String(last.decision.reason || "").slice(0, 240), ...(last.unchanged_outputs ? { output: "identical to the accepted version on every case" } : {}),
         ...(moves ? { groups_helped: moves.helped, groups_hurt: moves.hurt } : {}) },
@@ -902,7 +992,7 @@ export class ExperimentRunner {
   }
   async drive(record, signal) {
     let previous = null;
-    let failedPreparations = 0, failedRounds = 0;
+    let failedPreparations = record.failed_preparations || 0, failedRounds = record.failed_rounds || 0;
     const remember = value => {
       previous = value;
       const { action, request, error, staged, reason } = actionSummary(value);
@@ -916,6 +1006,7 @@ export class ExperimentRunner {
     };
     try {
       while (true) {
+        record.failed_preparations = failedPreparations; record.failed_rounds = failedRounds;
         const c = this.service.campaigns.load(record.id);
         if (terminal(c)) { record.state = c.state === S.BLOCKED ? R.ERROR : c.state === S.CANCELLED ? R.CANCELLED : R.COMPLETE; record.phase = c.state; break; }
         if (c.state === S.REVIEW) { record.state = R.REVIEW; record.phase = "review"; record.paused_at = this.now(); break; }
@@ -947,32 +1038,49 @@ export class ExperimentRunner {
             record.no_effect = [...(record.no_effect || []), { iteration: judged.number, hypothesis: String(judged.hypothesis || '').slice(0, 300) }].slice(-EXPERIMENT_NO_EFFECT_KEPT);
           if (target) { await this.diagnoseSafely(record, c, target, signal); continue; }
         }
-        let call;
+        let call, revise;
         try {
           // A diagnosis that found a failure no queued idea addresses asks for one
           // refill before the queue continues.
           // A candidate that was measured and not kept goes back to the writer with its result while the plan
           // allows the idea another round, before any other idea is taken up.
-          const revise = sweeping(record) ? null : this.revision(record, c);
+          revise = sweeping(record) ? null : this.revision(record, c);
           const refill = !revise && diagnosing(record) && record.needs_ideas && !sweeping(record);
           if (refill) { record.needs_ideas = false; this.save(record); }
           call = revise ? { name: "test.prepare", arguments: { instructions: revise.instructions, targets: [] } }
             : (refill ? null : this.queuedIdea(record, c)) || await this.ideaBrief(record, c, previous, signal, remember);
-          remember({ action: call.name, arguments: call.arguments, result: await (revise ? this.prepare(record, revise.instructions, signal, [], { revise })
+          remember({ action: call.name, arguments: call.arguments, result: await (revise ? this.prepare(record, revise.instructions, signal, [], { revise, evidence: revise.evidence })
             : call.built ? this.preparePrebuilt(record, call.arguments, call.built, signal) : this.execute(record, call, signal)) });
           // Which idea, and which round of it, each measured candidate is.
           if (previous.result.staged && previous.result.iteration && c.plan.development?.rounds > 1) {
-            const entries = Object.entries({ ...record.development, [previous.result.iteration]: { instructions: String(call.arguments?.instructions || "").slice(0, 8000), round: revise ? revise.context.round : 1 } });
+            const entries = Object.entries({ ...record.development, [previous.result.iteration]: { instructions: String(call.arguments?.instructions || "").slice(0, 8000), evidence: revise?.evidence || call.arguments?.evidence, round: revise ? revise.context.round : 1 } });
             record.development = Object.fromEntries(entries.slice(-16)); this.save(record);
           }
           // A sweep value that could not be staged, or a declined further round, is not a failed idea.
           failedPreparations = previous.result.staged ? 0 : call.arguments?.sweep || revise ? failedPreparations : failedPreparations + 1;
         }
         catch (error) {
+          if (error.code === R.EVIDENCE && call && !signal.aborted) {
+            const retrying = !!record.retrying_evidence || !!call.arguments.evidence_retry;
+            record.evidence_check = { status: retrying ? R.EVIDENCE : "retrying", operation: error.operation, detail: error.message,
+              ...(call.arguments.evidence ? { reference: call.arguments.evidence } : {}), instructions: call.arguments.instructions };
+            if (revise) record.revised_through = revise.context.iteration - 1;
+            else {
+              const proposal = { ...call.arguments, ...(call.built ? { built: call.built } : {}) };
+              delete proposal.evidence_retry;
+              record.idea_queue.proposals.unshift(proposal);
+            }
+            record.retrying_evidence = true; this.save(record);
+            if (retrying) throw error;
+            continue;
+          }
           if (signal.aborted || fatal.includes(error.code) || record.error === "model_usage_unknown") throw error;
           remember({ action: call?.name || "test.prepare", arguments: call?.arguments, error: String(error.message || "Action did not complete.").slice(0, 1000) });
           failedPreparations++;
         }
+        if (['resuming', 'retrying'].includes(record.evidence_check?.status) && previous?.result)
+          record.evidence_check = { ...record.evidence_check, status: 'recovered' };
+        delete record.retrying_evidence;
         if (previous?.result?.staged) { delete record.idea_pressure; failedRounds = 0; }
         if (failedPreparations >= EXPERIMENT_IDEA_LIMITS.failedPreparations) {
           // Several briefs in a row produced no candidate. The idea role is told
@@ -986,19 +1094,37 @@ export class ExperimentRunner {
         }
       }
     } catch (error) {
-      record.state = error.code === EXPERIMENT_SCOPE_UNREACHABLE ? R.COMPLETE
-        : ["experiment_budget", EXPERIMENT_IDEA_EXHAUSTED].includes(error.code) || signal.reason?.code === "experiment_budget" ? R.BUDGET
+      record.state = error.code === R.EVIDENCE ? R.EVIDENCE : error.code === EXPERIMENT_IDEA_EXHAUSTED ? R.IDEAS
+        : error.code === EXPERIMENT_SCOPE_UNREACHABLE ? R.COMPLETE
+        : error.code === "experiment_budget" || signal.reason?.code === "experiment_budget" ? R.BUDGET
         : signal.reason?.code === "owner_shutdown" ? R.INTERRUPTED : signal.aborted ? R.CANCELLED : R.ERROR;
-      record.error = [...fatal, EXPERIMENT_IDEA_EXHAUSTED, EXPERIMENT_SCOPE_UNREACHABLE].includes(error.code) ? error.code : record.error || "runner_interrupted";
+      if (record.state === R.EVIDENCE) {
+        record.paused_at = this.now();
+        record.evidence_check = { ...record.evidence_check, status: R.EVIDENCE, operation: error.operation, detail: error.message };
+      }
+      record.error = [...fatal, R.EVIDENCE, EXPERIMENT_IDEA_EXHAUSTED, EXPERIMENT_SCOPE_UNREACHABLE].includes(error.code) ? error.code : record.error || "runner_interrupted";
       // An operator's stop is not a failure.
       if (record.state === R.CANCELLED) { record.error = null; delete record.error_detail; record.stopped = "operator"; }
       record.phase = "stopped";
     }
     try { this.service.assertOwner(); this.save(record); } catch { /* Replacement owner recovers this record. */ }
   }
-  resume(id) {
+  resumeEvidence(id) {
+    this.service.assertOwner();
+    if (this.service.stopping) throw new Error("Experiment owner is stopping.");
     const record = this.load(id);
-    if (record?.state !== R.REVIEW || this.service.campaigns.load(id).state === S.REVIEW) return;
+    if (record?.state === R.RUNNING) return this.status(id);
+    if (record?.state !== R.EVIDENCE) throw new Error("Only a runner blocked on evidence can retry its brief.");
+    this.resume(id, true);
+    return this.status(id);
+  }
+  resume(id, evidence = false) {
+    const record = this.load(id);
+    if (record?.state !== (evidence ? R.EVIDENCE : R.REVIEW)) return;
+    if (!evidence && this.service.campaigns.load(id).state === S.REVIEW) return;
+    delete record.retrying_evidence;
+    if (evidence) record.evidence_check = { ...record.evidence_check, status: 'resuming' };
+    record.error = null;
     if (record.deadline_at != null) record.deadline_at += Math.max(0, this.now() - record.paused_at);
     delete record.paused_at;
     record.state = R.RUNNING; this.save(record); this.start(id);
@@ -1006,7 +1132,7 @@ export class ExperimentRunner {
   async stop(id) {
     const task = this.active.get(id);
     if (task) { task.controller.abort(); await task.promise; }
-    else { const record = this.load(id); if (!record) throw new Error("Unknown test runner."); if (record.state === R.REVIEW) { record.state = R.CANCELLED; record.phase = "stopped"; this.save(record); } }
+    else { const record = this.load(id); if (!record) throw new Error("Unknown test runner."); if ([R.REVIEW, R.EVIDENCE].includes(record.state)) { record.state = R.CANCELLED; record.phase = "stopped"; this.save(record); } }
     if (this.load(id)?.state === R.CANCELLED) this.service.campaigns.cancelIdle(id);
     return { id, runner: this.status(id) };
   }

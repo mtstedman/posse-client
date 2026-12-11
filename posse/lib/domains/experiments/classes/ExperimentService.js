@@ -1,3 +1,5 @@
+import { WRITER_EVIDENCE_PROTOCOL } from '../../../catalog/experiment-workspace.js';
+import { evidenceRunIds } from '../functions/visual-evidence.js';
 import { ExperimentCorpusService } from './ExperimentCorpusService.js';
 import { ExperimentSetupService } from './ExperimentSetupService.js';
 import { SETUP_AGENT_OPERATIONS } from '../../../catalog/experiment-setup-agent.js';
@@ -36,19 +38,20 @@ export class ExperimentService {
     if (Object.values(SETUP_AGENT_OPERATIONS).includes(operation)) return this.setups.request(operation, args);
     if (Object.values(EXPERIMENT_CORPUS_OPERATIONS).includes(operation)) return this.corpora.request(operation, args);
     const keys = {
-      [O.SETUP_SCHEMA]: [], [O.SETUP_VALIDATE]: ["setup"], [O.LAUNCH]: ["setup", "setup_digest", "idempotency_key"], [O.STOP]: ["id"], [O.INTEGRATE]: ["id", "snapshot_digest", "integration", "idempotency_key"], [O.INTEGRATION_LOG]: ["id", "stage", "check"], [O.CASE_RESULTS]: ["id", "which"], [O.RELICS]: ["id", "which"],
+      [O.SETUP_SCHEMA]: [], [O.SETUP_VALIDATE]: ["setup"], [O.LAUNCH]: ["setup", "setup_digest", "idempotency_key"], [O.RESUME]: ["id"], [O.STOP]: ["id"], [O.INTEGRATE]: ["id", "snapshot_digest", "integration", "idempotency_key"], [O.INTEGRATION_LOG]: ["id", "stage", "check"], [O.CASE_RESULTS]: ["id", "which"], [O.RELICS]: ["id", "which"],
       [O.CREATE]: ["idempotency_key", "plan", "files"], [O.GET]: ["id"], [O.LIST]: [], [O.FILES]: ["id"], [O.REPORT]: ["id"], [O.REVIEW]: ["id"], [O.PROGRESS]: ["id"],
       [O.STAGE]: ["id", "idempotency_key", "expected_revision", "changes", "hypothesis"],
       [O.RUN]: ["id", "idempotency_key", "expected_revision", "snapshot_digest"],
       [O.DECIDE]: ["id", "idempotency_key", "expected_revision", "snapshot_digest", "decision", "reason"], [O.CANCEL]: ["id", "run_id"],
     }[operation];
     if (!Array.isArray(keys) || !args || typeof args !== "object" || Array.isArray(args) || Object.keys(args).length !== keys.length || keys.some(key => !Object.hasOwn(args, key))) throw new Error("Invalid experiment operation arguments.");
-    if (operation === O.SETUP_SCHEMA) return { ...experimentSetupContract(), runtime: { configured: !!this.backend,
+    if (operation === O.SETUP_SCHEMA) return { ...experimentSetupContract(), runtime: { configured: !!this.backend, writer_evidence_protocol: WRITER_EVIDENCE_PROTOCOL,
       evaluations: Object.entries(this.evaluations).map(([ref, evaluation]) => ({ ref, digest: experimentDigest(evaluation), cases: evaluation.cases?.length ?? 0, scorers: evaluation.scorers || {} })) } };
     if (operation === O.SETUP_VALIDATE) return validateExperimentSetup(args.setup);
     if (operation === O.LAUNCH) return this.runner.launch(args);
     if (operation === O.INTEGRATION_LOG) return this.integration.log(args);
     if (operation === O.INTEGRATE) return this.integration.launch(args);
+    if (operation === O.RESUME) return this.runner.resumeEvidence(args.id);
     if (operation === O.STOP) { await this.integration.stop(args.id); return { ...(this.runner.load(args.id) ? await this.runner.stop(args.id) : { id: args.id }), integration: this.integration.status(args.id) }; }
     if (operation === O.CREATE) return this.campaigns.create(args);
     if (operation === O.GET) return this.campaigns.get(args.id);
@@ -156,7 +159,13 @@ export class ExperimentService {
         this.campaigns.complete(c.id, run.id, { metrics: Object.fromEntries(snapshot.metrics.map(m => [m.id, m.current])), evidence_digest: result.evidence_digest, field_summary: fieldSummary, split,
           groups, unchanged_scores: unchangedCaseScores(compared, caseReport),
           output_digest: returned.size === evaluation.cases.length ? createHash('sha256').update(JSON.stringify([...returned].sort(([a], [b]) => a < b ? -1 : 1))).digest('hex') : null });
-        if (this.relics) { try { const after = this.campaigns.load(c.id); this.relics.retain(this.relicRuns(after), after.iterations.filter(row => row.run_id).slice(-RELIC_LIMITS.keptRuns).map(row => row.run_id)); } catch { /* Retention is retried after the next run. */ } }
+        if (this.relics) {
+          try {
+            const after = this.campaigns.load(c.id);
+            const recent = after.iterations.filter(row => row.run_id).slice(-RELIC_LIMITS.keptRuns).map(row => row.run_id);
+            this.relics.retain(this.relicRuns(after), [...recent, ...evidenceRunIds(this.runner.load(c.id))]);
+          } catch { /* Retention is retried after the next run. */ }
+        }
       } catch (error) {
         // Guest diagnostics must not leak private host paths or become policy.
         if (!error.cleanupUnconfirmed) {

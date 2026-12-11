@@ -86,7 +86,7 @@ export const EXPERIMENT_PATCH_TOOL = { name: "test.submit_patch", description: "
   edits: patchEdits, hypothesis,
   variants: { type: "array", maxItems: EXPERIMENT_SWEEP_LIMITS.values - 1, description: sweepVariants, items: object({ label: sweepLabel, edits: patchEdits }) },
 }), "variants") };
-export const EXPERIMENT_DECLINE_TOOL = { name: "test.decline_candidate", description: "Decline this preparation when source evidence is insufficient or no supported improvement is available. Return a concise reason; never invent an unsafe edit to satisfy a lookup limit.", parameters: object({ reason: toolText }) };
+export const EXPERIMENT_DECLINE_TOOL = { name: "test.decline_candidate", description: "Decline this preparation when source evidence is insufficient or no supported improvement is available. Return a concise reason; never invent an unsafe edit to satisfy a lookup limit.", parameters: optional(object({ reason: toolText, missing_operation: { ...text(240), description: "Only when required evidence could not be opened: name the missing tool or failed view. Omit when you inspected the evidence and it does not support a change." } }), "missing_operation") };
 export const EXPERIMENT_REVIEW_TOOL = { name: "test.review_candidate", description: "Review whether the proposed general change follows the approved plan and can be tested. This does not score the candidate.", parameters: object({ approved: { type: "boolean" }, reason: toolText }) };
 export const EXPERIMENT_READ_TOOL = { name: "test.read", description: "Read a bounded range of a declared accepted or candidate payload file. One range only: when two or more ranges or searches are needed, use test.lookup_batch instead, in one turn.", parameters: object({
   path: { type: "string", minLength: 1, maxLength: 240 }, version: { enum: ["accepted", "candidate"] }, start_line: count(1000000), line_count: count(200),
@@ -139,6 +139,7 @@ const finding = object({
   evidence: { ...text(600), description: "What was measured or viewed that shows it: counts, scores, groups." },
   reachable: { enum: ["yes", "no", "unknown"], description: "Can editing the declared editable files fix this failure? yes: an edit there can change the behaviour that causes it. no: the cause lies outside them, such as fixed input data, read-only code or information the program never receives. unknown: the source and evidence do not settle it." },
 });
+finding.properties.view_id = { ...count(100), description: "For a visual finding, cite the evidence view ID you actually inspected. Omit for findings supported solely by scores or source." };
 const triage = { ...object({ id: count(1000000), action: { enum: ["keep", "amend", "drop"] }, reason: text(400),
   evidence_iteration: { ...count(1000), description: "Required for drop: the measured iteration whose result disproves this idea." },
   instructions: { ...toolText, description: "Required for amend: the replacement brief." } }), required: ["id", "action", "reason"] };

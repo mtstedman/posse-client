@@ -27,13 +27,16 @@ export function corpusInspectionCases(evaluation, { offset = 0 }) {
 
 // Select only from the frozen resource bindings. Never expose owner manifests,
 // answer keys, arbitrary filesystem paths, or base64 as model text.
-export async function inspectCorpusResource(evaluation, args, { signal, viewImage = viewImageWithinScope, tempRoot = os.tmpdir(), convert = convertImageFileToPngExplicit, converters = null, toJpeg = convertImageToJpeg } = {}) {
+export async function inspectCorpusResource(evaluation, args, { signal, relics = [], viewImage = viewImageWithinScope, tempRoot = os.tmpdir(), convert = convertImageFileToPngExplicit, converters = null, toJpeg = convertImageToJpeg } = {}) {
   signal?.throwIfAborted();
   const { case_index: index, alias, format, offset = 0, region, detail } = args;
   if (!Number.isInteger(index) || index < 0 || index >= evaluation.cases.length || !CORPUS_INSPECTION_FORMATS.includes(format)
     || !Number.isInteger(offset) || offset < 0 || !/^[a-z][a-z0-9_]{0,63}$/.test(alias || '') || ((region !== undefined || detail !== undefined) && format !== 'image')) throw new Error('Invalid corpus inspection.');
   // An image carried as several files is shown as the one picture they make; text and hex show the named file.
-  const item = evaluation.cases[index], names = format === 'image' ? resourcePartAliases(item.resources, alias) : [alias];
+  const item = evaluation.cases[index];
+  const declaredParts = format === 'image' && !Object.hasOwn(item.resources, alias)
+    && relics.find(relic => relic.resource === alias && relic.resource_parts?.length)?.resource_parts;
+  const names = declaredParts || (format === 'image' ? resourcePartAliases(item.resources, alias) : [alias]);
   const bindings = names.map(name => Object.hasOwn(item.resources, name) && item.resources[name]);
   if (bindings.some(binding => !validResourceBinding(binding))) throw new Error('Unknown corpus resource alias.');
   const resources = bindings.map(binding => evaluation.resources[binding.resource_id]);

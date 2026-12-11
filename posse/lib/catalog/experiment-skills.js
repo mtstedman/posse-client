@@ -1,3 +1,4 @@
+import { EXPERIMENT_MAX_CASES } from './experiment-max-cases.js';
 // Caller-owned experiment capabilities, not grants for native/host tools.
 export const EXPERIMENT_SKILLS = [{ id: 'image-manipulation', version: 1,
   description: 'Inspect and compare deterministic image preprocessing: geometry, denoising, contrast, edges and background masks.',
@@ -27,7 +28,7 @@ export const IMAGE_OPERATIONS = [
 ];
 // region: the part of a large corpus image to work on. An image beyond inputPixels or maxSide is never decoded
 // whole; the region is cut from it first.
-export const IMAGE_SOURCE_SCHEMA = { oneOf: [object({ case_index: integer(0, 999), alias: { type: 'string', pattern: '^[a-z][a-z0-9_]{0,63}$' },
+export const IMAGE_SOURCE_SCHEMA = { oneOf: [object({ case_index: integer(0, EXPERIMENT_MAX_CASES - 1), alias: { type: 'string', pattern: '^[a-z][a-z0-9_]{0,63}$' },
   region: { type: 'array', minItems: 4, maxItems: 4, items: integer(0, 1000000), description: '[x, y, width, height] in the image\'s own pixels. Required for an image too large to decode whole; optional otherwise.' } }, ['case_index', 'alias']), object({ artifact: { type: 'string', pattern: '^[a-f0-9]{64}$' } })] };
 export const IMAGE_TOOLS = [
   { name: 'image.tools', description: 'Discover image operations and their parameter schemas. No pixel data or answers.', parameters: object({}) },
