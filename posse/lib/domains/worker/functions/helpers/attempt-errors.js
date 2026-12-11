@@ -7,7 +7,7 @@ import { linkFailedAttemptSnapshot } from "./failed-attempt-recovery.js";
 // Execute-attempt error taxonomy extracted from worker.js:
 // deterministic interruptions, retryable interruptions, and catastrophic errors.
 
-import { abandonJobScopeExpansionRequest, completeAttempt, decrementAttemptCount, flagStallResume, getAttempts, getJob, incrementAndCreateAttempt, incrementAttemptCount, logEvent, listJobsByWorkItem, setJobError, settleJobScopeExpansionAttempt, storeArtifact, updateJobPayload, updateJobProvider } from "../../../queue/functions/index.js";
+import { abandonJobScopeExpansionRequest, completeAttempt, decrementAttemptCount, flagStallResume, getAttempts, getJob, getWorkItem, incrementAndCreateAttempt, incrementAttemptCount, logEvent, listJobsByWorkItem, setJobError, settleJobScopeExpansionAttempt, storeArtifact, updateJobPayload, updateJobProvider } from "../../../queue/functions/index.js";
 import { parseJobPayload } from "../../../queue/functions/payload.js";
 import { C } from "../../../../shared/format/functions/colors.js";
 import { getProviderBackoff, getProviderName, getProviderRateLimitState, pauseProvider } from "../../../providers/functions/provider.js";
@@ -24,6 +24,8 @@ import { activeSiblingWriteLocks, siblingLockSummary } from "../../../queue/func
 import { siblingJobScopePaths } from "../../../queue/functions/file-locks.js";
 import { unfinishedSiblingDirtOwners } from "./worktree-dirty-classification.js";
 import { EVENT_TYPES, EVENT_ACTORS } from "../../../../catalog/event.js";
+import { ONESHOT_DEMOTED_TO_PLAN_CODE } from "../../../../catalog/research-routing.js";
+import { resolvePendingWholeTaskOneshotScope } from "../../../research/functions/intake-routing.js";
 import { PLANNER_CLARIFICATION_REVIEW_TYPE } from "../../../../catalog/tools/planner-clarification.js";
 import { ENVIRONMENT_SETUP_REVIEW_TYPE } from "../../../../catalog/tools/environment-setup.js";
 import { planCompileIncompleteInAttempt } from "../../../planning/functions/plan-compiler.js";
@@ -240,6 +242,53 @@ async function preserveWorkForResumeBestEffort(job, attempt, wtPath) {
       message: `Scope-approval pause left dirty state for setup recovery: ${error?.message || String(error)}`,
     });
   }
+}
+
+/**
+ * A whole-task one-shot developer whose start-time discovery found no file it
+ * may write has already handed its work item to the planner. End its job as
+ * canceled, superseded by that plan, before any provider ran: never a failed
+ * attempt, a retry or a dead letter.
+ */
+export function handleOneshotDemotedToPlan(worker, {
+  attempt,
+  err,
+  job,
+  leaseToken,
+  startTime,
+} = {}) {
+  if (err?.code !== ONESHOT_DEMOTED_TO_PLAN_CODE) return false;
+  if (attempt?.id) {
+    completeAttempt(attempt.id, {
+      status: "canceled",
+      duration_ms: Date.now() - startTime,
+      error_text: err.message,
+    });
+  }
+  worker._releaseLease(job, leaseToken, "canceled");
+  worker.emit(job.id, `${C.yellow}[oneshot] WI#${job.work_item_id} job #${job.id}: ${err.message}${C.reset}`);
+  refreshAndExtractInsights(job.work_item_id);
+  worker._cleanupWorktreeIfDone?.(job.work_item_id);
+  return true;
+}
+
+/**
+ * Resolve a whole-task one-shot's pending scope before its job takes a
+ * worktree, runs the pre-dev typecheck or freezes a test baseline. When the
+ * work item goes to the planner instead, the job ends canceled here, with no
+ * attempt: `{ ok: false }` tells the caller to stop.
+ */
+export async function gatePendingWholeTaskOneshotScope(worker, job, leaseToken, {
+  resolve = resolvePendingWholeTaskOneshotScope,
+} = {}) {
+  if (job?.job_type !== "dev" || parseJobPayload(job)._oneshot_scope_pending !== true) return { ok: true };
+  const pending = await resolve(job, { workItem: getWorkItem(job.work_item_id), projectDir: worker.projectDir });
+  if (!pending?.demoted) return { ok: true };
+  const message = `One-shot demoted to planning (${pending.reason}); plan job #${pending.plan_job_id} owns the work item`;
+  worker._releaseLease(job, leaseToken, "canceled");
+  worker.emit(job.id, `${C.yellow}[oneshot] WI#${job.work_item_id} job #${job.id}: ${message}${C.reset}`);
+  refreshAndExtractInsights(job.work_item_id);
+  return { ok: false, demoted: true, plan_job_id: pending.plan_job_id, reason: pending.reason };
 }
 
 export async function handlePendingScopeApprovalPause(worker, {

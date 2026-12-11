@@ -3,12 +3,13 @@
 // commit about to be merged.
 
 import { getDb } from "../../../shared/storage/functions/index.js";
-import { getArtifact } from "./artifacts.js";
+import { getArtifact, storeArtifact } from "./artifacts.js";
 import {
   MERGE_DEBT_RANGE_RECEIPT_COMMITS,
   MERGE_DEBT_RANGE_RECEIPT_ROWS,
   TEST_EXECUTION_RECEIPT_KIND,
   TEST_EXECUTION_RECEIPT_MIME_TYPE,
+  TEST_EXECUTION_REUSE_KIND,
 } from "../../../catalog/verification.js";
 
 const COMMIT_RE = /^[0-9a-f]{40,64}$/;
@@ -83,6 +84,128 @@ export function postChangeReceiptsAtCommit(workItemId, commitHash, { limit = 256
     });
   }
   return receipts;
+}
+
+/**
+ * Committed registry checks (posse.verification.json) that the jobs' latest
+ * post-change receipts left to the merge candidate because another task of
+ * the work item was still open (`runs_at: "integration"`), as
+ * `{ command, cwd_relative }`. The merge gate runs them; nothing else does.
+ */
+export function deferredRegistryChecksForJobs(jobIds = [], { limit = 512 } = {}) {
+  const ids = [...new Set((jobIds || []).map(Number).filter((id) => Number.isSafeInteger(id) && id > 0))];
+  if (ids.length === 0) return [];
+  const rows = getDb().prepare(`
+    SELECT id, job_id
+    FROM artifacts
+    WHERE job_id IN (${ids.map(() => "?").join(", ")}) AND mime_type = ?
+    ORDER BY id DESC
+    LIMIT ?
+  `).all(...ids, TEST_EXECUTION_RECEIPT_MIME_TYPE, limit);
+  const latest = new Set();
+  const checks = new Map();
+  for (const row of rows) {
+    if (latest.has(row.job_id)) continue;
+    const receipt = parseReceipt(getArtifact(row.id));
+    if (receipt?.phase !== "post_change") continue;
+    latest.add(row.job_id);
+    for (const check of Array.isArray(receipt.deferred_checks) ? receipt.deferred_checks : []) {
+      // Only registry checks carry a stage; "assessment" deferrals belong to
+      // final review, whose assessed commit runs them.
+      const command = String(check?.command || "").trim();
+      if (!command || !check.stage || check.runs_at === "assessment") continue;
+      const cwdRelative = check.cwd_relative || null;
+      checks.set(`${command}\0${cwdRelative || ""}`, { command, cwd_relative: cwdRelative });
+    }
+  }
+  return [...checks.values()];
+}
+
+/**
+ * The newest passing post-change run of `command` (run in `cwdRelative`) on a
+ * clean commit whose tree is `candidateTree`, across the work item's jobs, or
+ * null. The same command on the same tree proves the same thing, so the merge
+ * gate reuses this run instead of executing it again. A run that executed
+ * only selected files, or reported no cases, never stands for the command.
+ * `treeOf(commit)` resolves a commit's tree; `accept(receipt)` vets the
+ * receipt's toolchain and environment identity.
+ */
+export function passingCheckRunOnTree(workItemId, {
+  command,
+  cwdRelative = null,
+  candidateTree,
+  treeOf,
+  accept = () => true,
+  limit = 256,
+} = {}) {
+  const wanted = String(command || "").trim();
+  const tree = String(candidateTree || "").trim();
+  if (!workItemId || !wanted || !tree || typeof treeOf !== "function") return null;
+  const wantedCwd = cwdRelative && cwdRelative !== "." ? String(cwdRelative) : null;
+  const rows = getDb().prepare(`
+    SELECT id
+    FROM artifacts
+    WHERE work_item_id = ? AND mime_type = ?
+    ORDER BY id DESC
+    LIMIT ?
+  `).all(workItemId, TEST_EXECUTION_RECEIPT_MIME_TYPE, limit);
+  const trees = new Map();
+  for (const row of rows) {
+    const artifact = getArtifact(row.id);
+    const receipt = parseReceipt(artifact);
+    if (receipt?.phase !== "post_change" || receipt.tree_state !== "clean") continue;
+    // A command the receipt deferred did not run there, whatever a scoped
+    // run that kept its name reports.
+    if ((Array.isArray(receipt.deferred_checks) ? receipt.deferred_checks : []).some((check) =>
+      String(check?.command || "").trim() === wanted && (check.cwd_relative || null) === wantedCwd)) continue;
+    const runs = Array.isArray(receipt.check_runs) && receipt.check_runs.length > 0 ? receipt.check_runs : [receipt];
+    // Only the declared command itself, run whole: a run narrowed to selected
+    // files (unit_test_paths, or per-file results) keeps the command's name
+    // but proves only those files.
+    const run = runs.find((candidate) => String(candidate?.command || "").trim() === wanted
+      && (candidate.cwd_relative || null) === wantedCwd
+      && candidate.status === "passed"
+      && candidate.coverage_status !== "none_executed"
+      && !(Array.isArray(candidate.unit_test_paths) && candidate.unit_test_paths.length > 0)
+      && !(Array.isArray(candidate.file_results) && candidate.file_results.length > 0));
+    if (!run || !accept(receipt)) continue;
+    const commit = normalizedCommit(receipt.executed_commit_hash) || normalizedCommit(receipt.commit_hash);
+    if (!commit) continue;
+    if (!trees.has(commit)) {
+      let value = null;
+      try { value = String(treeOf(commit) || "").trim() || null; } catch { value = null; }
+      trees.set(commit, value);
+    }
+    if (trees.get(commit) !== tree) continue;
+    return { artifact_id: Number(row.id), job_id: artifact.job_id == null ? null : Number(artifact.job_id),
+      commit_hash: commit, receipt, run };
+  }
+  return null;
+}
+
+/** Record that the merge gate reused `source` (passingCheckRunOnTree) for a candidate tree. */
+export function recordMergeCandidateReuse(workItemId, source, { candidateTree, command }) {
+  if (!workItemId || !Number.isSafeInteger(Number(source?.artifact_id))) return null;
+  try {
+    return storeArtifact({
+      work_item_id: Number(workItemId),
+      job_id: source.job_id,
+      artifact_type: "log",
+      content_json: {
+        kind: TEST_EXECUTION_REUSE_KIND,
+        schema_version: 1,
+        source_artifact_id: Number(source.artifact_id),
+        source_job_id: source.job_id,
+        plan_id: source.receipt?.plan_id || null,
+        commit_hash: source.commit_hash,
+        command,
+        consumer: { phase: "merge_candidate", candidate_tree: candidateTree },
+        observed_at: new Date().toISOString(),
+      },
+    }).id;
+  } catch {
+    return null;
+  }
 }
 
 /**

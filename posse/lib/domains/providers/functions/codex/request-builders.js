@@ -1,4 +1,5 @@
 // Node prepares prompt metadata and the signed gateway surface. Rust owns Codex launch.
+import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { buildDisabledAtlasAttachment, buildAtlasMcpServerConfig, getAtlasIntegrationConfig, resolveAtlasExecutionAttachment } from "../../../integrations/functions/atlas.js";
 import { buildDeterministicReadMcpServerConfigAsync, roleUsesDeterministicReadMcp, releaseDeterministicMcpServerSession } from "../../../integrations/functions/deterministic-mcp.js";
@@ -7,6 +8,23 @@ import { prepareCodexNativeAttachment } from "./native-dispatch.js";
 export const CODEX_RESEARCH_BASE_INSTRUCTIONS_PATH = fileURLToPath(
   new URL("./research-base-instructions.md", import.meta.url),
 );
+export const CODEX_DEV_BASE_INSTRUCTIONS_PATH = fileURLToPath(
+  new URL("./dev-base-instructions.md", import.meta.url),
+);
+
+// A role with a short Codex base-instruction file gets it in place of Codex's
+// default base instructions; every other role passes null and keeps the default.
+const CODEX_BASE_INSTRUCTIONS_PATH_BY_ROLE = Object.freeze({
+  researcher: CODEX_RESEARCH_BASE_INSTRUCTIONS_PATH,
+  dev: CODEX_DEV_BASE_INSTRUCTIONS_PATH,
+});
+
+export function codexBaseInstructionsForRole(role) {
+  const instructionsPath = Object.hasOwn(CODEX_BASE_INSTRUCTIONS_PATH_BY_ROLE, role)
+    ? CODEX_BASE_INSTRUCTIONS_PATH_BY_ROLE[role]
+    : null;
+  return instructionsPath ? fs.readFileSync(instructionsPath, "utf8") : null;
+}
 
 export function buildCodexDeveloperInstructionRoute({
   promptPrelude = "",

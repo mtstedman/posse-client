@@ -12,6 +12,7 @@ import { sanitizeAbsolutePathsInText, toRepoRelativePath } from "../../../format
 import { nodeToolSpawnSpec } from "../../../../domains/environments/functions/node-package-manager-runtime.js";
 import { SpawnedProcessTerminator } from "../../../platform/classes/SpawnedProcessTerminator.js";
 import { typecheckCommand, cleanTypecheckOutput } from "./typecheck-command.js";
+import { compiledTypecheckEntries, runCompiledCheckProcess } from "./compiled-typecheck.js";
 import { fileURLToPath } from "node:url";
 import { managedBaselineLintInvocation } from "../../../../domains/environments/functions/node-verification-runtime.js";
 import { resolvePackageManagerContext } from "../../../../domains/verification/functions/planner-test-command.js";
@@ -1251,6 +1252,7 @@ export function runScopedChecks({
   cwd,
   declaredScope = {},
   gitCurrentHashImpl = gitCurrentHash,
+  runCompiledCheck = runCompiledCheckProcess,
 } = {}) {
   // Bind the receipt to the commit that was present before any verifier ran.
   // A verifier that unexpectedly mutates HEAD must not make its own result look
@@ -1288,7 +1290,7 @@ export function runScopedChecks({
     checks.push(combineRootChecks(
       "typecheck",
       cwd,
-      groups.map((group) => ({
+      [...groups.map((group) => ({
         group,
         check: {
           ...(typechecksByRoot.get(group.root) || runTypecheck(group.root, {
@@ -1301,6 +1303,9 @@ export function runScopedChecks({
           targets: group.files,
         },
       })),
+      // Go modules and Cargo packages the change touches get their own
+      // project-root typecheck beside the TypeScript one (compiled-typecheck.js).
+      ...compiledTypecheckEntries(cwd, files, { run: runCompiledCheck })],
     ));
   }
   if (checks.length === 0) {

@@ -186,14 +186,14 @@ export async function runVerificationChecks(plan, { cwd, policy, phase = null, s
     onSlotWait?.(waiting);
   };
   const budgetExhausted = (check, extra = {}) => ({ check_id: check.id || null, command: check.command,
-    intent: check.intent || "test", required: check.required !== false, status: "unavailable", ok: null, reason: "verification_plan_wall_budget_exhausted",
+    intent: check.intent || "test", ...(check.stage ? { stage: check.stage } : {}), required: check.required !== false, status: "unavailable", ok: null, reason: "verification_plan_wall_budget_exhausted",
     coverage_status: check.intent && check.intent !== "test" ? "not_applicable" : "unknown",
     stdout: "", stderr: "", duration_ms: 0, code: null, ...extra });
   const runs = [];
   for (const check of checks) {
     signal?.throwIfAborted();
     if (check.unavailable_reason && testCommandCapability(check.command, cwd, { baselineCommit }) !== TEST_RUNNER_REMOVED_REASON) {
-      runs.push({ check_id: check.id || null, command: check.command, intent: check.intent || "test",
+      runs.push({ check_id: check.id || null, command: check.command, intent: check.intent || "test", ...(check.stage ? { stage: check.stage } : {}),
         status: "unavailable", ok: null, required: check.required !== false, reason: check.unavailable_reason,
         coverage_status: check.intent && check.intent !== "test" ? "not_applicable" : "unknown",
         stdout: "", stderr: "", duration_ms: 0, code: null });
@@ -218,7 +218,8 @@ export async function runVerificationChecks(plan, { cwd, policy, phase = null, s
       storeBaselineCheck(evidenceIdentity, result, { source: "post_change" });
     }
     const run = { ...result, check_id: check.id || check.check_id || null,
-      command: check.command, required: check.required !== false, intent: check.intent || "test" };
+      command: check.command, required: check.required !== false, intent: check.intent || "test", ...(check.stage ? { stage: check.stage } : {}),
+      ...(check.unit_test_paths?.length ? { unit_test_paths: check.unit_test_paths } : {}) };
     runs.push(run.status === "timed_out" && run.timeout_kind !== "idle" && checkWall < wall
       ? budgetExhausted(check, { timeout_kind: "plan_budget", duration_ms: run.duration_ms || 0,
         stdout: run.stdout || "", stderr: run.stderr || "", test_counts: run.test_counts || null })
@@ -245,7 +246,9 @@ export async function runVerificationChecks(plan, { cwd, policy, phase = null, s
     stdout_truncated: runs.some((run) => run.stdout_truncated === true) || stdout.length > MAX_STREAM_CHARS,
     stderr_truncated: runs.some((run) => run.stderr_truncated === true) || stderr.length > MAX_STREAM_CHARS,
     reason: requiredTestFailureReason(runs) || (runs.find((run) => run.status === status) || runs.find((run) => run.status !== "passed"))?.reason || null,
-    check_runs: runs.map((run) => ({ check_id: run.check_id, command: run.command, intent: run.intent,
+    check_runs: runs.map((run) => ({ check_id: run.check_id, command: run.command, intent: run.intent, ...(run.stage ? { stage: run.stage } : {}),
+      // A run narrowed to selected files keeps the command name; record the narrowing.
+      ...(run.unit_test_paths?.length ? { unit_test_paths: run.unit_test_paths } : {}),
       cwd_relative: run.cwd_relative || null, execution_root: run.execution_root || cwd,
       stdout: String(run.stdout || "").slice(0, MAX_STREAM_CHARS), stderr: String(run.stderr || "").slice(0, MAX_STREAM_CHARS),
       file_results: run.file_results || [],

@@ -40,8 +40,15 @@ export const MERGE_CHECK_FAILURE_KINDS = Object.freeze({
 });
 
 // Includes target comparison, one candidate rerun, and any isolation proof;
-// the enclosing git workflow has a 15-minute wall limit.
+// the enclosing git workflow has a 15-minute wall limit. A gate with registry
+// suites deferred to integration grows both by what those suites need
+// (mergeGateDeferredExtraMs in git/functions/merge-candidate-checks.js).
 export const MERGE_GATE_WALL_BUDGET_MS = 12 * 60_000;
+// The longest one declared merge check may run.
+export const MERGE_DECLARED_CHECK_TIMEOUT_MS = 10 * 60_000;
+// Runs a registry suite deferred to integration may need at merge: on the
+// candidate, on the target, and the candidate rerun when the target passes.
+export const MERGE_DEFERRED_REGISTRY_RUNS = 3;
 
 // Merge gate bounds and closed sets (git/functions/workflow-merge.js and its
 // helpers). The gate and the close-out test end this long before the merge
@@ -132,7 +139,7 @@ export const TEST_FILE_INVOKED_COVERAGE_STATUS = "test_file_invoked";
 // the file's whole package (a build tag can drop the file) and Cargo a named
 // target; those need a parsed case count, as does a repository script.
 export const SINGLE_FILE_TEST_RUNNERS = Object.freeze([
-  "node_test", "pytest", "phpunit", "python_script", "php_script", "ruby",
+  "node_test", "pytest", "unittest", "phpunit", "python_script", "php_script", "ruby",
 ]);
 
 // Every before/after delta a test receipt pair can report

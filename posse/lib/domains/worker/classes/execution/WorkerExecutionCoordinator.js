@@ -29,7 +29,7 @@ import { repairTestDependencies } from "../../functions/helpers/test-dependency-
 import { recordBaselineSiblingRegression } from "../../functions/helpers/baseline-attribution.js";
 import { recordBaselineTestDebt } from "../../functions/helpers/baseline-test-debt.js";
 import { isVerificationInfrastructureOutcome } from "../../functions/helpers/verification-outcome.js";
-import { handleCatastrophicExecuteError as handleCatastrophicExecuteErrorFromModule, handleExecuteAttemptError as handleExecuteAttemptErrorFromModule, handlePendingScopeApprovalPause as handlePendingScopeApprovalPauseFromModule } from "../../functions/helpers/attempt-errors.js";
+import { handleCatastrophicExecuteError as handleCatastrophicExecuteErrorFromModule, gatePendingWholeTaskOneshotScope as gatePendingWholeTaskOneshotScopeFromModule, handleExecuteAttemptError as handleExecuteAttemptErrorFromModule, handleOneshotDemotedToPlan as handleOneshotDemotedToPlanFromModule, handlePendingScopeApprovalPause as handlePendingScopeApprovalPauseFromModule } from "../../functions/helpers/attempt-errors.js";
 import { isProviderError as _isProviderError } from "../../functions/execution/job-helpers.js";
 import { shortJobTitle as shortJobTitleFromModule } from "../../../../shared/policies/functions/role-utils.js";
 import { AssessmentHandoffAdapter } from "./AssessmentHandoffAdapter.js";
@@ -127,6 +127,12 @@ export class WorkerExecutionCoordinator {
         signal: executeAbortController?.signal || null,
       });
       if (!dbTaskGate.ok) return;
+
+      // A whole-task one-shot that intake matched to no file finds its scope
+      // before it takes a worktree, a typecheck or a test baseline; one whose
+      // work item goes to the planner instead ends here.
+      const oneshotScopeGate = await gatePendingWholeTaskOneshotScopeFromModule(worker, job, leaseToken);
+      if (!oneshotScopeGate.ok) return;
 
       // -- Git worktree setup (mutating code-mode jobs only) --
       let branchName = null;
@@ -484,6 +490,7 @@ export class WorkerExecutionCoordinator {
         const killReason = killAbortReason(err, executeAbortController?.signal, worker._killReasons?.get(job.id));
         const killed = killReason != null;
         if (killed && !err._killReason) err._killReason = killReason;
+        if (!killed && handleOneshotDemotedToPlanFromModule(worker, { attempt, err, job, leaseToken, startTime })) return;
         const scopePauseHandled = !killed && await handlePendingScopeApprovalPauseFromModule(worker, {
           attempt,
           job,

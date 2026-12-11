@@ -245,6 +245,14 @@ export function runChangedFileChecks(cwd, change, { runChecks = runScopedChecks,
     status: String(result?.status || "unavailable"),
     summary: String(result?.summary || ""),
     files,
+    // What ran, per root: the reviewer matches a required command such as
+    // `go vet ./...` to this receipt instead of reading it as missing.
+    commands: (Array.isArray(result?.checks) ? result.checks : []).flatMap((check) => (
+      Array.isArray(check?.subchecks) && check.subchecks.length > 0 ? check.subchecks : [check]
+    ).filter((entry) => entry?.command && !["not_applicable", "skipped"].includes(entry.status))
+      .map((entry) => ({ check: String(entry.name || check.name || "check"), root: entry.root || ".",
+        status: String(entry.status || "unknown"), command: String(entry.command),
+        ...(entry.reason ? { reason: String(entry.reason) } : {}) }))),
     introduced,
     inChanged,
     elsewhere,
@@ -264,7 +272,10 @@ export function renderChangedFileChecks(checks) {
     : check.status === "pre_existing"
     ? `Required typecheck: ${check.command}: ${check.diagnostic_count} pre-existing error(s) outside the change (not introduced by it)`
     : `Required typecheck: ${check.command}: ${check.status}\n${check.output}`).join("\n");
-  const head = implicit + `\nCHANGED-FILE CHECKS (${FINAL_REVIEW_CHECKS.join(", ")} on ${checks.files.length} changed file(s)): ${checks.status.toUpperCase()}${checks.summary ? `, ${checks.summary}` : ""}.`;
+  const ran = (Array.isArray(checks.commands) ? checks.commands : []).map((entry) =>
+    `- ${entry.check}${entry.root && entry.root !== "." ? ` (${entry.root})` : ""}: ${entry.status.toUpperCase()}: \`${entry.command}\`${entry.reason && entry.status !== "passed" ? ` (${entry.reason})` : ""}`);
+  const head = implicit + `\nCHANGED-FILE CHECKS (${FINAL_REVIEW_CHECKS.join(", ")} on ${checks.files.length} changed file(s)): ${checks.status.toUpperCase()}${checks.summary ? `, ${checks.summary}` : ""}.`
+    + (ran.length > 0 ? `\nCommands run on this workspace:\n${ran.join("\n")}` : "");
   if (checks.status !== "failed") return head;
   const block = (entries) => `\`\`\`text\n${tail(entries.map((entry) => `[${entry.check}] ${entry.text}`).join("\n"), FINAL_REVIEW_TEST_OUTPUT_MAX_CHARS)}\n\`\`\``;
   return [

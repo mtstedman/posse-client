@@ -56,13 +56,16 @@ export function reusableBaselineCheck(result) {
     && !(result.test_counts?.skipped > 0);
 }
 
-export function readBaselineCheck(identity) {
+// A failure stands as evidence only from the sources a reader names: job
+// baselines read their own; the merge gate also reads the target runs it
+// recorded (source "merge_target"), which job baselines never reuse.
+export function readBaselineCheck(identity, { failureSources = ["baseline"] } = {}) {
   if (!identity) return null;
   for (const artifact of getRecentArtifactsByMimeType(BASELINE_CHECK_EVIDENCE_MIME)) {
     let stored;
     try { stored = typeof artifact.content_json === "string" ? JSON.parse(artifact.content_json) : artifact.content_json; } catch { continue; }
     if (stored?.identity?.key === identity.key) return reusableBaselineCheck(stored.result)
-      && (stored.source === "baseline" || stored.result.status === "passed")
+      && (failureSources.includes(stored.source) || stored.result.status === "passed")
       ? { ...stored.result, baseline_source_artifact_id: artifact.id } : null;
   }
   return null;

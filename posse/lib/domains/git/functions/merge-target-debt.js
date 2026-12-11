@@ -110,6 +110,59 @@ export function classifyMergeTargetDebt({ candidateResult, candidateCommit, targ
   }
 }
 
+// A run compared with output captured in another checkout: paths under its
+// execution root become relative before failure identities are taken.
+function rootedRun(result, executionRoot) {
+  return { ...comparableRun(result), execution_root: result?.execution_root || executionRoot || null };
+}
+
+/**
+ * A registry suite a receipt deferred to integration never ran on the work
+ * item's baseline, so a failure on the merge candidate is judged against the
+ * same check on the merge target (`targetResult()`: stored evidence of that
+ * check on the target tree, or one run there). Failing identically there, it
+ * is the target's debt: the gate proceeds and records it, whoever introduced
+ * it. Passing there (after a candidate rerun rules out a flake), or failing
+ * differently, the candidate introduced the failure and the gate blocks.
+ */
+export function classifyDeferredRegistryMergeCheck({ candidateResult, candidateCommit, reset, runCurrent, targetResult,
+  deadlineMs = Date.now() + 12 * 60_000 } = {}) {
+  const remaining = () => Math.max(0, deadlineMs - Date.now());
+  // The suite's own per-run limit (the repository's verification timeout),
+  // not whatever the candidate run had left of the gate budget.
+  const checkTimeoutMs = Number(candidateResult?.run_timeout_ms) > 0 ? Number(candidateResult.run_timeout_ms)
+    : Number(candidateResult?.timeout_ms) > 0 ? Number(candidateResult.timeout_ms) : DEFAULT_CHECK_TIMEOUT_MS;
+  const unverified = (reason) => ({ outcome: OUTCOMES.UNVERIFIED, reason });
+  if (!usable(candidateResult) || remaining() < 1000) return unverified("candidate check did not finish normally or gate budget expired");
+  try {
+    const target = targetResult(Math.min(checkTimeoutMs, remaining()));
+    if (!usable(target)) return unverified("target check unavailable, abnormal, or budget expired");
+    const evidence = target.target_evidence || null;
+    if (target.ok === true) {
+      if (remaining() < 1000) return unverified("gate budget expired before the candidate rerun");
+      reset(candidateCommit);
+      const rerun = runCurrent(Math.min(checkTimeoutMs, remaining()));
+      if (!usable(rerun)) return unverified("candidate rerun unavailable, abnormal, or budget expired");
+      return { outcome: rerun.ok === true ? OUTCOMES.FLAKY_SUSPECT : OUTCOMES.REGRESSION,
+        target_status: "passed", candidate_status: rerun.ok === true ? "passed" : "failed", target_evidence: evidence };
+    }
+    const candidateRun = rootedRun(candidateResult);
+    const targetRun = rootedRun(target, candidateRun.execution_root);
+    const delta = testExecutionDelta(targetRun, candidateRun);
+    if (delta !== "persistent_failure") {
+      return { ...unverified(`the candidate fails differently from the target (${delta}): it adds failures the target does not have`),
+        target_status: "failed", candidate_status: "failed", delta, target_evidence: evidence };
+    }
+    return { outcome: OUTCOMES.TARGET_DEBT, target_status: "failed", candidate_status: "failed", delta,
+      introducer: null, basis: "target_check", target_evidence: evidence,
+      failure_fingerprint: comparableTestFailureFingerprint(targetRun) };
+  } catch (error) {
+    return unverified(String(error?.message || error).slice(0, 240));
+  } finally {
+    try { reset(candidateCommit); } catch { /* checkout is disposable */ }
+  }
+}
+
 /**
  * A required check that could not run on the candidate (absent runner, no
  * tests collected) is compared at the target head. Unavailable there the

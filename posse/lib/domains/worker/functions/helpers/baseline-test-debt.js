@@ -21,12 +21,21 @@ function debtKey(debt = {}) {
   return [debt.command || "", debt.cwd_relative || "", debt.failure_fingerprint || ""].join("\0");
 }
 
+// Who declared the debt's primary command: the committed registry or the planner.
+function commandLabel(debt = {}) {
+  return debt.source === "repository_config"
+    ? `Repository verification check${debt.check_id ? ` ${debt.check_id}` : ""}`
+    : "Planner test command";
+}
+
 /**
  * The debt record for a planner baseline that failed as a product failure,
  * or null for anything else (passed, infrastructure, other command sources).
  */
 export function baselineTestDebtFromReceipt(receipt) {
-  if (!receipt || receipt.phase !== "baseline" || receipt.source !== "planner") return null;
+  // The committed registry's checks are obligations of every job; one that
+  // already fails before the job starts is debt the same as a planner command.
+  if (!receipt || receipt.phase !== "baseline" || !["planner", "repository_config"].includes(receipt.source)) return null;
   const outcome = receipt.verification_outcome || verificationOutcome(receipt);
   if (outcome?.type !== "baseline_debt") return null;
   const checks = Array.isArray(receipt.check_runs) ? receipt.check_runs : [];
@@ -36,6 +45,8 @@ export function baselineTestDebtFromReceipt(receipt) {
   return {
     schema_version: 1,
     command: receipt.command || null,
+    ...(receipt.source === "repository_config" ? { source: "repository_config",
+      ...(receipt.check_id && !String(receipt.check_id).includes(":") ? { check_id: receipt.check_id } : {}) } : {}),
     cwd_relative: receipt.cwd_relative || null,
     commit_hash: receipt.commit_hash || null,
     exit_code: receipt.exit_code ?? null,
@@ -70,8 +81,8 @@ export function recordBaselineTestDebt(worker, job, receipt, {
       && debtKey(parseJobPayload(sibling)?.[BASELINE_TEST_DEBT_PAYLOAD_KEY] || {}) === debtKey(debt)
     ));
     const message = debt.planner_check_status === "passed"
-      ? `Baseline verification failed in required checks: ${debt.failed_checks.map(check => check.check_id || check.command).join(", ")}. Planner test command \`${debt.command}\` passed; the overall plan is not passing evidence`
-      : `Planner test command \`${debt.command}\` already fails before any change (exit ${debt.exit_code ?? "unknown"}); it cannot verify this work item`;
+      ? `Baseline verification failed in required checks: ${debt.failed_checks.map(check => check.check_id || check.command).join(", ")}. ${commandLabel(debt)} \`${debt.command}\` passed; the overall plan is not passing evidence`
+      : `${commandLabel(debt)} \`${debt.command}\` already fails before any change (exit ${debt.exit_code ?? "unknown"}); it cannot verify this work item`;
     if (!alreadyWarned) {
       emitEvent({
         work_item_id: job.work_item_id,
@@ -102,14 +113,16 @@ export function renderBaselineTestDebt(payload = {}) {
   if (debt.planner_check_status === "passed" && debt.failed_checks?.length) {
     return [
       "REQUIRED VERIFICATION CHECKS ALREADY FAILING (baseline debt):",
-      `  Planner test command \`${debt.command}\` passed before this job changed anything.`,
+      `  ${commandLabel(debt)} \`${debt.command}\` passed before this job changed anything.`,
       ...debt.failed_checks.map(check => `  Required check ${check.check_id || check.command}: \`${check.command}\` was ${check.status} (exit ${check.exit_code ?? "unknown"}).`),
-      "  The overall plan is not passing evidence. Preserve the passing planner result and assess the required failures separately; do not attribute them to that command.",
+      `  The overall plan is not passing evidence. Preserve the passing ${debt.source === "repository_config" ? "check" : "planner"} result and assess the required failures separately; do not attribute them to that command.`,
       "",
     ].join("\n");
   }
   return [
-    "PLANNER TEST COMMAND ALREADY FAILING (baseline debt):",
+    debt.source === "repository_config"
+      ? "REPOSITORY VERIFICATION CHECK ALREADY FAILING (baseline debt):"
+      : "PLANNER TEST COMMAND ALREADY FAILING (baseline debt):",
     `  \`${debt.command}\` failed at ${String(debt.commit_hash || "the pre-change commit").slice(0, 12)} before this job changed anything (exit ${debt.exit_code ?? "unknown"}${countsText(debt)}).`,
     "  Its result cannot show that this task works: a persistent failure is not a regression, and it is not passing evidence either.",
     "  Judge the success criteria from the diff and other deterministic evidence, and say in your reasons that the declared suite was already red.",

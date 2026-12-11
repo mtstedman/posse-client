@@ -30,8 +30,8 @@ import { DETERMINISTIC_MERGE_FAILURE_KEY, mergeFailureHeadsUnchanged, mergeConfl
 import { CLOSEOUT_TEST_TIMEOUT_MS, closeoutTestCommandFromJobs, droppableHandoffSyncJobIds, refreshBranchForCloseout, runCloseoutTestCommandSync } from "./merge-closeout.js";
 import { conflictFilesFromMergeError, parkedMergeGuidance } from "./merge-park-guidance.js";
 import { mergeCandidateRegisteredTests, registryMergeCheckFailureKind, runRegisteredTest, runRegisteredTestsForMergeCandidate } from "../../../shared/tools/functions/toolkit/registered-tests.js";
-import { appendRequiredMergeTypechecks, declaredMergeCandidateCommands, runDeclaredMergeCandidateChecks, withTemporaryMergeCandidateCheckout } from "./merge-candidate-checks.js";
-import { classifyMergeTargetDebt, classifyUnavailableMergeCheck, mergeCheckFailureFingerprint } from "./merge-target-debt.js";
+import { appendRequiredMergeTypechecks, declaredMergeCandidateCommands, deferredRegistryTargetResult, mergeGateDeferredExtraMs, runDeclaredMergeCandidateChecks, withTemporaryMergeCandidateCheckout } from "./merge-candidate-checks.js";
+import { classifyDeferredRegistryMergeCheck, classifyMergeTargetDebt, classifyUnavailableMergeCheck, mergeCheckFailureFingerprint } from "./merge-target-debt.js";
 import { boundMergeGateEvidence, mergeCheckFailureSummary, mergeGateOutputTail } from "./merge-failure-diagnostics.js";
 import { MERGE_CLOSEOUT_WORKTREE_PREFIX, MERGE_GATE_STORED_RESULTS, MERGE_GATE_TASK_RESERVE_MS, MERGE_GATE_WALL_BUDGET_MS, MERGE_TARGET_COMPARISON_OUTCOMES, MERGE_TARGET_DEBT_OUTCOMES, MERGE_TARGET_PROCEEDING_OUTCOMES } from "../../../catalog/verification.js";
 import { readMergeInProgressMarker, recoverInterruptedSquash as recoverInterruptedSquashIn, removeMergeInProgressMarker, writeMergeInProgressMarker } from "./merge-interrupted-squash.js";
@@ -1579,7 +1579,11 @@ export function createMergeWorkflowHelpers(context, {
           .filter((file) => file.startsWith(projectPrefix))
           .map((file) => repoPathToProjectPath(file, projectPrefix)),
           ...repositories.filter(entry => entry.active).flatMap(entry => (entry.files || []).map(file => `${entry.path}/${file}`))])];
-        const gateDeadlineMs = Math.min(Date.now() + MERGE_GATE_WALL_BUDGET_MS, budgetEndMs);
+        // Registry suites deferred to integration add the runs they may need
+        // (candidate, target, rerun) at their own limit; the merge task's
+        // deadline grew by the same amount (gitMergeToTargetAsync).
+        const gateDeadlineMs = Math.min(Date.now() + MERGE_GATE_WALL_BUDGET_MS
+          + mergeGateDeferredExtraMs({ jobs: mainMergeJobs, projectDir: cwd }), budgetEndMs);
         // Select checks before paying for a candidate checkout: registered
         // tests the changed files select, else the jobs' declared commands.
         const registered = mergeCandidateRegisteredTests({ cwd, workItemId: wiId, scopeFiles: stagedFiles });
@@ -1608,7 +1612,7 @@ export function createMergeWorkflowHelpers(context, {
               : runDeclaredMergeCandidateChecks({ cwd, jobs: mainMergeJobs, git: gitMergeExec, candidate,
                 deadlineMs: gateDeadlineMs, scopeFiles: stagedFiles });
             if (registered.tests.length > 0) tests = appendRequiredMergeTypechecks(tests, {
-              cwd, candidate, git: gitMergeExec, scopeFiles: stagedFiles, deadlineMs: gateDeadlineMs,
+              cwd, candidate, git: gitMergeExec, scopeFiles: stagedFiles, deadlineMs: gateDeadlineMs, jobs: mainMergeJobs,
             });
             if (!tests.ok && wiId != null && !hasSubRepositoryWork) {
               const workItem = getWorkItem(wiId);
@@ -1651,7 +1655,25 @@ export function createMergeWorkflowHelpers(context, {
                       runCurrent: (timeoutMs) => runCurrent(result, timeoutMs),
                       deadlineMs: gateDeadlineMs,
                     })
-                    : classifyMergeTargetDebt({
+                    // A registry suite deferred to integration has no baseline
+                    // of its own: compare it with the same check on the target.
+                    : result.deferred_registry_check
+                      ? classifyDeferredRegistryMergeCheck({
+                        candidateResult: result,
+                        candidateCommit: candidate.candidateCommit,
+                        reset: candidate.reset,
+                        runCurrent: (timeoutMs) => runCurrent(result, timeoutMs),
+                        targetResult: (timeoutMs) => deferredRegistryTargetResult({
+                          command: result.test.name,
+                          checkout: candidate.checkout,
+                          targetHead: candidate.targetHead,
+                          reset: candidate.reset,
+                          runCurrent: (runTimeoutMs) => runCurrent(result, runTimeoutMs),
+                          timeoutMs,
+                        }),
+                        deadlineMs: gateDeadlineMs,
+                      })
+                      : classifyMergeTargetDebt({
                       candidateResult: result,
                       candidateCommit: candidate.candidateCommit,
                       targetHead: candidate.targetHead,
@@ -1698,8 +1720,16 @@ export function createMergeWorkflowHelpers(context, {
           const debt = result.target_debt_classification;
           if (!MERGE_TARGET_DEBT_OUTCOMES.includes(debt?.outcome)) continue;
           const introducerId = debt.introducer?.work_item_id;
-          if (!introducerId) continue;
           const command = String(result.test?.name || result.test?.id || "");
+          if (!introducerId) {
+            // Red on the target already, with no work item to charge it to
+            // (a deferred registry suite compared with the target directly).
+            logEvent({ work_item_id: wiId, event_type: EVENT_TYPES.GIT_MERGE_TARGET_DEBT,
+              actor_type: EVENT_ACTORS.SYSTEM,
+              message: `${command} already fails the same way on ${targetBranch}: ${debt.outcome}, not introduced by WI#${wiId}`,
+              event_json: JSON.stringify({ outcome: debt.outcome, command, cwd_relative: result.cwd_relative || null, ...debt }) });
+            continue;
+          }
           const record = recordTargetDebt(introducerId, { command, cwd_relative: result.cwd_relative || null,
             failure_fingerprint: debt.failure_fingerprint || null,
             commit: debt.introducer.commit, target_branch: targetBranch, outcome: debt.outcome,
@@ -2205,7 +2235,18 @@ export function createMergeWorkflowHelpers(context, {
     testWaiver = null,
   } = {}) {
     const runLocal = async ({ suppressPostMergeEffects = false, worktreeLockAlreadyHeld = false, operationId = null } = {}) => {
-      const limitMs = Number(timeoutMs == null ? GIT_WORKFLOW_TASK_TIMEOUT_MS : timeoutMs);
+      const baseLimitMs = Number(timeoutMs == null ? GIT_WORKFLOW_TASK_TIMEOUT_MS : timeoutMs);
+      // The merge gate grows by what the work item's deferred registry suites
+      // need, and the task around it grows with it, so neither cuts them short.
+      let deferredExtraMs = 0;
+      if (wiId != null && Number.isFinite(baseLimitMs) && baseLimitMs > 0) {
+        try {
+          deferredExtraMs = mergeGateDeferredExtraMs({ projectDir: cwd,
+            jobs: listJobsByWorkItem(wiId).filter((job) => !parseJobPayload(job).repository) });
+        } catch { deferredExtraMs = 0; }
+      }
+      const limitMs = deferredExtraMs > 0 ? baseLimitMs + deferredExtraMs : baseLimitMs;
+      const taskTimeoutMs = deferredExtraMs > 0 ? limitMs : timeoutMs;
       try {
         return await runGitWorkflowTaskOffMainThread(
           "gitMergeToTarget",
@@ -2220,7 +2261,7 @@ export function createMergeWorkflowHelpers(context, {
             testWaiver,
             taskDeadlineMs: Number.isFinite(limitMs) && limitMs > 0 ? Date.now() + limitMs : null,
           },
-          { onPhase, signal, timeoutMs },
+          { onPhase, signal, timeoutMs: taskTimeoutMs },
         );
       } catch (error) {
         if (isNativePulseColdError(error) || error?.code === "POSSE_NATIVE_HEARTBEAT_UNAVAILABLE") {

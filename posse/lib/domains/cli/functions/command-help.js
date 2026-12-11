@@ -261,7 +261,7 @@ ${aliasDiagnostic}
       ${C.cyan}--auto-approve-plan${C.reset} Skip plan approval gates for this run
       ${C.cyan}--deepthink${C.reset}      Raise planner/research budget for deeper analysis
       ${C.cyan}--deepthink-budget N${C.reset}  Set planner/research budget: low, normal, high, xhigh
-      ${C.cyan}--oneshot${C.reset}        Propose one-shot routing; deterministic gate still validates scope and safety
+      ${C.cyan}--oneshot${C.reset}        One developer owns the whole task: no planner, no scope gate; scope widens by approval
       ${C.cyan}--intent KIND${C.reset}    Intake type: task, bugfix, design, context, question, oneshot, report, image ${C.dim}(hotkeys ok)${C.reset}
       ${C.cyan}--input-contexts${C.reset} Select context dirs from resources/inputs (names, indices, or all)
       ${C.cyan}--files LIST${C.reset}     Optional hinted files for research/planning

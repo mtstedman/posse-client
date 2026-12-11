@@ -1,9 +1,9 @@
 import { RESEARCH_DIRECT_PATH_MAX_SOURCE_BYTES } from "../../../catalog/research-routing.js";
-import { WEB_VENDOR_HINTS, FILE_MENTION_RE } from "../../../catalog/research-routing.js";
+import { WEB_VENDOR_HINTS, FILE_MENTION_RE, ONESHOT_ROUTE_WHOLE_TASK } from "../../../catalog/research-routing.js";
 import { normalizeResearchBudget } from "../../../shared/policies/functions/role-utils.js";
 import { slugify } from "../../../shared/format/functions/slug.js";
 import { hasExplicitOneshotIntent, splitHintList } from "../../intake/functions/hints.js";
-import { evaluateScopedContractDirectEligibility, ONESHOT_AMBIGUOUS_SIGNAL_RE as AMBIGUOUS_RE, ONESHOT_BROAD_SCOPE_SIGNAL_RE as BROAD_SCOPE_RE, ONESHOT_COMPLEX_SIGNAL_RE as COMPLEX_RE, ONESHOT_FORMAT_SWEEP_SIGNAL_RE as FORMAT_RE, ONESHOT_LOW_BLAST_SCOPE_RE as LOW_BLAST_SCOPE_RE, ONESHOT_RENAME_SIGNAL_RE as RENAME_RE, evaluateOneshotRequestEligibility } from "./oneshot-policy.js";
+import { evaluateScopedContractDirectEligibility, ONESHOT_AMBIGUOUS_SIGNAL_RE as AMBIGUOUS_RE, ONESHOT_BROAD_SCOPE_SIGNAL_RE as BROAD_SCOPE_RE, ONESHOT_COMPLEX_SIGNAL_RE as COMPLEX_RE, ONESHOT_FORMAT_SWEEP_SIGNAL_RE as FORMAT_RE, ONESHOT_LOW_BLAST_SCOPE_RE as LOW_BLAST_SCOPE_RE, ONESHOT_RENAME_SIGNAL_RE as RENAME_RE, evaluateExplicitOneshotEligibility, evaluateOneshotRequestEligibility } from "./oneshot-policy.js";
 
 const SIMPLE_NO_RESEARCH_RE = /\b(?:typo|spelling|comment\s+fix|comment-only|rename|renaming|copy\s*edit|docs?\s+fix|formatting|whitespace)\b/i;
 const ONESHOT_SIMPLE_RE = /\b(?:typo|spelling|comment\s+fix|comment-only|copy\s*edit|docs?\s+fix|whitespace)\b/i;
@@ -556,6 +556,21 @@ export function classifyResearchTask({
   // to planning.
   const oneshotEligibility = evaluateOneshotRequestEligibility({ text, mode: lowerMode, intakeHints });
   const oneshotAllowed = !disallowOneshot && !protectedFileMention && oneshotEligibility.ok;
+  // An explicit one-shot (`--oneshot`, an explicit oneshot intent, or an
+  // inline directive) hands the whole task to one developer: the text risk
+  // signals above do not demote it, and no candidate count or scope gate
+  // applies. An intent hint without a source is explicit, as
+  // normalizeIntakeHints treats it; an inferred oneshot intent is not.
+  const explicitIntentSource = String(intakeHints?.intent_type_source || "explicit").trim().toLowerCase() !== "inferred";
+  const explicitWholeTaskRequested = (
+    (String(intakeHints?.intent_type || "").toLowerCase() === "oneshot" && explicitIntentSource)
+    || hasExplicitOneshotIntent(text)
+  );
+  const explicitWholeTaskEligibility = explicitWholeTaskRequested
+    ? evaluateExplicitOneshotEligibility({ text, mode: lowerMode, intakeHints })
+    : null;
+  const explicitWholeTask = explicitWholeTaskRequested && !disallowOneshot && !protectedFileMention
+    && explicitWholeTaskEligibility.ok;
   const simpleUiControlSubstitution = ONESHOT_SIMPLE_UI_ACTION_RE.test(text) && ONESHOT_SIMPLE_UI_CONTROL_RE.test(text);
   const oneshotSimple = oneshotAllowed && (ONESHOT_SIMPLE_RE.test(text) || simpleUiControlSubstitution) && noResearchText.length < 200 && !COMPLEX_RE.test(text) && !RENAME_RE.test(text) && !FORMAT_RE.test(text);
   const simpleNoResearch = !protectedFileMention && SIMPLE_NO_RESEARCH_RE.test(text) && fileMentions.length === 1 && noResearchText.length < 200 && !COMPLEX_RE.test(text);
@@ -632,6 +647,18 @@ export function classifyResearchTask({
     };
   } else if (lowerMode === "question") {
     result = { bucket: "solo", reason: "question mode always runs researcher" };
+  } else if (explicitWholeTask) {
+    result = {
+      bucket: "oneshot",
+      oneshot_route: ONESHOT_ROUTE_WHOLE_TASK,
+      reason: "explicit one-shot: one developer owns the whole task",
+      candidate_files: fileMentions,
+      oneshot_source: "explicit",
+      budget: "normal",
+      ...(explicitWholeTaskEligibility.overridden_signals.length > 0
+        ? { overridden_signals: explicitWholeTaskEligibility.overridden_signals }
+        : {}),
+    };
   } else if (oneshotAllowed && explicitOneshot && fileMentions.length === 1) {
     result = {
       bucket: "oneshot",
@@ -806,7 +833,12 @@ export function classifyResearchTask({
     web_targets: result.web_targets || (result.branches || []).filter((branch) => branch.kind === "web"),
     budget,
   };
-  if (explicitOneshot && !oneshotBucket && !oneshotEligibility.ok) {
+  if (explicitWholeTaskRequested && !oneshotBucket) {
+    // Record why an explicit request did not get its whole-task developer.
+    finalResult.oneshot_suppressed = protectedFileMention
+      ? "protected_file_mention"
+      : (disallowOneshot ? "oneshot_disallowed" : explicitWholeTaskEligibility.reason);
+  } else if (explicitOneshot && !oneshotBucket && !oneshotEligibility.ok) {
     finalResult.oneshot_suppressed = oneshotEligibility.reason;
   }
   return finalResult;

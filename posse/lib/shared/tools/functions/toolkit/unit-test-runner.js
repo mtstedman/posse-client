@@ -1,7 +1,9 @@
 import { nodeToolEnvironment } from "../../../../domains/environments/functions/node-package-manager-runtime.js";
 import { JEST_RUNNER_ERROR_REASON, SKIP_DIRS, TEST_HELPER_DIRS, MAX_OUTPUT_CHARS, MAX_SOURCE_SNIFF_BYTES, DEFAULT_TIMEOUT_MS, PHPUNIT_CONFIG_NAMES, OUTCOME_STATUS } from "../../../../catalog/unit-test-runner.js";
 import { browserLaunchFailuresExplainTestOutput, missingDeclaredNodeDependency, missingJestTransformDependency } from "./node-test-failure.js";
-import { javascriptTestRunner } from "./javascript-test-runner.js";
+import { javascriptTestRunner, nodeTestDefaultSelects, nodeTestRunnerSelects } from "./javascript-test-runner.js";
+import { declaredPythonTestRunner, repositoryUsesPytest, UNITTEST_DEFAULTS, unittestInvocation, unittestSelects } from "./python-test-runner.js";
+import { readRepositoryVerificationConfig } from "../../../../domains/verification/functions/verification-plan.js";
 import { fileURLToPath } from "node:url";
 import { spawn } from "child_process";
 import { SpawnedProcessTerminator } from "../../../platform/classes/SpawnedProcessTerminator.js";
@@ -123,12 +125,26 @@ function nearestUpward(root, relative, names) {
   }
 }
 
-// pytest collects test functions, Test classes, and unittest cases. A file
-// that only guards a __main__ block is a script. Anything else (conftest,
-// helpers) has no runner.
-function pythonRunner(root, relative, source) {
+const PYTEST_IMPORT_RE = /^\s*(?:import|from)\s+pytest\b/m;
+const UNITTEST_SOURCE_RE = /^\s*(?:import|from)\s+unittest\b|^\s*class\s+\w+\s*\([^)]*\bTestCase\b/m;
+
+// A test file runs under the repository's own Python runner. A runner the
+// verification registry declares wins. Otherwise a unittest module runs under
+// unittest unless the repository uses pytest: a unittest-only repository has
+// no pytest to run it with. A file that imports pytest, or a bare
+// `def test_x()` unittest cannot collect, needs pytest. A file that only
+// guards a __main__ block is a script. Anything else (conftest, helpers) has
+// no runner.
+function pythonRunner(root, relative, source, options = {}) {
   const python = pythonExecutable();
   const pytest = { runner: "pytest", executable: python, args: ["-m", "pytest", "-q", "-p", "no:cacheprovider", relative] };
+  if (PYTEST_IMPORT_RE.test(source)) return pytest;
+  const declared = declaredPythonTestRunner(options.registry !== undefined ? options.registry : readRepositoryVerificationConfig(root));
+  const unittest = declared?.runner === "unittest" ? declared
+    : !declared && UNITTEST_SOURCE_RE.test(source) && !repositoryUsesPytest(root, relative) ? UNITTEST_DEFAULTS : null;
+  if (unittest && (UNITTEST_SOURCE_RE.test(source) || unittestSelects(unittest, relative))) {
+    return unittestInvocation(root, relative, unittest, python);
+  }
   if (PYTEST_SOURCE_RE.test(source)) return pytest;
   if (PYTHON_MAIN_RE.test(source)) return { runner: "python_script", executable: python, args: [relative] };
   if (/^test_.+\.py$|_test\.py$/i.test(path.posix.basename(relative))) return pytest;
@@ -258,7 +274,30 @@ function commandAvailable(executable) {
   }));
 }
 
-function walkTestFiles(root, current, inTestDirectory, output) {
+const NODE_TEST_EXTENSIONS = new Set([".js", ".cjs", ".mjs", ".ts", ".cts", ".mts"]);
+
+// A file under a test directory is a test only if the runner that runs it
+// selects it by its own rules: Node's built-in runner by its globs, unittest
+// by its discovery pattern. A helper beside the tests (`tests/helpers.ts`)
+// is never run as a test file. Files of other runners are all kept.
+function runnerSelectsTestDirectoryFile(root, relative, absolute, registry) {
+  const extension = path.extname(relative).toLowerCase();
+  if (!NODE_TEST_EXTENSIONS.has(extension) && extension !== ".py") return true;
+  if (repositoryTestRunner(root, relative, registry())) return true;
+  if (extension === ".py") {
+    const runner = pythonRunner(root, relative, readSourceHead(absolute), { registry: registry() });
+    if (runner.runner === "unittest") return unittestSelects(runner.spec, relative);
+    // A declared unittest suite never runs a file outside its pattern
+    // (`tests/__init__.py`), whatever that file holds.
+    const declared = runner.runner ? null : declaredPythonTestRunner(registry());
+    return declared?.runner !== "unittest" || unittestSelects(declared, relative);
+  }
+  if (nodeTestDefaultSelects(relative)) return true;
+  return javascriptTestRunner(root, relative, readSourceHead(absolute)).runner !== "node_test"
+    || nodeTestRunnerSelects(root, relative, registry());
+}
+
+function walkTestFiles(root, current, inTestDirectory, output, registry) {
   let entries;
   try {
     entries = fs.readdirSync(current, { withFileTypes: true });
@@ -271,13 +310,16 @@ function walkTestFiles(root, current, inTestDirectory, output) {
     if (entry.isDirectory()) {
       if (SKIP_DIRS.has(entry.name.toLowerCase())) continue;
       if (inTestDirectory && TEST_HELPER_DIRS.has(entry.name.toLowerCase())) continue;
-      walkTestFiles(root, absolute, inTestDirectory || isTestDirectoryName(entry.name), output);
+      walkTestFiles(root, absolute, inTestDirectory || isTestDirectoryName(entry.name), output, registry);
       continue;
     }
-    if (!entry.isFile() || (!inTestDirectory && !/\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(entry.name))) continue;
+    const named = /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(entry.name);
+    if (!entry.isFile() || (!inTestDirectory && !named)) continue;
     const extension = path.extname(entry.name).toLowerCase();
     if (!ADAPTERS[extension]) continue;
-    output.push(path.relative(root, absolute).replace(/\\/g, "/"));
+    const relative = path.relative(root, absolute).replace(/\\/g, "/");
+    if (!named && !runnerSelectsTestDirectoryFile(root, relative, absolute, registry)) continue;
+    output.push(relative);
   }
 }
 
@@ -315,7 +357,9 @@ export function discoverUnitTestCapability({ projectDir, scipAvailable = true } 
     return Object.freeze({ available: false, reason: !scipAvailable ? "scip_unavailable" : "project_unavailable", files: [], languages: [] });
   }
   const files = [];
-  walkTestFiles(root, root, isTestDirectoryName(path.basename(root)), files);
+  let registry;
+  walkTestFiles(root, root, isTestDirectoryName(path.basename(root)), files,
+    () => (registry === undefined ? (registry = readRepositoryVerificationConfig(root)) : registry));
   const visible = gitVisiblePaths(root);
   if (visible) {
     for (let index = files.length - 1; index >= 0; index -= 1) {
@@ -369,10 +413,11 @@ export function resolveUnitTestInvocation(projectDir, requestedPath, capability 
   if (!relativeReal || relativeReal === ".." || relativeReal.startsWith(`..${path.sep}`) || path.isAbsolute(relativeReal)) return null;
   const adapter = ADAPTERS[path.extname(normalized).toLowerCase()];
   if (!adapter) return null;
-  const resolved = repositoryTestRunner(root, normalized) || (["javascript", "typescript"].includes(adapter.language)
+  const registry = readRepositoryVerificationConfig(root);
+  const resolved = repositoryTestRunner(root, normalized, registry) || (["javascript", "typescript"].includes(adapter.language)
     ? javascriptTestRunner(root, normalized, readSourceHead(real))
     : adapter.resolve
-    ? adapter.resolve(root, normalized, readSourceHead(real), options)
+    ? adapter.resolve(root, normalized, readSourceHead(real), { ...options, registry })
     : { runner: adapter.runner, executable: adapter.executable(), args: adapter.argv(normalized) });
   if (!resolved.runner) {
     return Object.freeze({ path: normalized, language: adapter.language, runner: null, reason: resolved.reason });
@@ -469,6 +514,11 @@ function classifyCompletedRun(invocation, { code, stdout, stderr, executionCount
       // `ruby file.rb` exits 0 for a file with no self-running tests; only a
       // Minitest or RSpec summary shows that any ran.
       if (code === 0) return !counts || zeroTests ? noTests : { outcome: "passed", reason: null };
+      return { outcome: "product_failed", reason: "tests_failed" };
+    case "unittest":
+      // 5 is Python 3.12's "NO TESTS RAN"; older versions print "Ran 0 tests".
+      if (code === 0 || code === 5) return !counts || zeroTests ? noTests : { outcome: "passed", reason: null };
+      if (missingExternalPythonModule(root, output)) return { outcome: "infrastructure_error", reason: "python_dependency_unavailable" };
       return { outcome: "product_failed", reason: "tests_failed" };
     case "python_script":
       if (code === 0) return { outcome: "passed", reason: null };

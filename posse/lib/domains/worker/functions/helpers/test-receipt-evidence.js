@@ -9,6 +9,55 @@ function statusLabel(receipt) {
   return String(receipt.status || "unknown").toUpperCase();
 }
 
+/**
+ * One check of a verification plan as evidence: its id, its role in the
+ * committed registry, its result, and the exact command, so a reader can
+ * match a required command (the repository's full suite, `go vet ./...`) to
+ * the run that already covers it. A bare id such as `test` cannot be matched.
+ */
+export function renderVerificationCheckRun(check = {}) {
+  const label = check.check_id || check.command || "check";
+  const role = check.stage ? ` [repository ${check.stage} check]` : "";
+  const command = check.command && check.command !== label ? `: \`${check.command}\`` : "";
+  return `${label}${role}: ${statusLabel(check)} [coverage: ${check.coverage_status || "unknown"}]${check.reason ? ` (${check.reason})` : ""}${command}`;
+}
+
+/**
+ * The repository's canonical checks (posse.verification.json) as evidence. A
+ * canonical test check that passed whole on this candidate establishes the
+ * declared full suite; a canonical static check (`go vet`, a linter) is a
+ * static-check receipt, never test evidence; a run narrowed to selected
+ * files proves only those files. A failure the same check showed the same
+ * way before the change is baseline debt, not a defect of the change. Null
+ * when the plan carries none.
+ */
+export function renderRepositoryCanonicalChecks(postChange, baseline = null) {
+  const runs = (Array.isArray(postChange?.check_runs) ? postChange.check_runs : [])
+    .filter((run) => run?.stage === "canonical");
+  if (runs.length === 0) return null;
+  const before = new Map((Array.isArray(baseline?.check_runs) ? baseline.check_runs : [])
+    .map((run) => [run.check_id, run]));
+  const failing = (run) => ["failed", "timed_out"].includes(run?.status);
+  return runs.map((run) => {
+    const prior = before.get(run.check_id);
+    const intent = run.intent || "test";
+    const narrowed = Array.isArray(run.unit_test_paths) && run.unit_test_paths.length > 0;
+    const passed = intent !== "test"
+      ? `PASSED on this candidate. This is the repository's declared ${intent} check, a static check and not a test run: it establishes no test result.`
+      : narrowed
+        ? `PASSED on this candidate for selected files only (${run.unit_test_paths.join(", ")}); the full suite did not run here.`
+        : "PASSED on this candidate. This is the repository's declared full verification suite; it ran outside model context, so full-suite verification is established and needs no further run.";
+    const result = run.status === "passed"
+      ? passed
+      : failing(run) && failing(prior) && run.failure_fingerprint && run.failure_fingerprint === prior.failure_fingerprint
+        ? `${statusLabel(run)} here and the same way before the change: baseline debt, not a defect of this change.`
+        : failing(run) && failing(prior)
+          ? `${statusLabel(run)} here and also before the change (${statusLabel(prior)}); compare the failures to judge what the change added.`
+          : `${statusLabel(run)}${run.reason ? ` (${run.reason})` : ""}.`;
+    return `${intent === "test" ? "repository_canonical_check" : "repository_static_check"} ${run.check_id}: \`${run.command}\` ${result}`;
+  }).join("\n");
+}
+
 // Output a failed check keeps even when many checks share the evidence cap;
 // its header lines are never cut by the per-check budget, only the final cap.
 const MIN_CHECK_OUTPUT_CHARS = 120;
@@ -241,7 +290,8 @@ export function renderTestExecutionEvidence({
       : null,
     postChange?.coverage_status ? `post_change_coverage: ${postChange.coverage_status}` : null,
     ...(Array.isArray(postChange?.check_runs) ? postChange.check_runs.map((check) =>
-      `check ${check.check_id || check.command}: ${String(check.status || "unknown").toUpperCase()} [coverage: ${check.coverage_status || "unknown"}]${check.reason ? ` (${check.reason})` : ""}`) : []),
+      `check ${renderVerificationCheckRun(check)}`) : []),
+    renderRepositoryCanonicalChecks(postChange, baseline),
     plan.verification_plan?.verification_plan_change
       ? `verification_plan_change: ${verificationPlanChangeSummary(plan.verification_plan.verification_plan_change)}`
       : null,

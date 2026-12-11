@@ -1,9 +1,13 @@
 import { repositorySourceInventory } from "./repository-source-size.js";
 import { discoverCheckCommands } from "../../verification/functions/check-command-discovery.js";
-import { RESEARCH_DIRECT_PATH_MAX_SOURCE_BYTES } from "../../../catalog/research-routing.js";
+import { ONESHOT_ROUTE_WHOLE_TASK, RESEARCH_DIRECT_PATH_MAX_SOURCE_BYTES } from "../../../catalog/research-routing.js";
+import { DEFAULT_DEV_MODE } from "../../../catalog/dev-mode.js";
 import { readPlannerDispatchPolicy } from "../../planning/functions/planner-dispatch-policy.js";
 import { providerHonorsMcpToolDeadline } from "../../../catalog/provider.js";
-import { getDefaultModelTierForRole, getProviderPoolForRole, roleExecutionForBudget } from "../../settings/functions/repository-settings.js";
+import { getDefaultModelTierForRole, getDefaultReasoningEffortForRole, getProviderPoolForRole, roleExecutionForBudget } from "../../settings/functions/repository-settings.js";
+import { canonicalVerificationCheck, plannedRepositoryVerificationSnapshot, resolveRepositoryVerificationPlan } from "../../verification/functions/verification-plan.js";
+import { validatePlannerTestCommandForRepository } from "../../verification/functions/planner-test-command.js";
+import { isSensitiveEnvRepoPath, protectedMutablePathReason } from "../../runtime/functions/protected-paths.js";
 // Outer wrapper around the pure routing classifier in ./routing.js.
 // Handles the "live" side effects: caching the project map onto the
 // work item, logging telemetry events, and turning a routing decision
@@ -15,13 +19,13 @@ import { getDefaultModelTierForRole, getProviderPoolForRole, roleExecutionForBud
 import fs from "node:fs";
 import path from "path";
 
-import { getSetting, createJob, logEvent, refreshWorkItemStatus, storeArtifact, updateWorkItemMetadata, updateWorkItemResearchSkip } from "../../queue/functions/index.js";
+import { getSetting, createJob, getWorkItem, logEvent, parseJobPayload, refreshWorkItemStatus, storeArtifact, updateJobPayload, updateWorkItemMetadata, updateWorkItemResearchSkip } from "../../queue/functions/index.js";
 import { ensureProjectMap, getCachedProjectMap } from "../../project/functions/map.js";
 import { gitExec } from "../../git/functions/utils.js";
 import { parseWorkItemMetadata } from "../../planning/functions/state.js";
 import { getWorkItemIntakeHints } from "../../intake/functions/hints.js";
 import { buildSyntheticResearchBrief, classifyResearchTask } from "./routing.js";
-import { buildOneshotScopeSelector } from "./oneshot-scope-selection.js";
+import { buildOneshotScopeSelector, resolveOneshotScopeCandidates } from "./oneshot-scope-selection.js";
 import { evaluateScopedContractDirectEligibility, evaluateOneshotRequestEligibility, isOneshotRiskyTargetPath, normalizeCandidatePath, oneshotPathCorroboration, oneshotTargetRisk, pathTokenSets, tokenizeForPathMatch } from "./oneshot-policy.js";
 import { createResearchFanoutJobs, getResearchFanoutMode, logFanoutSkipped } from "./fanout.js";
 import { createRedTeamPlanChain, redTeamPlanningPayload } from "../../planning/functions/red-team-plan.js";
@@ -29,7 +33,7 @@ import { isPlanApprovalEnabled } from "../../planning/functions/plan-approval.js
 import { classifyCreateFileKind } from "../../planning/functions/plan-routing.js";
 import { researchPayload } from "./payload.js";
 import { validateScopedPath } from "../../../shared/scope/functions/validation.js";
-import { normalizeResearchBudget, resolveResearchBudgetForRouting, stepModelTier } from "../../../shared/policies/functions/role-utils.js";
+import { isResearchBudgetDeep, normalizeResearchBudget, researchBudgetToReasoningEffort, resolveResearchBudgetForRouting, stepModelTier } from "../../../shared/policies/functions/role-utils.js";
 import { EVENT_TYPES, EVENT_ACTORS } from "../../../catalog/event.js";
 import { ONESHOT_SCOPE_SELECTION_SUBTYPE } from "../../../catalog/job.js";
 
@@ -373,7 +377,9 @@ export function classifyResearchForRouting({
           budget: routing.budget,
           reason: routing.reason,
           oneshot_source: routing.oneshot_source || null,
+          oneshot_route: routing.oneshot_route || null,
           oneshot_suppressed: routing.oneshot_suppressed || null,
+          ...(routing.overridden_signals ? { overridden_signals: routing.overridden_signals } : {}),
           candidate_files: routing.candidate_files || [],
           branches: routing.branches || [],
           web_targets: routing.web_targets || [],
@@ -636,6 +642,384 @@ export function createOneshotDevJob(workItem, {
   return { kind: "dev", job: devJob, routing: syntheticRouting, gate, demoted: false };
 }
 
+const WHOLE_TASK_ONESHOT_MAX_SEED_FILES = 10;
+
+// Seed exclusions that only say a candidate did not resolve to a project
+// file. Every other exclusion (a protected path, a high-risk or one-shot
+// configuration surface) says the target itself is unsafe to seed.
+const UNRESOLVED_SEED_EXCLUSIONS = new Set(["invalid_path", "path_outside_project", "not_git_tracked"]);
+
+function riskExcludedTargets(excluded = []) {
+  return excluded.filter((entry) => !UNRESOLVED_SEED_EXCLUSIONS.has(entry?.reason));
+}
+
+function wholeTaskSeedExclusion(projectDir, candidate) {
+  if (validateScopedPath(candidate, "oneshot.candidate_file")) return "invalid_path";
+  if (!isPathInsideProject(projectDir, candidate)) return "path_outside_project";
+  if (protectedMutablePathReason(candidate) || isSensitiveEnvRepoPath(candidate)) return "protected_path";
+  // High-risk and one-shot configuration surfaces (manifests, CI, infra) are
+  // never seeded; the developer requests them through the file-request gate,
+  // and a request that targets nothing else goes to the planner.
+  const risk = oneshotTargetRisk(candidate);
+  if (risk) return risk;
+  return null;
+}
+
+// The starting write scope of a whole-task one-shot: every routing candidate
+// (named files and suspected_files) that is tracked, or an explicitly
+// requested new file; else the tracked files whose names the request text
+// matches. The developer widens it through scope requests, never by guessing
+// a wildcard.
+function wholeTaskOneshotSeedScope({ projectDir = null, routing = null, requestText = "" } = {}) {
+  const filesToModify = [];
+  const filesToCreate = [];
+  const excluded = [];
+  if (!projectDir) return { files_to_modify: [], files_to_create: [], source: "none", excluded };
+  const named = [...new Set((Array.isArray(routing?.candidate_files) ? routing.candidate_files : [])
+    .map(normalizeCandidatePath).filter(Boolean))];
+  let tracked = new Map();
+  try {
+    tracked = listTrackedFiles(projectDir, named);
+  } catch {
+    tracked = new Map();
+  }
+  for (const candidate of named) {
+    const exclusion = wholeTaskSeedExclusion(projectDir, candidate);
+    if (exclusion) {
+      excluded.push({ path: candidate, reason: exclusion });
+      continue;
+    }
+    const canonical = tracked.get(process.platform === "win32" ? candidate.toLowerCase() : candidate);
+    if (canonical) filesToModify.push(canonical);
+    else if (explicitAbsentOneshotCreate({ projectDir, candidate, requestText }).ok) filesToCreate.push(candidate);
+    else excluded.push({ path: candidate, reason: "not_git_tracked" });
+  }
+  if (filesToModify.length > 0 || filesToCreate.length > 0) {
+    return { files_to_modify: filesToModify, files_to_create: filesToCreate, source: "routing", excluded };
+  }
+  for (const entry of rankOneshotTrackedFileCandidates({ projectDir, requestText, maxCandidates: WHOLE_TASK_ONESHOT_MAX_SEED_FILES })) {
+    const exclusion = wholeTaskSeedExclusion(projectDir, entry.file);
+    if (exclusion) excluded.push({ path: entry.file, reason: exclusion });
+    else filesToModify.push(entry.file);
+  }
+  return {
+    files_to_modify: filesToModify,
+    files_to_create: [],
+    source: filesToModify.length > 0 ? "fuzzy" : "none",
+    excluded,
+  };
+}
+
+/**
+ * The repository's declared test command, frozen for a whole-task one-shot:
+ * the canonical check of a committed posse.verification.json (else the
+ * package manifest's test script), admitted by the planner's runner policy.
+ * A repository without either falls back to the discovered test runners that
+ * policy admits. A registry that cannot run declares no fallback.
+ */
+export function wholeTaskOneshotTestCommand(projectDir, discoveredChecks = null) {
+  if (!projectDir) return { test_command: null, source: null, snapshot: null };
+  const validateCommand = (command) => validatePlannerTestCommandForRepository(command, projectDir);
+  let plan = null;
+  try {
+    plan = resolveRepositoryVerificationPlan({ projectDir, validateCommand });
+  } catch {
+    plan = null;
+  }
+  const snapshot = plan?.source === "repository_config"
+    ? plannedRepositoryVerificationSnapshot({ projectDir, validateCommand })
+    : null;
+  // A test command, never a static check the registry also declares.
+  const canonical = canonicalVerificationCheck(plan, { testOnly: true });
+  if (canonical) {
+    return { test_command: canonical.command, source: plan.source, check_id: canonical.id, snapshot };
+  }
+  if (plan?.source === "repository_config") {
+    return { test_command: null, source: plan.source, snapshot,
+      reason: plan.reason || (canonicalVerificationCheck(plan) ? "no_runnable_test_check" : "no_runnable_check") };
+  }
+  // Routing carries the intake discovery; a routing built without a project
+  // map carries none, so discover here.
+  const discovered = Array.isArray(discoveredChecks) && discoveredChecks.length > 0
+    ? discoveredChecks
+    : discoverCheckCommands(projectDir);
+  for (const candidate of discovered) {
+    // Package scripts other than `test` are lint/typecheck gates, not tests.
+    if (!candidate?.command || (candidate.script && candidate.script !== "test")) continue;
+    const command = candidate.cwd ? `cd ${candidate.cwd} && ${candidate.command}` : candidate.command;
+    let validation;
+    try {
+      validation = validateCommand(command);
+    } catch {
+      validation = null;
+    }
+    // `go vet` and `cargo check` are admitted static checks, not tests.
+    if (validation?.ok && !validation.check_intent) return { test_command: command, source: "discovered", snapshot: null };
+  }
+  return { test_command: null, source: null, snapshot: null };
+}
+
+function wholeTaskOneshotTaskSpec(requestText, { scopePending = false } = {}) {
+  return [
+    requestText,
+    "",
+    "Nobody planned this task: the work item text above is the authoritative statement of intent, and you own the whole task (locate the code, implement, verify with the repository's tests).",
+    "Add focused regression coverage where the changed behavior is observable, at one layer; do not duplicate cases across layers unless the task asks for it.",
+    "Keep existing tests green.",
+    scopePending
+      ? "Your writable scope starts from the files Posse matched to the request when you start; request access to any other file the task needs."
+      : "Your writable scope starts from the files Posse matched to the request; request access to any other file the task needs.",
+  ].join("\n");
+}
+
+// Route a whole-task one-shot's work item to the planner, recording why.
+function demoteWholeTaskOneshotToPlan(workItem, {
+  routing = null,
+  reason,
+  source = null,
+  parentJob = null,
+  eventJobId = null,
+  redTeamPlan = false,
+  budget = "normal",
+  demotionSource = "intake_gate",
+  candidateFiles = [],
+  excluded = null,
+}) {
+  logEvent({
+    work_item_id: workItem.id,
+    job_id: eventJobId ?? parentJob?.id ?? null,
+    event_type: EVENT_TYPES.ONESHOT_DEMOTED,
+    actor_type: EVENT_ACTORS.SYSTEM,
+    message: `One-shot demoted to planning: ${reason}`,
+    event_json: {
+      source,
+      demotion_source: demotionSource,
+      demotion_target: "plan",
+      demotion_suppressed: false,
+      reason,
+      oneshot_route: routing?.oneshot_route || ONESHOT_ROUTE_WHOLE_TASK,
+      candidate_files: candidateFiles,
+      ...(excluded ? { excluded_candidates: excluded } : {}),
+      routing_reason: routing?.reason || null,
+    },
+  });
+  return createPlanAfterSkippedResearch(workItem, {
+    routing: { ...(routing || {}), bucket: "no_research", reason: `one-shot demoted: ${reason}` },
+    budget,
+    source,
+    redTeamPlan,
+    parentJob,
+  });
+}
+
+/**
+ * An explicit one-shot: one developer job owns the whole work item. No
+ * planner, no single-file gate, and no file-scope question. The item goes to
+ * the planner only on an operator planning control (plan approval, a
+ * requested red-team plan), as every one-shot does, or when every file the
+ * request targets is unsafe to seed (high_risk_targets_only).
+ */
+export function createWholeTaskOneshotDevJob(workItem, {
+  routing,
+  source = null,
+  projectDir = null,
+  parentJob = null,
+  redTeamPlan = false,
+  deepthinkBudget = "normal",
+  deepthinkBudgetExplicit = false,
+} = {}) {
+  const reason = routing?.reason || "explicit one-shot";
+  const planningControl = redTeamPlan
+    ? "red_team_plan_requested"
+    : (isPlanApprovalEnabled() ? "plan_approval_enabled" : null);
+  if (planningControl) {
+    const planJob = demoteWholeTaskOneshotToPlan(workItem, {
+      routing: { ...routing, reason }, reason: planningControl, source, parentJob, redTeamPlan,
+      budget: routing?.budget || "normal", candidateFiles: routing?.candidate_files || [],
+    });
+    return { kind: "plan", job: planJob, routing, demoted: true };
+  }
+
+  const requestedText = workItemText(workItem) || workItem?.title || `WI#${workItem.id}`;
+  const seed = wholeTaskOneshotSeedScope({ projectDir, routing, requestText: requestedText });
+  const scopePending = seed.files_to_modify.length === 0 && seed.files_to_create.length === 0;
+  // Every target the request named or matched is a protected or high-risk
+  // surface (a manifest, CI, infra): a developer would start with nothing it
+  // may write, so the planner owns the item instead.
+  const riskOnly = riskExcludedTargets(seed.excluded);
+  if (scopePending && riskOnly.length > 0) {
+    const planJob = demoteWholeTaskOneshotToPlan(workItem, {
+      routing: { ...routing, reason }, reason: "high_risk_targets_only", source, parentJob,
+      budget: routing?.budget || "normal", candidateFiles: routing?.candidate_files || [], excluded: seed.excluded,
+    });
+    return { kind: "plan", job: planJob, routing, demoted: true };
+  }
+  const tests = wholeTaskOneshotTestCommand(projectDir, routing?.candidate_check_commands);
+  const metadata = parseWorkItemMetadata(workItem);
+  const budgetExplicit = !!deepthinkBudgetExplicit || metadata.research_budget_explicit === true;
+  const devBudget = budgetExplicit ? normalizeResearchBudget(deepthinkBudget, "normal") : "normal";
+  const baseReasoningEffort = getDefaultReasoningEffortForRole("dev");
+  const syntheticRouting = {
+    ...routing,
+    reason,
+    candidate_files: [...seed.files_to_modify, ...seed.files_to_create],
+  };
+  updateWorkItemResearchSkip(workItem.id, { skipped: true, reason });
+  storeArtifact({
+    work_item_id: workItem.id,
+    job_id: null,
+    artifact_type: "response",
+    content_long: buildSyntheticResearchBrief(syntheticRouting),
+  });
+  const devJob = createJob({
+    work_item_id: workItem.id,
+    job_type: "dev",
+    title: `One-shot: ${(workItem.title || `WI#${workItem.id}`).slice(0, 60)}`,
+    parent_job_id: parentJob?.id || null,
+    priority: workItem.priority,
+    model_tier: getDefaultModelTierForRole("dev"),
+    reasoning_effort: budgetExplicit
+      ? researchBudgetToReasoningEffort(devBudget, baseReasoningEffort)
+      : baseReasoningEffort,
+    payload_json: JSON.stringify({
+      task_spec: wholeTaskOneshotTaskSpec(requestedText, { scopePending }),
+      deepthink_budget: devBudget,
+      deepthink: isResearchBudgetDeep(devBudget),
+      success_criteria: [
+        `The work item is complete as stated: ${workItem.title || requestedText}`,
+        "Changed observable behavior has focused regression coverage, and existing tests stay green.",
+      ],
+      files_to_modify: seed.files_to_modify,
+      files_to_create: seed.files_to_create,
+      files_to_delete: [],
+      create_roots: [],
+      task_mode: "code",
+      dev_mode: DEFAULT_DEV_MODE,
+      write_tests: true,
+      test_command: tests.test_command,
+      ...(tests.snapshot ? { _repository_verification_plan_snapshot: tests.snapshot } : {}),
+      ...(scopePending ? { _oneshot_scope_pending: true } : {}),
+      oneshot: true,
+      oneshot_origin: true,
+      _oneshot_reason: reason,
+      _oneshot_source: oneshotSourceForPayload(routing, source),
+      _oneshot_route: ONESHOT_ROUTE_WHOLE_TASK,
+    }),
+  });
+  logEvent({
+    work_item_id: workItem.id,
+    job_id: devJob.id,
+    event_type: EVENT_TYPES.ONESHOT_WHOLE_TASK_ROUTED,
+    actor_type: EVENT_ACTORS.SYSTEM,
+    message: `Explicit one-shot: dev job #${devJob.id} owns the whole task (${scopePending ? "scope resolves at start" : `${seed.files_to_modify.length + seed.files_to_create.length} seed file(s)`}, test command ${tests.test_command ? "frozen" : "none declared"})`,
+    event_json: {
+      source,
+      oneshot_route: ONESHOT_ROUTE_WHOLE_TASK,
+      routing_reason: reason,
+      overridden_signals: routing?.overridden_signals || [],
+      seed_source: seed.source,
+      files_to_modify: seed.files_to_modify,
+      files_to_create: seed.files_to_create,
+      excluded_candidates: seed.excluded,
+      scope_pending: scopePending,
+      test_command: tests.test_command,
+      test_command_source: tests.source,
+      ...(tests.check_id ? { test_check_id: tests.check_id } : {}),
+      ...(tests.reason ? { test_command_reason: tests.reason } : {}),
+    },
+  });
+  refreshWorkItemStatus(workItem.id);
+  return { kind: "dev", job: devJob, routing: syntheticRouting, demoted: false };
+}
+
+/**
+ * A whole-task one-shot that intake could match to no file starts under the
+ * unknown-scope whole-repository lock. Before its developer is handed off,
+ * the same ATLAS tree.scope and lexical discovery the explicit scope selector
+ * uses names its starting files, persisted on the job. When discovery yields
+ * no file the developer may write, the work item goes to the planner
+ * (`demoted`, with the planner job's id) and the developer job must end
+ * without running: it never edits without bounds.
+ */
+export async function resolvePendingWholeTaskOneshotScope(job, {
+  workItem = null,
+  projectDir = null,
+  resolveCandidates = resolveOneshotScopeCandidates,
+} = {}) {
+  const payload = parseJobPayload(job);
+  if (payload._oneshot_scope_pending !== true || !projectDir) return { resolved: false, payload };
+  // A retried start after the demotion already happened creates no second plan.
+  if (payload._oneshot_demoted_plan_job_id) {
+    return { resolved: false, demoted: true, plan_job_id: payload._oneshot_demoted_plan_job_id,
+      reason: payload._oneshot_demotion_reason || "no_scope_discovered", payload };
+  }
+  const taskText = workItemText(workItem) || String(payload.task_spec || "");
+  let resolution;
+  try {
+    resolution = await resolveCandidates({
+      projectDir,
+      taskText,
+      lexicalCandidates: rankOneshotTrackedFileCandidates({
+        projectDir,
+        requestText: taskText,
+        maxCandidates: WHOLE_TASK_ONESHOT_MAX_SEED_FILES,
+      }),
+      maxCandidates: WHOLE_TASK_ONESHOT_MAX_SEED_FILES,
+    });
+  } catch (err) {
+    resolution = { candidates: [], atlas_ok: false, atlas_error: String(err?.message || err).slice(0, 300) };
+  }
+  const discovered = [...new Set((Array.isArray(resolution?.candidates) ? resolution.candidates : [])
+    .map((entry) => normalizeCandidatePath(entry?.file)).filter(Boolean))];
+  const excluded = [];
+  const files = discovered.filter((file) => {
+    const exclusion = wholeTaskSeedExclusion(projectDir, file);
+    if (exclusion) excluded.push({ path: file, reason: exclusion });
+    return !exclusion;
+  }).slice(0, WHOLE_TASK_ONESHOT_MAX_SEED_FILES);
+  logEvent({
+    work_item_id: job.work_item_id,
+    job_id: job.id,
+    event_type: EVENT_TYPES.ONESHOT_WHOLE_TASK_SCOPE_RESOLVED,
+    actor_type: EVENT_ACTORS.SYSTEM,
+    message: files.length > 0
+      ? `Whole-task one-shot starts with ${files.length} discovered file(s)`
+      : "Whole-task one-shot discovery matched no file",
+    event_json: {
+      files_to_modify: files,
+      excluded_candidates: excluded,
+      atlas_ok: resolution?.atlas_ok === true,
+      atlas_error: resolution?.atlas_error || null,
+    },
+  });
+  if (files.length === 0) {
+    const reason = riskExcludedTargets(excluded).length > 0 ? "high_risk_targets_only" : "no_scope_discovered";
+    const owner = workItem || getWorkItem(job.work_item_id);
+    if (!owner) return { resolved: false, payload };
+    const planJob = demoteWholeTaskOneshotToPlan(owner, {
+      reason,
+      source: payload._oneshot_source || null,
+      parentJob: job.parent_job_id ? { id: job.parent_job_id } : null,
+      eventJobId: job.id,
+      budget: payload.deepthink_budget || "normal",
+      demotionSource: "dev_start",
+      candidateFiles: discovered,
+      excluded,
+    });
+    const nextPayload = { ...payload, _oneshot_demoted_plan_job_id: planJob.id, _oneshot_demotion_reason: reason };
+    const payloadJson = JSON.stringify(nextPayload);
+    updateJobPayload(job.id, payloadJson);
+    job.payload_json = payloadJson;
+    return { resolved: false, demoted: true, plan_job_id: planJob.id, reason, payload: nextPayload };
+  }
+  const nextPayload = { ...payload, files_to_modify: files };
+  delete nextPayload._oneshot_scope_pending;
+  const payloadJson = JSON.stringify(nextPayload);
+  updateJobPayload(job.id, payloadJson);
+  job.payload_json = payloadJson;
+  return { resolved: true, payload: nextPayload };
+}
+
 export function createOneshotScopeSelectionJob(workItem, {
   routing,
   source = null,
@@ -777,6 +1161,17 @@ export function createInitialResearchOrPlanJob(workItem, { deepthinkBudget, deep
     return { kind: "plan", job, routing: dispatchRouting };
   }
   const fanoutMode = effectiveRouting.bucket === "fanout_clear" ? getResearchFanoutMode() : "off";
+  if (effectiveRouting.oneshot_route === ONESHOT_ROUTE_WHOLE_TASK) {
+    const outcome = createWholeTaskOneshotDevJob(workItem, {
+      routing: effectiveRouting,
+      source,
+      projectDir,
+      redTeamPlan,
+      deepthinkBudget: actualBudget,
+      deepthinkBudgetExplicit,
+    });
+    return { ...outcome, routing: effectiveRouting };
+  }
   if (effectiveRouting.bucket === "oneshot") {
     const outcome = createOneshotDevJob(workItem, {
       routing: effectiveRouting,

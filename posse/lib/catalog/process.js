@@ -63,10 +63,29 @@ export const DEPENDENCY_SYNC_INSTALL_ENV_KEYS = Object.freeze([
 export const SCIP_DEPENDENCY_INSTALL_ENV_KEYS = COMMON_DEPENDENCY_INSTALL_ENV_KEYS;
 export const DEPENDENCY_INSTALL_ENV_PREFIXES = Object.freeze(["pip_"]);
 
+// The operator's Go and Rust toolchain and network settings. A registry,
+// planner, or merge command (`go test`, `go vet`, `cargo check`) honors them
+// as set: an operator who runs offline (GOPROXY=off, GOFLAGS=-mod=vendor,
+// GOTOOLCHAIN=local, CARGO_NET_OFFLINE=true) stays offline, and one who does
+// not is not forced offline. Dropping them sent these commands to the default
+// module proxy and toolchain downloads. Registry tokens
+// (CARGO_REGISTRIES_*_TOKEN) are credentials and stay out.
+export const TOOLCHAIN_CONFIG_ENV_KEYS = Object.freeze([
+  "goflags", "goproxy", "gotoolchain", "gonoproxy", "gonosumdb", "gonosumcheck",
+  "goprivate", "gosumdb", "goinsecure", "govcs", "gowork", "gomodcache",
+  "gocache", "goenv", "gotmpdir", "cgo_enabled",
+  "cargo_net_offline", "cargo_target_dir", "cargo_build_jobs", "cargo_incremental",
+  "cargo_term_color", "rustflags", "rustdocflags", "rustc_wrapper",
+  "rustup_toolchain", "rustup_auto_install", "rustup_dist_server", "rustup_dist_root",
+  "rustup_update_root", "rustup_max_retries",
+]);
+
 // Repository-authored tests execute below the provider credential boundary.
-// Keep only process/runtime location and presentation state; application and
-// Posse configuration must be supplied by fixtures, never inherited secrets.
+// Keep only process/runtime location and presentation state, plus the
+// operator's toolchain settings above; application and Posse configuration
+// must be supplied by fixtures, never inherited secrets.
 export const TEST_SUBPROCESS_ENV_KEYS = Object.freeze([
+  ...TOOLCHAIN_CONFIG_ENV_KEYS,
   "allusersprofile", "appdata", "ci", "comspec", "home", "homedrive",
   "homepath", "lang", "lc_all", "lc_ctype", "localappdata", "logname",
   "no_color", "node_env", "os", "path", "pathext", "programdata",

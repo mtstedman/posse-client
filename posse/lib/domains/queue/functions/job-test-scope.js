@@ -24,6 +24,20 @@ export function unfinishedTestOwners(job, payload = {}) {
   return owners;
 }
 
+// Whether another lineage's dev or fix job in the work item is still open: its
+// edits and tests may be half-written in the shared branch.
+export function hasUnfinishedSiblingDevJobs(job, payload = {}) {
+  if (!job?.work_item_id) return false;
+  const root = Number(payload.root_job_id || payload.original_job_id || job.id);
+  return getDb().prepare("SELECT id, status, payload_json FROM jobs WHERE work_item_id = ? AND job_type IN ('dev', 'fix')").all(job.work_item_id)
+    .some((sibling) => {
+      if (sibling.id === Number(job.id) || TERMINAL_JOB_STATUSES.includes(sibling.status)) return false;
+      let data = {};
+      try { data = JSON.parse(sibling.payload_json || "{}"); } catch { /* unreadable payload: still a sibling */ }
+      return Number(data.root_job_id || data.original_job_id || sibling.id) !== root;
+    });
+}
+
 export function jobTestPermission(jobId, requestedPath) {
   if (!jobId) return null;
   const job = getDb().prepare("SELECT * FROM jobs WHERE id = ?").get(Number(jobId));

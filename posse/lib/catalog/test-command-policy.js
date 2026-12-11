@@ -10,6 +10,27 @@ export const PHP_TEST_VALUE_FLAGS = readonlySet(["-d", "--define", "-c", "--php-
 // Go output flags shared by command validation and the shell mutation guard.
 export const GO_OUTPUT_FLAGS = readonlySet(["-o", "-coverprofile", "-cpuprofile", "-memprofile", "-mutexprofile", "-blockprofile", "-trace", "-outputdir"]);
 
+// Compiled-language static checks admitted beside the test runners, mapped to
+// the verification intent they establish. They vet or compile and never run a
+// test, so their receipts are checks, not unit-test evidence. `cargo fmt` is
+// admitted only with --check.
+export const GO_STATIC_CHECK_INTENTS = Object.freeze({ vet: "typecheck" });
+export const CARGO_STATIC_CHECK_INTENTS = Object.freeze({
+  check: "typecheck", build: "typecheck", clippy: "lint", fmt: "lint",
+});
+// Go flags that hand the build to another program or write outside the
+// module cache. Go accepts either one or two leading dashes.
+export const GO_UNSAFE_CHECK_FLAGS = readonlySet([
+  "-vettool", "-toolexec", "-exec", "-fix", "-pkgdir", "-modfile", "-overlay",
+  "-ldflags", "-gccgoflags", "-compiler",
+]);
+// Cargo flags that rewrite sources, redirect artifacts, or load a
+// configuration that can name a wrapper program. -Z covers unstable options.
+export const CARGO_UNSAFE_CHECK_FLAGS = readonlySet([
+  "--fix", "--allow-dirty", "--allow-staged", "--allow-no-vcs", "--broken-code",
+  "--out-dir", "--artifact-dir", "--target-dir", "--config", "--emit", "-z",
+]);
+
 // Flags rejected in planner commands and their declared package scripts.
 export const MUTATING_TEST_FLAGS = readonlySet([
   "-u", "--accept", "--bless", "--coverage", "--cov", "--fix", "--record",

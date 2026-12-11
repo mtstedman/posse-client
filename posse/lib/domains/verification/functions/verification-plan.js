@@ -26,6 +26,22 @@ export function verificationPlanSnapshot(plan) {
 }
 
 /**
+ * The check a job runs when it declares no command of its own: the last
+ * runnable canonical-stage test check, else the last runnable test check,
+ * else (a registry of static checks only) the last runnable canonical-stage
+ * check, else the last runnable check, else null. `testOnly` stops after the
+ * test checks: a static check (`go vet`, a linter) is never a test command.
+ */
+export function canonicalVerificationCheck(plan, { testOnly = false } = {}) {
+  if (plan?.status !== "ready" || !Array.isArray(plan.checks)) return null;
+  const runnable = plan.checks.filter((check) => !check.unavailable_reason);
+  const tests = runnable.filter((check) => (check.intent || "test") === "test");
+  const lastCanonical = (checks) => [...checks].reverse().find((check) => check.stage === "canonical");
+  return lastCanonical(tests) || tests.at(-1)
+    || (testOnly ? null : lastCanonical(runnable) || runnable.at(-1)) || null;
+}
+
+/**
  * The registry graph a job is planned against, read from the planner's read
  * root, or null. Only a committed posse.verification.json is an obligation
  * worth freezing, and only while it and the manifest its commands read are
@@ -154,7 +170,9 @@ function normalizeCheck(raw, index, validateCommand) {
       ...(validation.unit_test_paths ? { unit_test_paths: validation.unit_test_paths } : {}),
       ...(raw?.definition_sha256 ? { definition_sha256: raw.definition_sha256 } : {}),
       cwd_relative: validation.cwd_relative !== undefined ? validation.cwd_relative : (cwd === "." ? null : cwd),
-      intent,
+      // A static check (`go vet`, `cargo check`) runs no test, so it can never
+      // establish test coverage whatever the registry calls it.
+      intent: intent === "test" && validation?.check_intent ? validation.check_intent : intent,
       stage,
       required: raw?.required !== false && stage !== "fast",
       ...(unavailable ? { unavailable_reason: validation.reason } : {}),

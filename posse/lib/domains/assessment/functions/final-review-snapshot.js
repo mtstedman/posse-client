@@ -1,4 +1,4 @@
-import { EXECUTED_VERIFICATION_STATUSES } from "../../../catalog/verification.js";
+import { EXECUTED_VERIFICATION_STATUSES, JOB_TESTS_DEFERRED_TO_INTEGRATION } from "../../../catalog/verification.js";
 import { buildFollowUpEvidence } from "../../planning/functions/follow-up-context.js";
 import { renderRequirementContracts } from "../../planning/functions/requirement-contract.js";
 import { renderUnresolvedScopeRequests } from "../../queue/functions/scope-expansion.js";
@@ -21,6 +21,7 @@ import {
   FINAL_REVIEW_TEST_OUTPUT_MAX_CHARS,
 } from "../../../catalog/final-review.js";
 import { renderChangedFileChecks } from "./final-review-checks.js";
+import { renderRepositoryCanonicalChecks, renderVerificationCheckRun } from "../../worker/functions/helpers/test-receipt-evidence.js";
 
 const SCOPE_FIELDS = Object.freeze(["files_to_modify", "files_to_create", "files_to_delete"]);
 const MAX_UNTRACKED_FILE_CHARS = 20_000;
@@ -225,8 +226,23 @@ function tail(text, max) {
   return value.length <= max ? value : `…${value.slice(-max)}`;
 }
 
+// Broad suites this review does not run, and where their receipt comes from.
+function renderDeferredChecks(testRun) {
+  const deferred = Array.isArray(testRun?.deferred_checks) ? testRun.deferred_checks : [];
+  if (deferred.length === 0) return null;
+  return [
+    "NOT RUN IN THIS REVIEW (receipt pending; do not block on these):",
+    ...deferred.map((check) => `- \`${check.command}\`${check.cwd_relative ? ` in ${check.cwd_relative}` : ""}: ${check.runs_at === "assessment"
+      ? `the repository's declared ${check.stage === "canonical" ? "canonical suite" : "check"}; it runs once on the assessed commit after handoff, and the assessor judges that receipt.`
+      : "a broad suite; it runs on the merge candidate once the work item's other tasks finish."}`),
+  ].join("\n");
+}
+
 function renderTestRun(testRun, label = "DECLARED TESTS") {
   if (!testRun || testRun.status === "skipped" && !testRun.command && !testRun.test_counts) return `${label}: none declared for this task.`;
+  if (testRun.status === "invalid_test_plan" && testRun.reason === JOB_TESTS_DEFERRED_TO_INTEGRATION && testRun.deferred_checks?.length) {
+    return `${label}: no test file of this task runs in review.\n${renderDeferredChecks(testRun)}`;
+  }
   if (testRun.status === "invalid_test_plan") {
     return `${label}: \`${testRun.command || "(unknown)"}\` could not run (${testRun.reason || "invalid plan"}).`;
   }
@@ -238,13 +254,15 @@ function renderTestRun(testRun, label = "DECLARED TESTS") {
   const executionLabel = EXECUTED_VERIFICATION_STATUSES.has(testRun.status)
     ? "ran on the current workspace" : "verification result";
   const checks = Array.isArray(testRun.check_runs)
-    ? testRun.check_runs.map((check) => `- ${check.check_id || check.command}: ${String(check.status || "unknown").toUpperCase()} [coverage: ${check.coverage_status || "unknown"}]${check.reason ? ` (${check.reason})` : ""}`).join("\n")
+    ? [...testRun.check_runs.map((check) => `- ${renderVerificationCheckRun(check)}`),
+      renderRepositoryCanonicalChecks(testRun)].filter(Boolean).join("\n")
     : null;
   return [
     `${label}: \`${testRun.command || "(no runnable command)"}\` ${executionLabel}: ${String(testRun.status || "unknown").toUpperCase()}${exit != null ? ` (exit ${exit})` : ""}${counts}${testRun.reason ? `, ${testRun.reason}` : ""}.`,
     counts || files.some(file => file.test_counts)
       ? "Discovery evidence: counts describe reported cases only; they do not establish that every newly authored case ran or that browser behavior was exercised." : null,
     checks ? `CHECK RESULTS:\n${checks}` : null,
+    renderDeferredChecks(testRun),
     ...files.map((file) => [
       `- ${file.path}: ${String(file.outcome || file.status || "unknown").toUpperCase()} (runner: ${file.runner || "unknown"}; tests: ${file.test_counts?.total ?? "unknown"}${file.reused ? "; reused runner result" : ""})`,
       file.command ? `  Command: ${file.command}` : null,

@@ -1,6 +1,9 @@
 import { testCommandScriptPaths } from "./test-command-script-paths.js";
 import { NODE_PACKAGE_MANAGER_EXECUTABLES } from "../../../catalog/node-package-managers.js";
-import { GO_OUTPUT_FLAGS, MUTATING_TEST_FLAGS, INTERACTIVE_TEST_FLAGS } from "../../../catalog/test-command-policy.js";
+import {
+  CARGO_STATIC_CHECK_INTENTS, CARGO_UNSAFE_CHECK_FLAGS, GO_OUTPUT_FLAGS, GO_STATIC_CHECK_INTENTS, GO_UNSAFE_CHECK_FLAGS,
+  MUTATING_TEST_FLAGS, INTERACTIVE_TEST_FLAGS,
+} from "../../../catalog/test-command-policy.js";
 import { declaredNodeTestCommand } from "../../../shared/tools/functions/toolkit/repository-test-runner.js";
 import { readRepositoryVerificationConfig } from "./verification-plan.js";
 import { interpreterTestRunner, resolveInterpreterTestCommand } from "./interpreter-test-runner.js";
@@ -127,14 +130,25 @@ export function validatePlannerTestCommand(command) {
   if (args.some((arg) => INTERACTIVE_TEST_FLAGS.has(flagName(arg)))) {
     return { ok: false, reason: "test_command_contains_interactive_flag" };
   }
-  const runnerSpecificMutatingFlags = executable === "go" || executable === "go.exe"
+  // Go's flag package accepts one or two leading dashes for every flag.
+  const goFlag = (arg) => flagName(arg).replace(/^--/, "-");
+  const isGo = executable === "go" || executable === "go.exe";
+  if (isGo && args.some((arg, index) => GO_UNSAFE_CHECK_FLAGS.has(goFlag(arg))
+    || (goFlag(arg) === "-mod" && (arg.includes("=") ? arg.split("=", 2)[1] : args[index + 1]) === "mod"))) {
+    return { ok: false, reason: "test_command_contains_mutating_output_flag" };
+  }
+  if (["cargo", "cargo.exe"].includes(executable)
+    && args.some((arg) => CARGO_UNSAFE_CHECK_FLAGS.has(flagName(arg)) || /^-z/.test(arg))) {
+    return { ok: false, reason: "test_command_contains_mutating_output_flag" };
+  }
+  const runnerSpecificMutatingFlags = isGo
     ? GO_OUTPUT_FLAGS
     : executable === "dotnet" || executable === "dotnet.exe"
       ? new Set(["-o"])
       : executable === "deno" || executable === "deno.exe"
         ? new Set(["--junit-path"])
         : new Set();
-  if (args.some((arg) => runnerSpecificMutatingFlags.has(flagName(arg)))) {
+  if (args.some((arg) => runnerSpecificMutatingFlags.has(isGo ? goFlag(arg) : flagName(arg)))) {
     return { ok: false, reason: "test_command_contains_mutating_output_flag" };
   }
   for (const arg of args) {
@@ -150,6 +164,9 @@ export function validatePlannerTestCommand(command) {
 
   let ok = false;
   let repositoryRunnerRequired = false;
+  // A static check vets or compiles without running a test; its receipt is
+  // check evidence under this intent, never unit-test coverage.
+  let checkIntent = null;
   if (vitestArgs) {
     if (args.some((arg) => arg === "-w")) {
       return { ok: false, reason: "test_command_contains_interactive_flag" };
@@ -201,8 +218,12 @@ export function validatePlannerTestCommand(command) {
   } else if (/^pytest(?:-\d+(?:\.\d+)*)?(?:\.exe)?$/.test(executable)) {
     ok = true;
   } else if (["cargo", "cargo.exe"].includes(executable)) {
-    ok = args[0] === "test";
-  } else if (["go", "go.exe", "dotnet", "dotnet.exe", "deno", "deno.exe"].includes(executable)) {
+    checkIntent = Object.hasOwn(CARGO_STATIC_CHECK_INTENTS, args[0] || "") ? CARGO_STATIC_CHECK_INTENTS[args[0]] : null;
+    ok = args[0] === "test" || (!!checkIntent && (args[0] !== "fmt" || args.includes("--check")));
+  } else if (isGo) {
+    checkIntent = Object.hasOwn(GO_STATIC_CHECK_INTENTS, args[0] || "") ? GO_STATIC_CHECK_INTENTS[args[0]] : null;
+    ok = args[0] === "test" || !!checkIntent;
+  } else if (["dotnet", "dotnet.exe", "deno", "deno.exe"].includes(executable)) {
     ok = args[0] === "test";
   } else if (/^(?:mvn|mvnw|mvnw\.cmd|gradle|gradlew|gradlew\.bat)$/.test(executable)) {
     ok = args.some((arg) => /^(?:test|check|verify)$/.test(arg) || /:test$/.test(arg));
@@ -249,6 +270,7 @@ export function validatePlannerTestCommand(command) {
         reason: null,
         execution_command: executableCommand,
         cwd_relative: invocation.cwd_relative,
+        ...(checkIntent ? { check_intent: checkIntent } : {}),
         ...(repositoryRunnerRequired ? { repository_runner_required: true } : {}),
         ...(directShellScript ? {
           direct_script_relative: directShellScript,

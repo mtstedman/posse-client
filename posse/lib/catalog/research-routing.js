@@ -50,3 +50,13 @@ export const FILE_MENTION_RE = new RegExp(
 );
 
 export const RESEARCH_DIRECT_PATH_MAX_SOURCE_BYTES = 128 * 1024;
+
+// Route marker for an explicit one-shot (`posse add --oneshot`, an explicit
+// oneshot intent, or an inline #oneshot directive): one developer owns the
+// whole task, with no planner and no file-scope gate.
+export const ONESHOT_ROUTE_WHOLE_TASK = "explicit_whole_task";
+
+// Error code a whole-task one-shot developer throws at start when its work
+// item went to the planner instead (discovery found no file it may write).
+// The worker ends that job as canceled, never as a failure.
+export const ONESHOT_DEMOTED_TO_PLAN_CODE = "POSSE_ONESHOT_DEMOTED_TO_PLAN";

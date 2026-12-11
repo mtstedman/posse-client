@@ -57,3 +57,11 @@ export const MISSING_TOOLING_RE = /(?:^|\n)\s*(?:\/bin\/)?sh: (?:\d+: )?[\w@./-]
 
 // Top-level static import/export, or import.meta, outside comments.
 export const ESM_SYNTAX_RE = /^[ \t]*(?:import[ \t]*[\w{*'"]|export[ \t]*[\w{*])|\bimport\.meta\b/m;
+
+// Changed-file typecheck for compiled languages: `go vet ./...` at the Go
+// module root and `cargo check --offline` at the Cargo package root. Neither
+// may download a module, crate, or toolchain: output naming an uncached
+// dependency or a toolchain the host lacks is unavailable, not a failure.
+export const COMPILED_TYPECHECK_TIMEOUT_MS = 10 * 60 * 1000;
+export const GO_TYPECHECK_UNAVAILABLE_RE = /no required module provides package|missing go\.sum entry|cannot find module providing package|module lookup disabled by GOPROXY=off|GOTOOLCHAIN=local|requires go >= ?\d|go: downloading|updates to go\.mod needed|inconsistent vendoring|toolchain not available/i;
+export const CARGO_TYPECHECK_UNAVAILABLE_RE = /offline mode|--offline was specified|failed to download|no matching package named|failed to load source for dependency|failed to get `[^`]+` as a dependency|failed to select a version for|is not supported by the following package|requires rustc \d|toolchain '[^']+' is not installed|lock file needs to be updated|linker `[^`]+` not found/i;

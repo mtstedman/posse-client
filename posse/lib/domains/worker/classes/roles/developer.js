@@ -8,6 +8,7 @@ import { getDefaultReasoningEffortForRole } from "../../../settings/functions/re
 import { C } from "../../../../shared/format/functions/colors.js";
 import { promptLiteral } from "../../../../shared/format/functions/prompt-literals.js";
 import { SETTING_KEYS } from "../../../../catalog/settings.js";
+import { ONESHOT_DEMOTED_TO_PLAN_CODE } from "../../../../catalog/research-routing.js";
 import { getArtifacts, getAttempts, getIntSetting, getWorkItem, storeArtifact } from "../../../queue/functions/index.js";
 import { applyDeterministicDeletes, buildPromptAsync, buildHandoffPacket, handoff, attachRequestedContext, parseMissingContext, renderAtlasHandoffSections } from "../../../handoff/functions/index.js";
 import { pruneBlockedFileRequirements } from "../../../runtime/functions/blocked-file-requirements.js";
@@ -19,6 +20,7 @@ import { promptPersistenceSummary } from "../../../../shared/telemetry/functions
 import { spawnFailureForRole, spawnSuccessForRole } from "../../../../shared/policies/functions/spawn-policy.js";
 import { projectDbEffectivePermissions } from "../../../../shared/tools/functions/toolkit/project-db/config.js";
 import { workItemResearchRefsBlock } from "../../../research/functions/work-item-research-refs.js";
+import { resolvePendingWholeTaskOneshotScope as defaultResolvePendingWholeTaskOneshotScope } from "../../../research/functions/intake-routing.js";
 import { blockedRetryContext } from "../../functions/helpers/block-reason.js";
 import { renderPreDevTypecheckContext } from "../../functions/helpers/pre-dev-typecheck.js";
 
@@ -30,6 +32,7 @@ const DEFAULT_DEPS = {
   loadNudges: () => "",
   parseAgentCompletionLog: defaultParseAgentCompletionLog,
   renderAtlasHandoffSections,
+  resolvePendingWholeTaskOneshotScope: defaultResolvePendingWholeTaskOneshotScope,
   scopedDeleteTargets: defaultScopedDeleteTargets,
   shortJobTitle: defaultShortJobTitle,
   uniqueScopeFiles: defaultUniqueScopeFiles,
@@ -50,11 +53,24 @@ export class DeveloperRole extends BaseRole {
       loadCheckpoint,
       loadNudges,
       renderAtlasHandoffSections: renderAtlasHandoffSectionsFn,
+      resolvePendingWholeTaskOneshotScope,
       scopedDeleteTargets,
       uniqueScopeFiles,
     } = this.roleDeps();
 
     const workItem = getWorkItem(job.work_item_id);
+    // A whole-task one-shot that intake matched to no file discovers its
+    // starting scope here, before the empty-scope refusal below. Discovery
+    // that finds nothing writable sends the item to the planner; this job
+    // then ends canceled before any provider runs.
+    const pendingScope = await resolvePendingWholeTaskOneshotScope(job, { workItem, projectDir: worker.projectDir });
+    if (pendingScope?.demoted) {
+      const error = new Error(`One-shot demoted to planning (${pendingScope.reason}); plan job #${pendingScope.plan_job_id} owns the work item`);
+      error.code = ONESHOT_DEMOTED_TO_PLAN_CODE;
+      error.planJobId = pendingScope.plan_job_id;
+      error.demotionReason = pendingScope.reason;
+      throw error;
+    }
     const payload = pruneBlockedFileRequirements(worker.parsePayload(job)).payload;
     // db-mode jobs own no worktree; they read the work-item branch through
     // the worktree resolved by the execution gate (_dbReadRoot) until merge.

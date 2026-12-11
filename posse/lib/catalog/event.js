@@ -126,6 +126,8 @@ export const EVENT_TYPES = Object.freeze({
   ONESHOT_SCOPE_CANDIDATES: "oneshot.scope_candidates",
   ONESHOT_SCOPE_SELECTION_REQUESTED: "oneshot.scope_selection_requested",
   ONESHOT_SCOPE_SELECTION_RESOLVED: "oneshot.scope_selection_resolved",
+  ONESHOT_WHOLE_TASK_ROUTED: "oneshot.whole_task_routed",
+  ONESHOT_WHOLE_TASK_SCOPE_RESOLVED: "oneshot.whole_task_scope_resolved",
 
   // ── cleanup ─────────────────────────────────────────────────────────────
   CLEANUP_BRANCH_DISCARDED: "cleanup.branch_discarded",

@@ -7,7 +7,7 @@ import { getDb } from "../../../../shared/storage/functions/index.js";
 import { parseCommandArguments } from "../../../../shared/scope/functions/test-command.js";
 import { resolveLocalVitestCommand } from "../../../verification/functions/vitest-command.js";
 import { resolveLocalNodeRunnerCommand } from "../../../verification/functions/node-runner-command.js";
-import { resolveRepositoryVerificationPlan, VERIFICATION_PLAN_CONFIG, VERIFICATION_PLAN_SCHEMA_VERSION, verificationPlanSnapshot } from "../../../verification/functions/verification-plan.js";
+import { canonicalVerificationCheck, resolveRepositoryVerificationPlan, VERIFICATION_PLAN_CONFIG, VERIFICATION_PLAN_SCHEMA_VERSION, verificationPlanSnapshot } from "../../../verification/functions/verification-plan.js";
 import { REPOSITORY_PLAN_UNAVAILABLE_CHECK_ID } from "../../../../catalog/verification.js";
 import { discoverUnitTestCapability, resolveUnitTestInvocation } from "../../../../shared/tools/functions/toolkit/unit-test-runner.js";
 import { sha256 } from "../../../../shared/format/functions/sha256.js";
@@ -229,7 +229,8 @@ export function resolveFrozenTestPlan(job = {}, payload = {}, options = {}) {
   payload = { ...payload, files_to_create: (payload.files_to_create || []).map(normPath),
     ...(Array.isArray(payload.tests_to_run) ? { tests_to_run: payload.tests_to_run.map(normPath) } : {}) };
   const resolved = resolveTestPlan(job, payload, options);
-  const plan = scopeJobTestPlan(resolved, { job, payload, cwd: options.cwd, declaredPaths: declaredTestFilesForPlan(resolved, options.cwd) });
+  const plan = scopeJobTestPlan(resolved, { job, payload, cwd: options.cwd, declaredPaths: declaredTestFilesForPlan(resolved, options.cwd),
+    deferRegistrySuites: options.deferRegistrySuites === true });
   const base = payload._test_capability_base_commit || payload.root_base_commit || payload.commit_base_hash;
   return plan ? { ...plan, files_to_create: payload.files_to_create || [], ...(base ? { capability_base_commit: base } : {}) } : plan;
 }
@@ -303,8 +304,7 @@ function resolveTestPlan(job = {}, payload = {}, { cwd = null } = {}) {
         ? withUnresolvedTestSelection(unavailableRegistryPlan(verificationPlan), unresolvedSelection)
         : null;
     }
-    const runnable = verificationPlan.checks.filter((check) => !check.unavailable_reason);
-    const selected = [...runnable].reverse().find((check) => check.stage === "canonical") || runnable.at(-1);
+    const selected = canonicalVerificationCheck(verificationPlan);
     if (!selected && verificationPlan.checks.length > 0) {
       return withUnresolvedTestSelection({ ...unavailableRegistryPlan(verificationPlan),
         execution_checks: verificationPlan.checks }, unresolvedSelection);
@@ -367,7 +367,9 @@ function resolveTestPlan(job = {}, payload = {}, { cwd = null } = {}) {
       ? `${source}\0${command}\0${validation.execution_command}`
       : `${source}\0${command}`),
     check_id: `legacy:${sha256(command).slice(0, 16)}`,
-    intent: "test",
+    // `go vet` or `cargo check` as the planner's command is a static check:
+    // its receipt can never establish test coverage.
+    intent: validation.check_intent || "test",
     verification_plan: null,
     validation_error: validation.ok ? null : validation.reason,
     verification_eligible: source !== "operator_approved_operation",

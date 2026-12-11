@@ -22,6 +22,10 @@ export async function prepareFinalReviewWrapUp({ job, cwd, committedHash, commit
   const review = latestFinalReview(job.id);
   const evidence = review?.verification_evidence;
   if (!evidence?.declared_tests && !evidence?.changed_tests && !evidence?.scoped_checks) return null;
+  // The review left a repository suite to the assessed commit: its receipt
+  // is still pending, so the deterministic audit runs it (once, on the
+  // committed tree) before the review's verdict stands.
+  if ((evidence.declared_plan?.deferred_checks || []).some((check) => check?.runs_at === "assessment")) return null;
   const revision = committedHash || await currentCommit(cwd);
   const verificationIdentity = () => finalReviewVerificationIdentity(cwd, { payload, commit: revision });
   if (review?.outcome !== "pass" || !evidence?.identity || !Object.hasOwn(evidence, "scoped_checks")

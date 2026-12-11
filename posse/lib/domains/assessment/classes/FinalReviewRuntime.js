@@ -451,7 +451,9 @@ export class FinalReviewRuntime {
         && sameCompletionReport(completionReport, review.completion_report)) : null;
       if (rejected && !refreshVerification) return this.#returnUnchangedReview(parent, rejected, prior);
       const workItem = getWorkItem(job.work_item_id);
-      declaredPlan = this.resolveTestPlan(job, payload, { cwd: parent.cwd });
+      // Broad registry suites run once per candidate tree (baseline and the
+      // assessed commit), not in every review round: defer them here.
+      declaredPlan = this.resolveTestPlan(job, payload, { cwd: parent.cwd, deferRegistrySuites: true });
       verificationContextIdentity = await this.verificationIdentity(parent.cwd);
       verificationIdentity = await this.verificationIdentity(parent.cwd, { payload: parseJobPayload(getJob(parent.jobId)) });
       testRun = await this.runTestPlan(declaredPlan, {
@@ -460,6 +462,8 @@ export class FinalReviewRuntime {
         signal,
         onSlotWait,
       });
+      // The reviewer is told which suites run later, so it does not block on them.
+      if (testRun && declaredPlan?.deferred_checks?.length) testRun = { ...testRun, deferred_checks: declaredPlan.deferred_checks };
       signal.throwIfAborted();
       await assertCandidateUnchanged();
       const placeholders = new Set(await emptyMaterializedPathsForJob(job.id,

@@ -17,6 +17,7 @@
 import path from "path";
 
 import { isHighRiskPath } from "../../handoff/functions/helpers/file-request.js";
+import { ONESHOT_ROUTE_WHOLE_TASK } from "../../../catalog/research-routing.js";
 
 // ── request risk signals ────────────────────────────────────────────────────
 // COMPLEX/AMBIGUOUS/BROAD send the request back to research; RENAME/FORMAT are
@@ -297,6 +298,21 @@ export function evaluateOneshotRequestEligibility({ text = "", mode = null, inta
   }
 
   return { ok: true, reason: "eligible", reclassify: null };
+}
+
+/**
+ * An explicit one-shot is the user's decision that one developer owns the
+ * whole task, so the text risk signals that demote an inferred one-shot do
+ * not apply; they are reported as overridden. Structural incompatibility
+ * (a non-build mode, a non-repository output, a non-code intent) still wins.
+ */
+export function evaluateExplicitOneshotEligibility({ text = "", mode = null, intakeHints = null } = {}) {
+  const ordinary = evaluateOneshotRequestEligibility({ text, mode, intakeHints });
+  if (ordinary.ok) return { ok: true, reason: ONESHOT_ROUTE_WHOLE_TASK, overridden_signals: [] };
+  if (Array.isArray(ordinary.signals) && ordinary.signals.length > 0) {
+    return { ok: true, reason: ONESHOT_ROUTE_WHOLE_TASK, overridden_signals: ordinary.signals };
+  }
+  return ordinary;
 }
 
 /**

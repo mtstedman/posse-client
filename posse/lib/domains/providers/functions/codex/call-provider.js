@@ -1,5 +1,4 @@
 // Codex provider prompt projection and Rust dispatch boundary.
-import fs from "fs";
 import path from "path";
 import { TOOL_REFS } from "../../../../catalog/tool-references.js";
 import { providerWebAccessEnabled } from "../shared/tool-policy-settings.js";
@@ -19,7 +18,7 @@ import { normalizeMaxOutputTokens } from "../shared/output-limits.js";
 import { buildCodexResearchMcpGuidance } from "./prompt-blocks.js";
 import { getConfiguredCodexAuthMode, resolveCodexAuthModeInternal } from "./auth.js";
 import { getMaxTurns, getModelOverride, getModelTierConfig, normalizeModelForAuthMode } from "./model-config.js";
-import { buildCodexAtlasAttachmentAsync, buildCodexDeveloperInstructionRoute, buildCodexNativeMcpAttachmentAsync, CODEX_RESEARCH_BASE_INSTRUCTIONS_PATH } from "./request-builders.js";
+import { buildCodexAtlasAttachmentAsync, buildCodexDeveloperInstructionRoute, buildCodexNativeMcpAttachmentAsync, codexBaseInstructionsForRole } from "./request-builders.js";
 import { normalizeCodexSessionHandle } from "./session.js";
 import { runWithTerminalUsageFlush } from "./terminal-usage-flush.js";
 import { buildNativeDispatchRequest, rejectRawCliControlOptions, runNativeDispatch } from "../shared/native-dispatch.js";
@@ -285,7 +284,7 @@ export async function callProvider(promptText, {
     const request = buildNativeDispatchRequest("codex", finalPrompt, {
           inputImages, jobId, workItemId, attemptId, agentCallId,
           authMode: preferredAuthMode,
-          baseInstructions: role === "researcher" ? fs.readFileSync(CODEX_RESEARCH_BASE_INSTRUCTIONS_PATH, "utf8") : null,
+          baseInstructions: codexBaseInstructionsForRole(role),
           systemPrompt: developerInstructionRoute.developerInstructions,
           modelTier, modelName: modelToUse, reasoningEffort, role, roleMode,
           allowWrite, allowTests, projectDbCapability,
