@@ -4,6 +4,7 @@ import { deepFreeze } from "../../format/functions/deep-freeze.js";
 import http from "node:http";
 import { AGENT_HANDOFF_RECEIPT_NOTIFICATION } from "../../../catalog/handoff.js";
 import { MCP_TRANSPORT_TIMEOUT_MS, MCP_OWNER_LIVENESS_TIMEOUT_MS, MCP_OWNER_PROGRESS_HEADER } from "../../../catalog/mcp.js";
+import { callerToolErrorResult, callerToolResult, isCallerToolId } from "../functions/caller-tools.js";
 
 const DEFAULT_RPC_TIMEOUT_MS = MCP_TRANSPORT_TIMEOUT_MS;
 const DEFAULT_RPC_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
@@ -35,6 +36,8 @@ function gateError(code, message) {
  * @property {{ tools?: Iterable<string>, atlas?: Iterable<string> } | null} [operatorDisabledTools]
  * @property {any} [owner]
  * @property {Record<string, any>} [ownerSession]
+ * @property {ReadonlyArray<{ id: string, name: string, description: string, inputSchema: Record<string, any>, terminal: boolean }>} [callerTools]
+ * @property {number | null} [callerToolTimeoutMs]
  */
 
 function rpcToolName(name) {
@@ -146,6 +149,8 @@ export class McpGate {
     operatorDisabledTools = null,
     owner,
     ownerSession,
+    callerTools = [],
+    callerToolTimeoutMs = null,
   } = {}) {
     if (!id) throw new TypeError("McpGate requires an id");
     if (!role) throw new TypeError("McpGate requires a role");
@@ -213,7 +218,104 @@ export class McpGate {
     });
     gateTokens.set(this, String(token));
     if (frozenGrant) gateGrants.set(this, frozenGrant);
-    gateState.set(this, { disposed: false, binding: null });
+    gateState.set(this, {
+      disposed: false, binding: null,
+      // Signed into the grant at mint, so fixed for the gate's life.
+      callerTools: new Map(callerTools.map((tool) => [tool.id, Object.freeze({ ...tool })])),
+      callerHandler: null, callerTerminalListeners: new Set(), endedBy: null,
+      callerToolTimeoutMs: Number.isSafeInteger(callerToolTimeoutMs) && callerToolTimeoutMs > 0 ? callerToolTimeoutMs : null,
+    });
+  }
+
+  /** Grant ids of the caller-owned tools this gate carries. */
+  get callerToolIds() {
+    return [...gateState.get(this).callerTools.keys()];
+  }
+
+  /**
+   * How long the caller lets one of its tools run, or null for the default
+   * deadline. A provider's MCP client must wait at least this long.
+   */
+  get callerToolTimeoutMs() {
+    return gateState.get(this).callerToolTimeoutMs;
+  }
+
+  /**
+   * Answer this gate's caller-owned tools in this process. One handler serves
+   * at a time; serve another between dispatches. A returned value is the tool
+   * result (a string as text, anything else as JSON, or callerToolContent for
+   * images); a thrown error is a tool error the model reads and continues past.
+   * `signal` aborts when the provider stops waiting for this call (its deadline
+   * passed or the dispatch ended): whatever the handler returns after that never
+   * reaches the model. `toolCallId` is the provider's id for the call. It is
+   * unique only within one dispatch (the native gateway counts from 1 in
+   * each), so a handler that keys work by it must add its own dispatch nonce.
+   * @param {(name: string, args: Record<string, any>, context: { signal: AbortSignal | null, toolCallId: string | null }) => any} handler
+   */
+  serveCallerTools(handler) {
+    if (typeof handler !== "function") throw new TypeError("serveCallerTools requires a handler");
+    if (this.disposed) throw gateError("POSSE_MCP_GATE_DISPOSED", "MCP gate has been disposed");
+    const state = gateState.get(this);
+    state.callerHandler = handler;
+    return () => {
+      if (state.callerHandler !== handler) return false;
+      state.callerHandler = null;
+      return true;
+    };
+  }
+
+  /**
+   * Hear each successful call of a caller tool declared terminal, once its
+   * result has been handed back toward the provider.
+   * @param {(call: { name: string, arguments: Record<string, any>, result: any }) => void} listener
+   */
+  onCallerTerminal(listener) {
+    const listeners = gateState.get(this).callerTerminalListeners;
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  }
+
+  async #callCallerTool(id, args, signal, toolCallId) {
+    if (this.disposed) throw gateError("POSSE_MCP_GATE_DISPOSED", "MCP gate has been disposed");
+    if (!this.binding) throw gateError("POSSE_MCP_GATE_ATTACHMENT_MISSING", "MCP gate has no active Job attachment");
+    const state = gateState.get(this);
+    const tool = state.callerTools.get(id);
+    if (!tool) return callerToolErrorResult(`Tool ${id} is not issued on this gate.`);
+    const handler = state.callerHandler;
+    if (!handler) return callerToolErrorResult(`Tool ${tool.name} is unavailable right now. No tool ran.`);
+    if (state.endedBy === handler) return callerToolErrorResult("Your turn has already ended. No tool ran.");
+    if (signal?.aborted) return callerToolErrorResult(`Tool ${tool.name} was cancelled before it ran. No tool ran.`);
+    let value;
+    try {
+      value = await handler(tool.name, args, { signal: signal || null, toolCallId: typeof toolCallId === "string" && toolCallId ? toolCallId : null });
+    } catch (error) {
+      return callerToolErrorResult(error);
+    }
+    const result = callerToolResult(value);
+    // A result the provider stopped waiting for never reaches the model, so it
+    // cannot end the model's turn.
+    if (tool.terminal && !signal?.aborted) {
+      state.endedBy = handler;
+      result.content.push({ type: "text", text: "This call ends your turn. Reply with one short line and make no further tool calls." });
+      const call = Object.freeze({ name: tool.name, arguments: args, result: value });
+      setImmediate(() => {
+        for (const listener of [...state.callerTerminalListeners]) {
+          try { listener(call); } catch { /* a terminal notice is best effort */ }
+        }
+      });
+    }
+    return result;
+  }
+
+  // The owner lists the Remote-issued tools; the caller's own ride after them.
+  #withCallerTools(request, message) {
+    const tools = message?.result?.tools;
+    const callerTools = gateState.get(this).callerTools;
+    if (request?.method !== "tools/list" || !Array.isArray(tools) || callerTools.size === 0 || message.result.nextCursor) return message;
+    const listed = new Set(tools.map((tool) => tool?.name));
+    return { ...message, result: { ...message.result, tools: [...tools, ...[...callerTools.values()]
+      .filter((tool) => !listed.has(tool.id))
+      .map((tool) => ({ name: tool.id, description: tool.description, inputSchema: JSON.parse(JSON.stringify(tool.inputSchema)) }))] } };
   }
 
   /** @param {{ role?: string, providerName?: string | null, coordinationChild?: boolean | null }} [request] */
@@ -416,10 +518,11 @@ export class McpGate {
         }, { timeoutMs: 5000 }).catch(() => {});
       });
     }
-    return payload?.message || null;
+    return this.#withCallerTools(message, payload?.message || null);
   }
 
   async callToolResult(name, args = {}, rpcOptions = {}) {
+    if (isCallerToolId(name)) return await this.#callCallerTool(name, args && typeof args === "object" ? args : {}, rpcOptions?.signal, rpcOptions?.toolCallId);
     const message = await this.rpc({
       jsonrpc: "2.0",
       id: `agent-gate-${Date.now()}-${Math.random().toString(16).slice(2)}`,

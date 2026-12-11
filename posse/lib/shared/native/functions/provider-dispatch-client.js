@@ -5,6 +5,7 @@ import {
   PROVIDER_DISPATCH_EVENTS,
   PROVIDER_DISPATCH_TERMINAL_EVENTS,
   PROVIDER_DISPATCH_MAX_START_BYTES,
+  PROVIDER_DISPATCH_MAX_WALL_TIMEOUT_MS,
   PROVIDER_DISPATCH_PROTOCOL,
   PROVIDER_DISPATCH_PROVIDERS,
   PROVIDER_TOOL_GRANT_PROTOCOL,
@@ -177,6 +178,16 @@ function resultFromTerminal(frame) {
  * Run one provider turn through posse-remote's universal streaming boundary.
  * Provider-specific argv, parsing, retry, and session logic do not belong here.
  */
+/**
+ * How long a dispatch's tool gateway answers: its elapsed-time cap plus the
+ * shutdown graces. A dispatch with no cap (0) ends on provider inactivity,
+ * so its tools answer for as long as any dispatch may run.
+ */
+export function providerToolGatewayLeaseMs(limits, { cancelGraceMs = CANCEL_GRACE_MS, forceKillGraceMs = FORCE_KILL_GRACE_MS } = {}) {
+  const wallMs = Number(limits?.wallTimeoutMs) > 0 ? Number(limits.wallTimeoutMs) : PROVIDER_DISPATCH_MAX_WALL_TIMEOUT_MS;
+  return wallMs + cancelGraceMs + forceKillGraceMs + 5_000;
+}
+
 export async function dispatchProvider(request, {
   manager = nativeBinaries,
   spawnImpl = spawn,
@@ -260,7 +271,7 @@ export async function dispatchProvider(request, {
         role: request.execution.role,
         provider: request.provider,
         cwd: request.scope.cwd,
-        leaseTtlMs: Number(request.limits?.wallTimeoutMs || 0) + cancelGraceMs + forceKillGraceMs + 5_000,
+        leaseTtlMs: providerToolGatewayLeaseMs(request.limits, { cancelGraceMs, forceKillGraceMs }),
       });
       ({ digest: observedSurfaceDigest } = await toolGateway.prepareSurface());
       if (signal?.aborted) throw cancellationError();

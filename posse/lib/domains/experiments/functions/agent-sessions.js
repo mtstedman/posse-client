@@ -31,31 +31,70 @@ function relativeFile(name) {
   return parts;
 }
 
-/**
- * Create the workspace and its record. `files` maps relative paths to text.
- * @param {{ runId: string, role: string, files: Record<string, string> }} options
- */
-export function openExperimentAgentSession({ runId, role, files }) {
-  if (!isExperimentAgentRole(role)) throw new Error("An experiment agent session needs an experiment agent role");
+function checkedEntries(files, empty) {
   const entries = Object.entries(files || {});
-  if (!entries.length || entries.length > S.maxFiles) throw new Error("An experiment agent session needs 1 to " + S.maxFiles + " files");
+  if ((!entries.length && !empty) || entries.length > S.maxFiles) throw new Error("An experiment agent session needs 1 to " + S.maxFiles + " files");
   let bytes = 0;
   for (const [, content] of entries) {
     if (typeof content !== "string") throw new Error("Session files are text");
     bytes += Buffer.byteLength(content);
   }
   if (bytes > S.maxBytes) throw new Error("Experiment agent session files exceed the size limit");
+  return entries;
+}
+
+function writeFile(workspace, name, content) {
+  const file = path.join(workspace, ...relativeFile(name));
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, content, { mode: 0o400 });
+}
+
+/**
+ * Create the workspace and its record. `files` maps relative paths to text. A
+ * role that reads no files (`empty`) still gets a workspace: its gate needs one.
+ * @param {{ runId: string, role: string, files: Record<string, string>, empty?: boolean }} options
+ */
+export function openExperimentAgentSession({ runId, role, files, empty = false }) {
+  if (!isExperimentAgentRole(role)) throw new Error("An experiment agent session needs an experiment agent role");
+  const entries = checkedEntries(files, empty);
   const id = crypto.randomUUID();
   const directory = sessionDirectory(id), workspace = path.join(directory, S.workspace);
   fs.mkdirSync(workspace, { recursive: true, mode: 0o700 });
-  for (const [name, content] of entries) {
-    const file = path.join(workspace, ...relativeFile(name));
-    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(file, content, { mode: 0o400 });
-  }
+  for (const [name, content] of entries) writeFile(workspace, name, content);
   const record = { schema: S.schema, id, run_id: String(runId), role, state: S.states.OPEN, workspace: fs.realpathSync(workspace), opened_at: new Date().toISOString() };
   fs.writeFileSync(path.join(directory, S.record), JSON.stringify(record) + "\n", { mode: 0o600 });
   return { id, cwd: record.workspace };
+}
+
+/**
+ * Bring an open session's workspace to `files` between two turns of a long-lived role session, so the
+ * workspace path (and the provider's view of it) stays the same. Returns the paths that changed.
+ * @param {string} id
+ * @param {Record<string, string>} files
+ * @returns {string[]}
+ */
+export function refreshExperimentAgentSession(id, files, { empty = false } = {}) {
+  const record = readExperimentAgentSession(id);
+  if (!record || record.state !== S.states.OPEN) throw new Error("Unknown or closed experiment agent session");
+  const wanted = new Map(checkedEntries(files, empty)), present = [], changed = [];
+  const walk = (dir, prefix) => {
+    for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+      const name = prefix ? `${prefix}/${item.name}` : item.name;
+      if (item.isDirectory()) walk(path.join(dir, item.name), name); else present.push(name);
+    }
+  };
+  walk(record.workspace, "");
+  for (const name of present) {
+    const file = path.join(record.workspace, ...relativeFile(name));
+    if (wanted.has(name) && fs.readFileSync(file, "utf8") === wanted.get(name)) continue;
+    fs.rmSync(file, { force: true });
+    if (!wanted.has(name)) changed.push(name);
+  }
+  for (const [name, content] of wanted) {
+    if (fs.existsSync(path.join(record.workspace, ...relativeFile(name)))) continue;
+    writeFile(record.workspace, name, content); changed.push(name);
+  }
+  return changed.sort();
 }
 
 /** The record of a session, or null when there is none or it is unreadable. */

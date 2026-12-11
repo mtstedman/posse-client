@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ensurePosseGitInfoExcludeAsync } from '../../runtime/functions/ignore.js';
 import { EXPERIMENT_PROMPT_LOG_UNAVAILABLE } from '../../../catalog/experiment-runner.js';
+import { PromptLog } from '../../../shared/telemetry/classes/logging/PromptLog.js';
 
 // TEMPORARY, while the experiment loop is being tuned: experiment roles keep
 // full prompt bodies (secret-scrubbed) in the local prompt log, readable with
@@ -39,4 +40,16 @@ export async function experimentPromptLog({ repo, role, id, call }, { ensureExcl
   if (root) await initializePosse(root, ensureExcluded);
   return { dir: root ? path.join(root, '.posse', 'logs') : null, bodies: EXPERIMENT_PROMPT_BODIES,
     role, activity: `experiment ${id}`, agent_call_id: `experiment-${id}-${role}-${call}` };
+}
+
+// A role session turn is sent by the experiment owner itself, not through the dispatch boundary, so it is
+// logged here the way that boundary logs a decision. Logging never blocks a turn.
+const promptLogs = new Map();
+export function recordExperimentPrompt({ dir = null, bodies = false, role = null, activity = null, agent_call_id = null }, sent) {
+  try {
+    const key = `${dir}\0${bodies === true}`;
+    // A log that keeps prompt bodies is readable by its owner only.
+    if (!promptLogs.has(key)) promptLogs.set(key, new PromptLog({ dir, persistContent: bodies === true, ...(bodies === true ? { fileMode: 0o600 } : {}) }));
+    promptLogs.get(key).record({ role, activity, agent_call_id, ...sent });
+  } catch { /* best effort */ }
 }

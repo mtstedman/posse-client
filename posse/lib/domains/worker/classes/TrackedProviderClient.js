@@ -86,6 +86,7 @@ import {
   agentHandoffToolSchemaTelemetry,
   issuedAtlasAvailable,
   isSessionReuseCandidate,
+  resumeSessionProviderOptions,
   sessionContractFingerprint,
 } from "../functions/execution/provider-session-contract.js";
 import { AGENT_ACTIVITY_LIMITS } from "../../../catalog/event.js";
@@ -968,18 +969,13 @@ export class TrackedProviderClient {
 
     return {
       prompt: resumePrompt,
-      opts: {
-        ...opts,
-        stableContext: null,
-        remoteSystemPrompt: null,
-        skipRolePrompt: true,
+      opts: resumeSessionProviderOptions(opts, {
         priorSessionHandle: decision.sessionHandle,
-        recyclingMode: "resume",
-        _sessionRecycle: {
+        sessionRecycle: {
           ...sessionMeta,
           resumePromptEstimateTokens: estimateTokensFromChars(resumePrompt),
         },
-      },
+      }),
       decision,
     };
   }
@@ -2780,7 +2776,7 @@ export class TrackedProviderClient {
       attempt_id: attempt_id ?? ambient.attempt_id ?? null,
     }));
     // Session reuse may replace the prompt with a resume-handoff delta and
-    // suppress the role/system prompt (skipRolePrompt/stableContext). Retries
+    // drop the stable context its first message already holds. Retries
     // that open a fresh session must start from these pre-reuse values — a
     // resume delta is incoherent without the prior session behind it.
     const preReusePrompt = prompt;
@@ -2886,8 +2882,8 @@ export class TrackedProviderClient {
           });
           this.emitStatus(job_id, `${C.yellow}[model-fallback] ${providerName} rejected model ${executionModelName || "(provider default)"} -> retrying ${runtimeFallbackModel}${C.reset}`);
           // Retry from the pre-reuse prompt/opts: the retry runs in a fresh
-          // session, so a resume-handoff prompt and its skipRolePrompt/
-          // stableContext suppressions must not carry over.
+          // session, so a resume-handoff prompt and its missing stable
+          // context must not carry over.
           const {
             _sessionRecycle: _discardModelSessionRecycle,
             priorSessionHandle: _discardModelPriorSessionHandle,

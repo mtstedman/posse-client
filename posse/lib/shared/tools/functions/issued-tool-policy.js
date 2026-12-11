@@ -23,6 +23,8 @@ const KNOWN_ISSUED_ROLES = new Set([
   "assessor",
   "preflight",
   "summary",
+  // A local agent persona: no role tools, only the caller tools it declares.
+  "agent",
   ...EXPERIMENT_AGENT_ROLE_VALUES,
 ]);
 

@@ -133,6 +133,9 @@ export function buildRemoteToolSurfaceRequestFromBootConfig(bootConfig = {}) {
       ? { prompt_profile: "researcher_report" }
       : {}),
     requested_suites: requestedRemoteToolSuites(bootConfig),
+    // Tools the caller answers itself; Remote signs them as tools.caller.<name>.
+    ...(Array.isArray(bootConfig.callerToolNames) && bootConfig.callerToolNames.length
+      ? { caller_tools: bootConfig.callerToolNames.map(String) } : {}),
     local_capabilities: {
       tools: {
         read: bootConfig.coordinationChild !== true && bootConfig.issuedToolPolicy?.allow_read !== false,

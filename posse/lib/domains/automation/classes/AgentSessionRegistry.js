@@ -13,6 +13,14 @@ const ACTIVE_TTL_MS = 15 * 60 * 1000;
 const MAX_MESSAGES = 256;
 
 function nowIso(now) { return new Date(now()).toISOString(); }
+// The provider's own session for this conversation, recorded with what it was
+// started from so a later turn resumes it only when nothing has changed.
+function storableProviderSession(value, turnID) {
+  const text = (field, max) => typeof value?.[field] === "string" && value[field] && value[field].length <= max ? value[field] : null;
+  const handle = text("handle", 200), provider = text("provider", 64);
+  if (!handle || !provider) return null;
+  return { handle, provider, model: text("model", 200), system_digest: text("system_digest", 64), tools_digest: text("tools_digest", 64), turn_id: turnID };
+}
 function toolIdempotencyKey(sessionID, turnID, tool, input) {
   const legacy = `${sessionID}:${turnID}:${createHash("sha256").update(JSON.stringify([tool, input])).digest("hex").slice(0, 24)}`;
   return legacy.length <= 120 ? legacy
@@ -131,7 +139,10 @@ export class AgentSessionRegistry {
     };
     session.pending = null; session.updated_at = nowIso(this.now);
     this.store.put(SESSION_KIND, id, session);
-    return { unbudgeted: session.active.unbudgeted, session: this.publicSession(session), definition: structuredClone(session.definition), token, turn_id: turnID, messages: session.messages, capabilities: session.capabilities.map(publicCapability), pre_run_context: preRunContext, skill_instructions: structuredClone(session.skill_instructions || []), turn_message: sourceMessage };
+    // A provider session that holds exactly this conversation can continue it.
+    const providerSession = session.provider_session?.turn_id && session.provider_session.turn_id === session.turns.at(-1)?.id
+      ? structuredClone(session.provider_session) : null;
+    return { unbudgeted: session.active.unbudgeted, session: this.publicSession(session), definition: structuredClone(session.definition), token, turn_id: turnID, messages: session.messages, provider_session: providerSession, capabilities: session.capabilities.map(publicCapability), pre_run_context: preRunContext, skill_instructions: structuredClone(session.skill_instructions || []), turn_message: sourceMessage };
   }
 
   assertOwnership(session, execution) {
@@ -259,7 +270,7 @@ export class AgentSessionRegistry {
     return { session: this.publicSession(session), token, pending, denied: deny === true };
   }
 
-  complete({ session_id, token, reply, tool_calls = [], usage = null, exchange = [] }, execution = null) {
+  complete({ session_id, token, reply, tool_calls = [], usage = null, exchange = [], provider_session = null }, execution = null) {
     const session = this.assertTurn(session_id, token);
     this.assertOwnership(session, execution);
     const active = session.active;
@@ -273,6 +284,7 @@ export class AgentSessionRegistry {
     session.messages.push({ role: "user", content: active.message }, ...kept, { role: "assistant", content: turn.reply });
     session.messages = boundConversation(session.messages, { maxItems: MAX_MESSAGES, maxToolChars: AGENT_SESSION_TOOL_HISTORY_MAX_CHARS });
     session.turns.push(turn); session.status = "idle"; session.active = null; session.pending = null; session.updated_at = turn.completed_at;
+    session.provider_session = storableProviderSession(provider_session, turn.id);
     this.store.put(SESSION_KIND, session_id, session);
     return { session: this.publicSession(session), turn };
   }
@@ -281,7 +293,7 @@ export class AgentSessionRegistry {
     const session = this.assertTurn(session_id, token);
     this.assertOwnership(session, execution);
     for (const [id, active] of this.service.active) if (active.run.parent_session_id === session_id) this.service.cancel(id);
-    session.status = "idle"; session.active = null; session.pending = null; session.updated_at = nowIso(this.now);
+    session.status = "idle"; session.active = null; session.pending = null; session.provider_session = null; session.updated_at = nowIso(this.now);
     if (error) session.last_error = String(error).slice(0, 1000);
     this.store.put(SESSION_KIND, session_id, session);
     return this.publicSession(session);
@@ -292,7 +304,7 @@ export class AgentSessionRegistry {
     this.assertOwnership(session, null);
     if (this.active(session)) return this.abort({ session_id: id, token: session.active.token, error: "Stopped by user" });
     if (session.status === "pending_confirmation") {
-      session.pending = null; session.status = "idle"; session.updated_at = nowIso(this.now);
+      session.pending = null; session.provider_session = null; session.status = "idle"; session.updated_at = nowIso(this.now);
       this.store.put(SESSION_KIND, id, session);
     }
     return this.publicSession(session);

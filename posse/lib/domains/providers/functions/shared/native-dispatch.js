@@ -183,6 +183,8 @@ export function buildNativeDispatchRequest(provider, promptText, {
   maxOutputTokens,
   stallTimeoutMs,
   wallTimeoutMs = null,
+  // How long the caller lets one of its own tools (`tools.caller.*`) run.
+  callerToolTimeoutMs = null,
   maxToolResultChars = DEFAULT_MAX_TOOL_RESULT_CHARS,
   priorSessionHandle = null,
   recyclingMode = "fresh",
@@ -216,6 +218,7 @@ export function buildNativeDispatchRequest(provider, promptText, {
     agentDispatchTimeoutMs: tools.includes("tools.dispatch_agent")
       ? readPlannerDispatchPolicy({ projectDir: resolvedCwd }).toolTimeoutSec * 1_000
       : null,
+    callerToolTimeoutMs,
   });
   const wallMs = wallTimeoutMs === 0 ? 0 : positiveInteger(
     wallTimeoutMs,

@@ -23,6 +23,15 @@ const TERMINAL_WORK_ITEM_STATUS_SET = new Set(TERMINAL_WORK_ITEM_STATUSES);
 const CODE_WORKTREE_JOB_TYPES = DEV_ROLE_JOB_TYPES;
 const WI_RESOURCE_CATEGORIES = Object.freeze(["artifacts", "workspace", "inputs", "context"]);
 
+const AGENT_PERSONA_AUTHORITY = Object.freeze({
+  scope: Object.freeze({
+    scopedFiles: Object.freeze([]), createFiles: Object.freeze([]), deleteFiles: Object.freeze([]),
+    createRoots: Object.freeze([]), readRoots: Object.freeze([]),
+    allowWrite: false, allowShell: false, allowTests: false,
+    projectDbWrite: false, projectDbCapability: "none", allowImageGeneration: false,
+  }),
+});
+
 function authorityError(code, message) {
   const error = /** @type {Error & { code: string }} */ (new Error(message));
   error.code = code;
@@ -280,6 +289,9 @@ export function resolveExperimentAgentFileAuthority(attachment = {}, deps = {}) 
 export function resolveAgentFileAuthority(attachment = {}, deps = {}) {
   // The role comes from the signed contract, never from the attachment.
   if (isExperimentAgentRole(normalizedRole(attachment.role))) return resolveExperimentAgentFileAuthority(attachment, deps);
+  // A local agent persona's only tools are its caller's own, answered in the
+  // caller's process; the gateway holds no file authority for it at all.
+  if (normalizedRole(attachment.role) === "agent") return AGENT_PERSONA_AUTHORITY;
   const readAgentCall = deps.getAgentCallById || getAgentCallById;
   const readJob = deps.getJob || getJob;
   const readWorkItem = deps.getWorkItem || getWorkItem;

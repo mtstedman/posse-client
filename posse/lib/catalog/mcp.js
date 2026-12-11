@@ -48,6 +48,8 @@ export const MCP_TOOL_DEADLINE_CLASSES = Object.freeze({
   FINAL_REVIEW: "final_review",
   // A human approval, then the approved installers, in one call.
   ENVIRONMENT_SETUP: "environment_setup",
+  // A caller-owned tool (`tools.caller.*`), bounded by the caller that serves it.
+  CALLER: "caller",
 });
 
 // A live scope request parks the tool call on a human answer. The queue's
@@ -65,6 +67,8 @@ export const MCP_TOOL_DEADLINE_MS = Object.freeze({
   [MCP_TOOL_DEADLINE_CLASSES.IMAGE_GENERATION]: 2 * IMAGE_GENERATION_TIMEOUT_MS,
   [MCP_TOOL_DEADLINE_CLASSES.FINAL_REVIEW]: FINAL_REVIEW_TIMEOUT_MS,
   [MCP_TOOL_DEADLINE_CLASSES.ENVIRONMENT_SETUP]: ENVIRONMENT_SETUP_LIVE_MAX_MS,
+  // Without the caller's own bound a caller tool takes the default.
+  [MCP_TOOL_DEADLINE_CLASSES.CALLER]: MCP_REQUEST_TIMEOUT_MS,
 });
 
 export const MCP_TOOL_DEADLINE_CLASS_BY_TOOL = Object.freeze({
@@ -93,6 +97,7 @@ export const MCP_CLIENT_TOOL_DEADLINE_CAP_MS = MCP_TRANSPORT_TIMEOUT_MS - 1000;
 export function mcpToolDeadlineClass(toolName) {
   const raw = String(toolName || "").trim();
   const bare = raw.replace(/^tools[._]/u, "");
+  if (/^caller[._]/u.test(bare)) return MCP_TOOL_DEADLINE_CLASSES.CALLER;
   return MCP_TOOL_DEADLINE_CLASS_BY_TOOL[bare] || MCP_TOOL_DEADLINE_CLASSES.DEFAULT;
 }
 
@@ -102,8 +107,10 @@ export function mcpToolDeadlineClass(toolName) {
  * capped at the transport deadline. Atlas actions and unknown tools take the
  * default class. `agentDispatchTimeoutMs` is the dispatch gate's configured
  * tool timeout; when absent, an issued dispatch tool counts as default.
+ * `callerToolTimeoutMs` is how long the caller itself lets one of its own
+ * tools run (`tools.caller.*`); when absent they count as default.
  */
-export function mcpClientToolDeadlineMs(toolNames = [], { agentDispatchTimeoutMs = null, marginMs = MCP_TOOL_DEADLINE_MARGIN_MS } = {}) {
+export function mcpClientToolDeadlineMs(toolNames = [], { agentDispatchTimeoutMs = null, callerToolTimeoutMs = null, marginMs = MCP_TOOL_DEADLINE_MARGIN_MS } = {}) {
   const names = Array.isArray(toolNames) ? toolNames : [];
   const fallback = MCP_TOOL_DEADLINE_MS[MCP_TOOL_DEADLINE_CLASSES.DEFAULT] + marginMs;
   // A server's deadline is the longest bound among its own tools. A server
@@ -113,7 +120,9 @@ export function mcpClientToolDeadlineMs(toolNames = [], { agentDispatchTimeoutMs
     const cls = mcpToolDeadlineClass(name);
     const bound = cls === MCP_TOOL_DEADLINE_CLASSES.AGENT_DISPATCH
       ? (Number(agentDispatchTimeoutMs) > 0 ? Number(agentDispatchTimeoutMs) : fallback)
-      : MCP_TOOL_DEADLINE_MS[cls] + marginMs;
+      : cls === MCP_TOOL_DEADLINE_CLASSES.CALLER
+        ? (Number(callerToolTimeoutMs) > 0 ? Number(callerToolTimeoutMs) + marginMs : fallback)
+        : MCP_TOOL_DEADLINE_MS[cls] + marginMs;
     if (bound > deadline) deadline = bound;
   }
   return Math.min(Math.ceil(deadline), MCP_CLIENT_TOOL_DEADLINE_CAP_MS);

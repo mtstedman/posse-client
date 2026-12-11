@@ -169,7 +169,10 @@ export async function callProvider(promptText, {
   );
   let cleanupDeterministicMcpSession = () => null;
   try {
-    const remoteSystemPromptText = recyclingMode === "resume" ? "" : String(remoteSystemPrompt || "").trim();
+    // A resumed session is sent the system prompt it started with: Claude Code
+    // takes the system prompt from the launch flags, so an empty one would
+    // leave the CLI to guess, and any other bytes would miss the cached prefix.
+    const remoteSystemPromptText = String(remoteSystemPrompt || "").trim();
     const modelToUse = selectExecutionModel({ jobModelName: modelName, globalModelOverride: getModelOverride(), tierModel: getModelTierConfig(modelTier).model });
     const turns = maxTurns || getMaxTurns(role, modelTier, complexity, deepthink, filesToModifyCount);
     const outputTokenLimit = normalizeMaxOutputTokens(maxOutputTokens)
@@ -288,10 +291,10 @@ export async function callProvider(promptText, {
       remoteComposed: skipRolePrompt,
       remoteSystemPrompt: remoteSystemPromptText,
     });
-    const stablePromptText = recyclingMode === "resume" ? "" : contractBlock;
-    const systemPromptInline = [renderProviderPromptContracts(remoteSystemPromptText, executionContract), stablePromptText].filter(Boolean).join("\n\n");
+    const systemPromptInline = [renderProviderPromptContracts(remoteSystemPromptText, executionContract), contractBlock].filter(Boolean).join("\n\n");
     // The per-job stable context leads the user message so the system prompt
     // is a prefix every fresh session of this role can reuse from the cache.
+    // A resumed session already holds it in its first message.
     const finalPrompt = recyclingMode === "resume" ? promptText : leadWithStableContext(promptText, stableContext);
 
     if (typeof recordFinalPrompt === "function") {
@@ -330,7 +333,7 @@ export async function callProvider(promptText, {
         deleteFiles,
         maxTurns: turns,
         maxOutputTokens: outputTokenLimit,
-        stallTimeoutMs, wallTimeoutMs,
+        stallTimeoutMs, wallTimeoutMs, callerToolTimeoutMs: mcpGate?.callerToolTimeoutMs ?? null,
         priorSessionHandle,
         recyclingMode,
       });

@@ -149,3 +149,19 @@ export function isSessionReuseCandidate({ providerName, opts, job_id, work_item_
   if (provider === "codex" && !codexReuseContractAllowsScope(opts)) return false;
   return isRecyclableLane(opts?.role);
 }
+
+// A resumed session is sent the system prompt and contract it started with,
+// byte for byte. Claude Code restores its saved prompt only when the system
+// prompt is empty, so a contract-only prompt would replace the role prompt;
+// any other bytes would also miss the cached prefix. The session contract
+// fingerprint keeps the remote prompt identical across one lineage. Only the
+// stable context is dropped: the session's first message already holds it.
+export function resumeSessionProviderOptions(opts = {}, { priorSessionHandle, sessionRecycle } = {}) {
+  return {
+    ...opts,
+    stableContext: null,
+    priorSessionHandle,
+    recyclingMode: "resume",
+    _sessionRecycle: sessionRecycle,
+  };
+}

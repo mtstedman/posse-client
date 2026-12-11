@@ -47,6 +47,8 @@ import {
 import { persistentMcpOwner } from "./PersistentMcpOwner.js";
 import { McpServer } from "./McpServer.js";
 import { McpGate } from "./McpGate.js";
+import { callerToolSurfaceNames, callerToolsAllowedForRole, prepareCallerTools, withoutCallerToolSurface } from "../functions/caller-tools.js";
+import { grantedToolIdsFromToken } from "../functions/native-tool-grant-registry.js";
 import { withoutAtlasMemoryTools } from "../../policies/functions/memory-mode.js";
 import { resolveAgentDisabledTools, resolveAtlasDisabledTools, resolveAtlasCodeLensCallable } from "../../../domains/integrations/functions/deterministic-mcp/gate-settings.js";
 
@@ -1029,6 +1031,19 @@ export class McpServerConfig {
       || renewalGate.binding || renewalGate.contractBootConfig?.coordinationChild === true)) {
       throw new Error("Native grant renewal requires an unbound, matching parent agent gate");
     }
+    // Caller-owned tools: declared here, signed by Remote, answered by the
+    // caller through gate.serveCallerTools. A renewal re-mints instead.
+    const callerTools = prepareCallerTools(opts.callerTools || []);
+    if (callerTools.length && (renewalGate || opts.coordinationChild === true)) {
+      throw new Error("Caller-owned tools are declared on a fresh agent gate only");
+    }
+    // Remote refuses other roles too; this keeps a request it would refuse
+    // from leaving this process at all.
+    if (callerTools.length && !callerToolsAllowedForRole(role)) {
+      const error = new Error(`Role ${role || "unknown-role"} cannot carry caller-owned tools`);
+      error.code = "POSSE_CALLER_TOOLS_ROLE_NOT_PERMITTED";
+      throw error;
+    }
     let childPermit = null;
     if (opts.coordinationChild === true) {
       childPermit = consumeCitationChildPermit(opts.remoteToolSurface, {
@@ -1060,6 +1075,11 @@ export class McpServerConfig {
       Object.assign(bootPayload, JSON.parse(JSON.stringify(renewalGate.contractBootConfig)));
       bootPayload.customTools = bootPayload.customTools === true && customTools;
     }
+    // A caller that serves every tool itself asks for none of the role's own.
+    if (Array.isArray(opts.localTools)) {
+      bootPayload.toolAllowlist = { tools: opts.localTools.map(String), atlas: [] };
+    }
+    if (callerTools.length) bootPayload.callerToolNames = callerToolSurfaceNames(callerTools);
     let remoteResolution = null;
     let remoteResolutionError = null;
     try {
@@ -1070,7 +1090,7 @@ export class McpServerConfig {
       const suppliedSurfaceMatchesAgent = isRegisteredRemoteToolSurface(opts.remoteToolSurface)
         && suppliedPolicy.valid
         && (customTools || !suppliedPolicy.toolAllowlist.tools.includes("custom_tools"));
-      remoteResolution = !renewalGate && (opts.coordinationChild === true || suppliedSurfaceMatchesAgent)
+      remoteResolution = !renewalGate && !callerTools.length && (opts.coordinationChild === true || suppliedSurfaceMatchesAgent)
         ? {
             surface: opts.remoteToolSurface,
             mcpOAuthToken: String(opts.remoteMcpOAuthToken || ""),
@@ -1104,9 +1124,22 @@ export class McpServerConfig {
       error.code = "POSSE_AGENT_NATIVE_GRANT_MISSING";
       throw error;
     }
-    const resolvedSurface = opts.coordinationChild === true
+    delete bootPayload.callerToolNames;
+    if (callerTools.length) {
+      const granted = grantedToolIdsFromToken(nativeToolGrant?.token) || new Set();
+      const ungranted = callerTools.find((tool) => !granted.has(tool.id));
+      if (ungranted) {
+        const error = new Error(`Remote did not grant caller tool ${ungranted.name} for ${role || "unknown-role"}`);
+        error.code = "POSSE_AGENT_CALLER_TOOLS_NOT_GRANTED";
+        throw error;
+      }
+    }
+    // Caller tools are signed beside the role's surface but never become part
+    // of it: the gateway neither lists nor executes them.
+    const roleSurface = opts.coordinationChild === true
       ? projectCitationChildRemoteSurface(remoteResolution.surface)
       : remoteResolution.surface;
+    const resolvedSurface = callerTools.length ? withoutCallerToolSurface(roleSurface) : roleSurface;
     const issuedSurface = opts.memoryEnabled === false
       ? withoutAtlasMemoryTools(resolvedSurface)
       : resolvedSurface;
@@ -1201,6 +1234,8 @@ export class McpServerConfig {
       operatorDisabledTools: { tools: disabledAgentTools.tools, atlas: disabledAtlasTools },
       owner: persistentMcpOwner,
       ownerSession: registration,
+      callerTools,
+      callerToolTimeoutMs: callerTools.length ? opts.callerToolTimeoutMs ?? null : null,
     });
     MINTED_AGENT_GATES.add(gate);
     return gate;

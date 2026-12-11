@@ -688,7 +688,9 @@ export function roleUsesDeterministicReadMcp(role) {
     || isExperimentAgentRole(role)
     // Coordination-only agents still receive an MCP gate dependency. Their
     // role contract is intentionally empty; attachment is not authorization.
-    || role === "preflight";
+    // A local agent persona's tools are its caller's own, signed at mint.
+    || role === "preflight"
+    || role === "agent";
 }
 
 export function roleUsesDeterministicWriteMcp(role) {
@@ -721,7 +723,7 @@ export function getDeterministicMcpToolNames(role, {
 } = {}) {
   if (role === "subagent") return ["sub_agent_next_input", "agent_handoff"];
   if (!roleUsesDeterministicReadMcp(role)) return [];
-  if (role === "preflight") return [];
+  if (role === "preflight" || role === "agent") return [];
   // Experiment roles carry exactly their read list: no handoff, custom tools,
   // Atlas or helper is added for them below.
   if (isExperimentAgentRole(role)) return [...EXPERIMENT_AGENT_READ_TOOLS];

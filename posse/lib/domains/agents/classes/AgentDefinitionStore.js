@@ -108,7 +108,7 @@ export class AgentDefinitionStore {
 
   save(definition, { create = false } = {}) {
     if (!this.store) throw Object.assign(new Error("File-backed agent definitions must be edited through their files"), { code: "agent_invalid" });
-    const checked = validateAgentDefinition(definition, { filename: definition?.name || "" });
+    const checked = validateAgentDefinition(definition, { filename: definition?.name || "", newTools: true });
     if (!checked.ok) throw Object.assign(new Error(checked.errors.join("; ")), { code: "agent_invalid", errors: checked.errors });
     const existing = this.store.get("agent_definitions", checked.definition.name);
     if (create && existing) throw Object.assign(new Error(`Agent ${checked.definition.name} already exists`), { code: "agent_invalid" });

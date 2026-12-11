@@ -291,6 +291,7 @@ export class ProviderDispatchGateway {
         ? { isError: true, content: [{ type: "text", text: `Error: Invalid tool arguments: ${validation.message}. No tool ran.` }] }
         : await this.mcpGate.callToolResult(body.name, body.arguments, {
         signal: controller.signal,
+        toolCallId: body.toolCallId,
       });
       if (controller.signal.aborted || this.closed) return;
       this.#assertBinding();

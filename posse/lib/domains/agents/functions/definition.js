@@ -1,6 +1,7 @@
 import { canonicalJsonValue as canonical } from "../../../shared/format/functions/canonical-json.js";
 import { createHash } from "node:crypto";
 import path from "node:path";
+import { callerToolNamesProblem } from "../../../shared/tools/functions/caller-tools.js";
 
 import {
   AGENT_DEFAULTS,
@@ -38,7 +39,12 @@ function stringList(value, label, errors) {
   return out;
 }
 
-export function validateAgentDefinition(value, { filename = "" } = {}) {
+/**
+ * Check an agent definition. `newTools` applies the rules for tools being
+ * defined now (create and save): a stored agent whose tool names no provider
+ * session can carry still loads, and fails only when a session is minted.
+ */
+export function validateAgentDefinition(value, { filename = "", newTools = false } = {}) {
   const errors = [];
   const required = AGENT_DEFINITION_FIELDS.filter(field => !["autonomy", "reasoning_effort"].includes(field));
   const definition = exactFields(value, AGENT_DEFINITION_FIELDS, required, "agent definition", errors);
@@ -76,6 +82,11 @@ export function validateAgentDefinition(value, { filename = "" } = {}) {
   }
 
   const tools = stringList(definition.tools, "tools", errors);
+  // Claude and Codex agents call their tools by provider tool names, which
+  // have length limits and a smaller alphabet: refuse at definition what no
+  // session could carry, instead of when the first turn runs.
+  const toolNameProblem = newTools ? callerToolNamesProblem(tools) : null;
+  if (toolNameProblem) errors.push(`tools: ${toolNameProblem}`);
   const skills = stringList(definition.skills, "skills", errors);
   return {
     ok: errors.length === 0,

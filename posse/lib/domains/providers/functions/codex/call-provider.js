@@ -294,7 +294,7 @@ export async function callProvider(promptText, {
           issuedToolIds: deterministicReadMcp.issuedToolIds || [],
           cwd: mcpWorkspaceCwd, readRoots, createRoots, scopedFiles, createFiles, deleteFiles,
           maxTurns: turnLimit, maxOutputTokens: outputTokenLimit,
-          wallTimeoutMs,
+          wallTimeoutMs, callerToolTimeoutMs: mcpGate?.callerToolTimeoutMs ?? null,
           stallTimeoutMs: resolveProviderStallTimeout(stallTimeout) * (["researcher", "planner"].includes(role) ? 2 : 1) * 1000,
           priorSessionHandle: resumeSessionHandle,
           recyclingMode: resumeSessionHandle ? "resume" : "fresh",
