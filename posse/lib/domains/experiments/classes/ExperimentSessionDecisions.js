@@ -8,7 +8,6 @@ import { EXPERIMENT_DIAGNOSTIC_ROLE as DIAGNOSTIC } from "../../../catalog/exper
 import { EXPERIMENT_READ_TOOL as readTool, EXPERIMENT_SEARCH_TOOL as searchTool, EXPERIMENT_DIAGNOSIS_TOOL as diagnosisTool, EXPERIMENT_DECLINE_TOOL as declineTool,
   EXPERIMENT_IDEA_LIMITS, EXPERIMENT_SOURCE_LIMITS, EXPERIMENT_LOOKUP_OVERTIME as OVERTIME } from "../../../catalog/experiment-runner.js";
 import { EXPERIMENT_RELICS_TOOL as relicsTool, EXPERIMENT_RELIC_TOOL as relicTool } from '../../../catalog/experiment-relics.js';
-import { validateToolArguments } from "../../../shared/tools/functions/schema-validation.js";
 import { mcpContentResult } from "../../../shared/tools/functions/mcp-content-result.js";
 import { experimentSkillContext, experimentSkillTools, experimentSkillSession } from '../functions/skills.js';
 import { experimentBudgetNudge } from '../functions/budget.js';
@@ -21,7 +20,7 @@ import { recordExperimentPrompt } from '../functions/prompt-log.js';
 import { inlineImageAccepted } from '../functions/visual-evidence.js';
 import { roleSourceState, lookupStanding, diagnosisWithViews, declineWithInspection, sessionOpening, sessionUpdate, rememberThreadSource, SESSION_TURN_SECONDS, SESSION_CALLS_EXHAUSTED, SESSION_HELD_CALLS, SESSION_ROUTE_LOOKUP_RULE, SESSION_ROUTE_FILE_LOOKUP_RULE, SESSION_READ_TOOL, sessionSystemPrompt,
   sessionHeldSource, lookupRounds, sessionCallCeiling } from '../functions/role-sessions.js';
-import { FATAL, SESSION_RULE, usageKnown, recordSessionTools, recordLookupRound, pricedStats } from '../functions/runner-calls.js';
+import { FATAL, SESSION_RULE, usageKnown, recordSessionTools, recordLookupRound, pricedStats, fitCall } from '../functions/runner-calls.js';
 
 const only = tools => [...new Map(tools.map(tool => [tool.name, tool])).values()];
 // Lookups only read, so they are declared read-only, which lets Claude Code run a reply's lookups side by
@@ -247,9 +246,10 @@ export class ExperimentSessionDecisions {
       if (context.signal?.aborted) throw new Error(`Tool ${name} was cancelled before it ran. No tool ran.`);
       const tool = (isFinal(name) ? finals : lookupTools).find(item => item.name === name);
       if (!tool) throw new Error("Invalid runner tool request: choose an available tool.");
-      // Checked as a single decision checks a returned call; a refused call is not counted as a lookup.
-      const validation = validateToolArguments(tool, args ?? {});
+      // Checked and fitted as a single decision's returned call is; a refused call is not counted as a lookup.
+      const validation = fitCall(record, tool, args);
       if (!validation.ok) throw new Error(`Invalid runner tool request: ${validation.message}`);
+      args = validation.arguments;
       if (!isFinal(name)) return run(name, args, context);
       await accept({ name, arguments: args });
       // A final call whose answer the provider no longer waits for is not the decision: the role was told it failed.

@@ -7,7 +7,7 @@ import { AGENT_DISPATCH_PROTOCOL } from '../../../catalog/agent.js';
 import { CORPUS_PREP_DEFAULTS as D, CORPUS_PREP_BUDGET_MAX, CORPUS_PREP_TOOLS as TOOLS, CORPUS_PREP_DATA_LIMITS } from '../../../catalog/experiment-corpus-prep.js';
 import { EXPERIMENT_CORPUS_LIMITS as L } from '../../../catalog/experiment-corpus.js';
 import { dispatchAgentTurn, dispatchFailureMessage } from '../../agents/functions/dispatch-cli.js';
-import { validateToolArguments } from '../../../shared/tools/functions/schema-validation.js';
+import { fitCall } from '../functions/runner-calls.js';
 import { viewImageWithinScope } from '../../../shared/tools/functions/toolkit/view-image.js';
 import { asMcpContentResult } from '../../../shared/tools/functions/mcp-content-result.js';
 import { downloadCorpusInput } from '../functions/corpus-download.js';
@@ -237,7 +237,8 @@ export class ExperimentCorpusPrep {
         await this.save(); combined.throwIfAborted(); this.assertOwner(); this.images = [];
         const calls = decision.message?.tool_calls || [], call = calls[0], tool = TOOLS.find(t => t.name === call?.name);
         if (calls.length !== 1 || !tool) throw new Error('Prep agent returned an invalid tool request.');
-        const validation = validateToolArguments(tool, call.arguments), callArgs = validation.ok ? call.arguments : {};
+        const validation = fitCall(this.record, tool, call.arguments), callArgs = validation.ok ? validation.arguments : {};
+        if (validation.ok) call.arguments = callArgs;
         if (callArgs.notes !== undefined) this.record.notes = callArgs.notes;
         try { previous = validation.ok ? await this.execute(call, combined) : { error: validation.message }; }
         catch (error) { combined.throwIfAborted(); this.assertOwner(); previous = { error: error.message }; }

@@ -108,3 +108,77 @@ export function validateToolArguments(definition, args, { deferBatchItems = fals
     message: errors.length > 0 ? formatSchemaValidationError(errors[0]) : null,
   };
 }
+
+// A model's tool call over a size cap is fitted to it rather than refused: a refused call costs the model
+// another whole turn on its full context, which is worth more than what the cap protects. What a fit may do:
+//  - text over its maxLength is cut to it and ends in "…", unless the cap is over SOFT_TEXT_CAP_CHARS: that
+//    cap bounds a payload such as code, which a cut would break;
+//  - an array keeps its first maxItems items (tools ask for their best first), and drops repeats of an
+//    item where items must be unique;
+//  - a number named in `amounts` (a size, such as a line count) is moved inside its bounds; any other
+//    number may refer to something, such as an index or an id, and is never moved.
+// Bounds inside oneOf or anyOf are left alone, since which branch applies is not known. A call no fit
+// makes valid is refused with the first remaining error, as validateToolArguments refuses it.
+export const SOFT_TEXT_CAP_CHARS = 16384;
+const FIT_PASSES = 3;
+
+export function fitToolArguments(definition, args, { amounts = [] } = {}) {
+  let checked = validateToolArguments(definition, args);
+  if (checked.ok) return { ...checked, arguments: args, fitted: [] };
+  let value = args;
+  const fitted = [];
+  for (let pass = 0; pass < FIT_PASSES && !checked.ok; pass++) {
+    const next = structuredClone(value), changes = fitPass(next, checked.errors, new Set(amounts));
+    if (!changes.length) break;
+    value = next; fitted.push(...changes);
+    checked = validateToolArguments(definition, value);
+  }
+  return checked.ok ? { ...checked, arguments: value, fitted } : { ...validateToolArguments(definition, args), arguments: args, fitted: [] };
+}
+
+function fitPass(value, errors, amounts) {
+  const changes = [];
+  const usable = errors.filter((error) => !/\/(?:oneOf|anyOf)\//.test(String(error.schemaPath || "")));
+  const at = (error) => String(error.instancePath || "").split("/").slice(1).map((segment) => segment.replaceAll("~1", "/").replaceAll("~0", "~"));
+  const locate = (segments) => {
+    let parent = null, key = null, current = value;
+    for (const segment of segments) {
+      if (current === null || typeof current !== "object" || !(segment in current)) return null;
+      parent = current; key = Array.isArray(current) ? Number(segment) : segment; current = current[key];
+    }
+    return { parent, key, current };
+  };
+  // Values first, then arrays, deepest first: removing items shifts the indices after them.
+  for (const error of usable) {
+    const found = locate(at(error));
+    if (!found?.parent) continue;
+    const { parent, key, current } = found, path = displayPath(error.instancePath), limit = error.params?.limit;
+    if (error.keyword === "maxLength" && typeof current === "string" && limit <= SOFT_TEXT_CAP_CHARS) {
+      const points = Array.from(current);
+      if (points.length <= limit) continue;
+      parent[key] = limit >= 2 ? `${points.slice(0, limit - 1).join("")}…` : points.slice(0, limit).join("");
+      changes.push(`${path} was cut to ${limit} characters from ${points.length}`);
+    } else if (["maximum", "minimum"].includes(error.keyword) && typeof current === "number" && amounts.has(String(key)) && Number.isFinite(limit)) {
+      parent[key] = limit;
+      changes.push(`${path} was set to ${limit} from ${current}`);
+    }
+  }
+  const arrays = usable.filter((error) => ["uniqueItems", "maxItems"].includes(error.keyword))
+    .sort((a, b) => at(b).length - at(a).length || (a.keyword === "uniqueItems" ? -1 : 1));
+  for (const error of arrays) {
+    const found = at(error).length ? locate(at(error)) : { parent: null, current: value };
+    const current = found?.current;
+    if (!Array.isArray(current)) continue;
+    const path = displayPath(error.instancePath);
+    if (error.keyword === "uniqueItems") {
+      const seen = new Set(), kept = current.filter((item) => { const key = JSON.stringify(item); return !seen.has(key) && seen.add(key); });
+      if (kept.length === current.length) continue;
+      changes.push(`${path} dropped ${current.length - kept.length} repeated item(s)`);
+      current.splice(0, current.length, ...kept);
+    } else if (current.length > error.params?.limit) {
+      changes.push(`${path} kept its first ${error.params.limit} of ${current.length} items`);
+      current.length = error.params.limit;
+    }
+  }
+  return changes;
+}

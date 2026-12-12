@@ -7,7 +7,7 @@ import { AGENT_DISPATCH_PROTOCOL } from '../../../catalog/agent.js';
 import { SETUP_AGENT_TOOLS as TOOLS, SETUP_AGENT_STATES as S, SETUP_AGENT_LIMITS as L } from '../../../catalog/experiment-setup-agent.js';
 import { EXPERIMENT_CORPUS_PAYLOAD_API } from '../../../catalog/experiment-corpus.js';
 import { dispatchAgentTurn, dispatchFailureMessage } from '../../agents/functions/dispatch-cli.js';
-import { validateToolArguments } from '../../../shared/tools/functions/schema-validation.js';
+import { fitCall } from '../functions/runner-calls.js';
 import { sourcePacket, rememberSourceRead, boundedLookupBatch } from '../functions/agent-context.js';
 import { publicCorpusContract } from '../functions/corpus-contract.js';
 import { corpusInspectionCases, inspectCorpusResource } from '../functions/corpus-inspection.js';
@@ -195,8 +195,9 @@ export class ExperimentSetupAgent {
         const calls = decision.message?.tool_calls || [], call = calls[0], tool = tools.find(t => t.name === call?.name);
         try {
           if (calls.length !== 1 || !tool) throw new Error('Return exactly one valid setup tool request.');
-          const checked = validateToolArguments(tool, call.arguments);
+          const checked = fitCall(record, tool, call.arguments);
           if (!checked.ok) throw new Error(checked.message);
+          call.arguments = checked.arguments;
           if (call.arguments.notes !== undefined) record.notes = call.arguments.notes;
           record.last_action = { tool: call.name, state: 'running' }; this.jobs.save(record);
           previous = await this.execute(call, signal);

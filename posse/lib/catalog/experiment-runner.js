@@ -11,6 +11,9 @@ const object = properties => ({ type: "object", additionalProperties: false, req
 const text = maxLength => ({ type: "string", minLength: 1, maxLength });
 const count = maximum => ({ type: "integer", minimum: 1, maximum });
 export const EXPERIMENT_SOURCE_LIMITS = Object.freeze({ searchBytes: 16384, contextBytes: 49152, workingSetBytes: 131072, pinnedBytes: 12288, preloadBytes: 32768, batchItems: 8, lookupTurns: 12, lookupNudgeRemaining: 3, results: 20, targets: 8, cachedFiles: 128, history: 8 });
+// The numbers in the runner's tools that are sizes (lines to read, results to list): a call over their
+// bounds is fitted to them (fitToolArguments). Every other number refers to something and is never moved.
+export const EXPERIMENT_SOFT_AMOUNTS = Object.freeze(["line_count", "limit"]);
 export const EXPERIMENT_SOURCE_FALLBACKS = Object.freeze({ UNSUPPORTED: "unsupported_language", UNAVAILABLE: "parser_unavailable", FAILED: "parser_failed", NO_SYMBOL: "no_symbol_match" });
 // failedPreparations in a row bring pressure on the idea role, not the end of
 // the run; failedRounds such rounds in a row end it.

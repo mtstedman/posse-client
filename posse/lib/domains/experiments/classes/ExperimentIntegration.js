@@ -5,7 +5,7 @@ import { dispatchAgentTurn } from "../../agents/functions/dispatch-cli.js";
 import { experimentPromptLog } from "../functions/prompt-log.js";
 import { experimentDigest } from "../functions/snapshots.js";
 import { campaignProgress } from "../functions/campaign-report.js";
-import { validateToolArguments } from "../../../shared/tools/functions/schema-validation.js";
+import { fitCall } from "../functions/runner-calls.js";
 import { IntegrationWorkspace } from "./IntegrationWorkspace.js";
 import { validateIntegration, validateDirectMapping, integrationStrategy } from "../functions/integration-config.js";
 
@@ -118,9 +118,11 @@ export class ExperimentIntegration {
         this.charge(record, result.stats); signal.throwIfAborted(); this.service.assertOwner();
         const call = result.message?.tool_calls?.length === 1 ? result.message.tool_calls[0] : null;
         const tool = tools.find(t => t.name === call?.name);
-        if (!tool || !validateToolArguments(tool, call.arguments).ok) {
+        const fit = tool ? fitCall(record, tool, call.arguments) : null;
+        if (!fit?.ok) {
           lastResult = { error: "Request exactly one valid caller-executed tool matching its schema. No tool ran." }; continue;
         }
+        call.arguments = fit.arguments;
         let output;
         try {
           if (call.name === "integration.read" || call.name === "integration.payload") {

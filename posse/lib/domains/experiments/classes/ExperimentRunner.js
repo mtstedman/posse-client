@@ -13,7 +13,6 @@ import { AGENT_DISPATCH_PROTOCOL, AGENT_DISPATCH_PROTOCOL_ERROR } from "../../..
 import { dispatchAgentTurn, dispatchFailureMessage } from "../../agents/functions/dispatch-cli.js";
 import { agentProviderUsesNativeTools, resolveAgentProvider } from "../../agents/functions/provider-route.js";
 import { providerRefusalReason, refusalEntry, logProviderRefusal, PROVIDER_REFUSAL_LIMITS, PROVIDER_REFUSED, PROVIDER_REFUSED_REPEATEDLY } from "../functions/provider-refusal.js";
-import { validateToolArguments } from "../../../shared/tools/functions/schema-validation.js";
 import { validateExperimentSetup } from "../functions/setup.js";
 import { snapshotFiles, fileDigest } from "../functions/snapshots.js";
 import { validateNumericEvaluation } from "../functions/evaluation.js";
@@ -37,7 +36,7 @@ import { relicContext, relicContract, preloadedRelics } from '../functions/relic
 import { listRelics, viewRelic } from '../functions/relic-view.js';
 import { EXPERIMENT_RELICS_TOOL as relicsTool, EXPERIMENT_RELIC_TOOL as relicTool, EXPERIMENT_RELIC_PROTOCOL } from '../../../catalog/experiment-relics.js';
 import { experimentPromptLog } from '../functions/prompt-log.js';
-import { FATAL as fatal, SESSION_RULE, usageKnown, recordSessionTools, recordLookupTurn } from '../functions/runner-calls.js';
+import { FATAL as fatal, SESSION_RULE, usageKnown, recordSessionTools, recordLookupTurn, fitCall } from '../functions/runner-calls.js';
 import { cacheOrderedContext } from '../functions/context-order.js';
 import { roleSourceState, diagnosisWithViews, declineWithInspection, sessionHeldSource } from '../functions/role-sessions.js';
 import { ExperimentRoleSessions } from './ExperimentRoleSessions.js';
@@ -93,7 +92,7 @@ export class ExperimentRunner {
   hasPendingValidation() { return this.candidateChecks.pending(); }
   status(id) {
     const r = this.load(id); if (!r) return null;
-    return { state: r.state, phase: r.phase, dispatch_mode: r.dispatch_mode || "unspecified", ...(r.dispatch_mode === "deterministic" ? { idea_model: r.setup.models?.coordinator } : {}), setup_digest: r.setup_digest, client_revision: r.client_revision ?? null, ...(r.evidence_check ? { evidence_check: r.evidence_check } : {}), skills: r.setup.skills || {}, ...(r.last_validation ? { candidate_validation: r.last_validation } : {}), usage: r.usage, proposal_queue: { remaining: r.idea_queue?.proposals?.length || 0, batches: r.idea_batches || 0, ...(diagnosing(r) ? { refreshed: r.idea_refreshes || 0, dropped: r.dropped_ideas?.length || 0 } : { invalidations: r.idea_invalidations || 0 }) }, ...(diagnosing(r) ? { diagnosis: diagnosisStatus(r), build_ahead: buildAheadStatus(r) } : {}), context_usage: r.context_usage || {}, last_action: r.last_action || null, preparations: r.preparations || [], last_lookup: r.last_lookup || null, ...(r.lookup_turns ? { lookup_turns: r.lookup_turns } : {}), ...(r.session_tools ? { session_tools: r.session_tools } : {}), ...(r.diagnosis_views ? { diagnosis_views: r.diagnosis_views } : {}), ...(r.view_errors ? { view_errors: r.view_errors } : {}), budget: r.setup.budget, models: r.setup.models, started_at: r.started_at, updated_at: r.updated_at, error: r.error || null, ...(r.error_detail ? { error_detail: r.error_detail } : {}), ...(r.provider_refusals ? { provider_refusals: r.provider_refusals } : {}), ...(r.slow_calls?.length ? { slow_calls: r.slow_calls } : {}), ...(r.no_effect?.length ? { no_effect: r.no_effect } : {}), ...(r.stopped ? { stopped: r.stopped } : {}), ...(r.agent_sessions ? { agent_sessions: r.agent_sessions } : {}), ...(r.role_sessions ? { role_sessions: r.role_sessions } : {}), integration_error: r.integration_error || null };
+    return { state: r.state, phase: r.phase, dispatch_mode: r.dispatch_mode || "unspecified", ...(r.dispatch_mode === "deterministic" ? { idea_model: r.setup.models?.coordinator } : {}), setup_digest: r.setup_digest, client_revision: r.client_revision ?? null, ...(r.evidence_check ? { evidence_check: r.evidence_check } : {}), skills: r.setup.skills || {}, ...(r.last_validation ? { candidate_validation: r.last_validation } : {}), usage: r.usage, proposal_queue: { remaining: r.idea_queue?.proposals?.length || 0, batches: r.idea_batches || 0, ...(diagnosing(r) ? { refreshed: r.idea_refreshes || 0, dropped: r.dropped_ideas?.length || 0 } : { invalidations: r.idea_invalidations || 0 }) }, ...(diagnosing(r) ? { diagnosis: diagnosisStatus(r), build_ahead: buildAheadStatus(r) } : {}), context_usage: r.context_usage || {}, last_action: r.last_action || null, preparations: r.preparations || [], last_lookup: r.last_lookup || null, ...(r.lookup_turns ? { lookup_turns: r.lookup_turns } : {}), ...(r.session_tools ? { session_tools: r.session_tools } : {}), ...(r.diagnosis_views ? { diagnosis_views: r.diagnosis_views } : {}), ...(r.view_errors ? { view_errors: r.view_errors } : {}), ...(r.fitted_calls ? { fitted_calls: r.fitted_calls } : {}), budget: r.setup.budget, models: r.setup.models, started_at: r.started_at, updated_at: r.updated_at, error: r.error || null, ...(r.error_detail ? { error_detail: r.error_detail } : {}), ...(r.provider_refusals ? { provider_refusals: r.provider_refusals } : {}), ...(r.slow_calls?.length ? { slow_calls: r.slow_calls } : {}), ...(r.no_effect?.length ? { no_effect: r.no_effect } : {}), ...(r.stopped ? { stopped: r.stopped } : {}), ...(r.agent_sessions ? { agent_sessions: r.agent_sessions } : {}), ...(r.role_sessions ? { role_sessions: r.role_sessions } : {}), integration_error: r.integration_error || null };
   }
   async launch({ setup, setup_digest, idempotency_key }) {
     const validation = validateExperimentSetup(setup);
@@ -235,14 +234,14 @@ export class ExperimentRunner {
     recordContextTokens(record, record.phase, stats);
     record.usage.spend_usd += stats.costUsd; record.usage.tokens += stats.inputTokens + stats.outputTokens; this.save(record);
   }
-  checkedCall(message, tools) {
+  checkedCall(message, tools, record) {
     const calls = message?.tool_calls || [];
     if (calls.length !== 1) throw new Error("Expected one runner tool request.");
     const call = calls[0]; const tool = tools.find(item => item.name === call.name);
     if (!tool) throw new Error("Invalid runner tool request: choose an available tool.");
-    const validation = validateToolArguments(tool, call.arguments);
+    const validation = fitCall(record, tool, call.arguments);
     if (!validation.ok) throw new Error(`Invalid runner tool request: ${validation.message}`);
-    return call;
+    return { ...call, arguments: validation.arguments };
   }
   // The files a role turn may read for itself: the accepted source and, when one is in play, the candidate's
   // changed files. Null when sessions are off, unavailable, or the provider takes native tool calls.
@@ -277,14 +276,14 @@ export class ExperimentRunner {
       failure = error;
     }
     if (!failure) {
-      try { return this.checkedCall(message, tools); }
+      try { return this.checkedCall(message, tools, record); }
       catch (error) { failure = error; }
     }
     const correction = `Your response did not request a valid tool: ${String(failure.message).slice(0, 1000)} These are caller-executed JSON tools, even when no native tools are exposed. Return exactly one request using one of: ${tools.map(tool => tool.name).join(", ")}. Match its declared argument schema. Emit only that JSON request, without commentary or a second copy. Do not claim execution or give a final answer.`;
     message = await this.decision(record, role, [...messages,
       ...(message ? [{ role: "assistant", content: String(message.content || "").slice(0, 4000) }] : []),
       { role: "user", content: correction }], tools, signal, images);
-    return this.checkedCall(message, tools);
+    return this.checkedCall(message, tools, record);
   }
 
   corpusLookups(evaluation, signal, plan) {

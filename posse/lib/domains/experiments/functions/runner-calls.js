@@ -1,6 +1,7 @@
 // What every paid role call of the runner shares, whichever route it takes: a single decision request
 // through the dispatch boundary, or a turn of the role's long-lived session.
-import { EXPERIMENT_PROMPT_LOG_UNAVAILABLE } from "../../../catalog/experiment-runner.js";
+import { EXPERIMENT_PROMPT_LOG_UNAVAILABLE, EXPERIMENT_SOFT_AMOUNTS } from "../../../catalog/experiment-runner.js";
+import { fitToolArguments } from "../../../shared/tools/functions/schema-validation.js";
 import { PROVIDER_REFUSED_REPEATEDLY } from "./provider-refusal.js";
 import { estimateCallCost } from "../../billing/functions/pricing.js";
 
@@ -8,6 +9,17 @@ export const usageKnown = stats => [stats?.costUsd, stats?.inputTokens, stats?.o
 // Errors that end a run's step instead of being handed back to the role.
 export const FATAL = ["experiment_budget", "model_usage_unknown", "owner_fenced", EXPERIMENT_PROMPT_LOG_UNAVAILABLE, PROVIDER_REFUSED_REPEATEDLY];
 export const SESSION_RULE = "For this turn you also have file tools on a prepared workspace: accepted/ holds the accepted source and, when a candidate is in play, candidate/ holds the complete candidate source (unchanged files included), both read-only. Read and search there as much as you need, in this same turn; that workspace is the one exception to the filesystem rule above. If a file tool fails or returns nothing, never fill in what the file might contain: try the read again with corrected arguments, or say what you could not read. The listed tools are still caller-executed: when you have what you need, end the turn with exactly one request for one of them, as instructed.";
+
+// A model's tool call checked against its schema, with what it overran fitted to its caps instead of
+// refused (fitToolArguments): a refusal costs the role another turn. A fitted call is counted on `record`
+// (fitted_calls in status). `ok` false: the call is refused with `message`.
+export function fitCall(record, tool, args) {
+  const fit = fitToolArguments(tool, args ?? {}, { amounts: EXPERIMENT_SOFT_AMOUNTS });
+  if (fit.ok && fit.fitted.length) {
+    record.fitted_calls = { count: (record.fitted_calls?.count || 0) + 1, last: `${tool.name}: ${fit.fitted.join("; ")}`.slice(0, 400) };
+  }
+  return fit;
+}
 
 // What the roles actually did, per role, so tool use and batching are visible in status.
 export function recordSessionTools(record, role, uses) {
