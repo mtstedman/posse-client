@@ -59,6 +59,12 @@ const drafted = record => record.idea_queue?.proposals?.find(proposal => proposa
 // build-ahead never drafts it: a diagnosis follows that measurement.
 const nextIdea = (queue, { strict = false } = {}) => queue?.proposals?.find(proposal => !proposal.held) || (strict ? undefined : queue?.proposals?.[0]);
 const releaseHeld = record => { for (const proposal of record.idea_queue?.proposals || []) delete proposal.held; };
+// Whether a candidate, once measured and not kept, goes back to the writer for a further round of its idea
+// (revision): the plan allows rounds, this one has rounds left, it is no sweep value and was not revised already.
+const revisable = (record, c, row) => {
+  const rounds = c.plan.development?.rounds || 1, entry = row && record.development?.[row.number];
+  return rounds >= 2 && !!entry && entry.round < rounds && !row.build?.sweep && (record.revised_through || 0) < row.number;
+};
 // Queue slots no idea holds yet: the iterations left, up to the queue's size, less the ideas queued for them.
 const freeSlots = (record, c) => Math.max(0, Math.min(c.plan.max_iterations - iterationsUsed(c), DIAGNOSIS.queue) - (record.idea_queue?.proposals?.length || 0));
 const buildAheadStatus = r => {
@@ -944,6 +950,10 @@ export class ExperimentRunner {
   async buildAhead(record, c, signal) {
     const queue = record.idea_queue, accepted = this.service.campaigns.files(c.id), proposal = nextIdea(queue, { strict: true });
     if (!proposal || drafted(record) || queue.snapshot_digest !== accepted.snapshot_digest || iterationsUsed(c) >= c.plan.max_iterations) return;
+    // A candidate that is not kept goes back to the writer before any queued idea (revision). When that round
+    // would take the last iteration, a draft made now is measured only if this candidate is kept: the idea is
+    // drafted after the measurement instead, and only if it still has an iteration.
+    if (c.plan.max_iterations - iterationsUsed(c) <= 1 && revisable(record, c, c.iterations.at(-1))) return;
     record.building_ahead = true; this.save(record);
     const note = reason => { record.preparations = [...(record.preparations || []), { ok: false, ahead: true, reason: String(reason).slice(0, 200), model_calls: record.usage.model_calls }].slice(-8); };
     try {
@@ -1006,7 +1016,7 @@ export class ExperimentRunner {
   // candidate's own source, what it changed, and its effect per declared group over the cases roles may study.
   revision(record, c) {
     const rounds = c.plan.development?.rounds || 1, last = c.iterations.at(-1), entry = last && record.development?.[last.number];
-    if (rounds < 2 || !entry || entry.round >= rounds || last.decision?.value !== "reject" || last.build?.sweep || (record.revised_through || 0) >= last.number) return null;
+    if (!revisable(record, c, last) || last.decision?.value !== "reject") return null;
     const accepted = this.service.campaigns.files(c.id);
     if (last.parent_snapshot !== accepted.snapshot_digest) return null;
     // One attempt per measured candidate, whatever becomes of it.
