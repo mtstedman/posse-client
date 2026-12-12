@@ -3,6 +3,8 @@ import { getDefaultTierModel } from "../../providers/functions/model-catalog.js"
 import { PROVIDER_OPTIONS } from "../../../catalog/provider.js";
 import { resolveLocalModelId } from "../../../catalog/local-model.js";
 import { PROVIDER_CAPABILITIES } from "../../../catalog/provider-capabilities.js";
+import { callerToolId } from "../../../shared/tools/functions/caller-tools.js";
+import { isDeepStrictEqual } from "node:util";
 
 const PROVIDERS = new Set(PROVIDER_OPTIONS);
 // "local" names the on-machine provider: alone it lets the provider choose its
@@ -138,19 +140,30 @@ export async function callAgentProvider(providerName, prompt, options = {}) {
  * session stays resumable and its usage complete. A model that calls another
  * tool instead, or does not finish within the grace, is stopped here.
  */
-async function runUntilCallerTerminal(gate, options, request) {
+export async function runUntilCallerTerminal(gate, options, request) {
   const stop = new AbortController();
   const graceMs = Number.isFinite(options.terminalGraceMs) ? options.terminalGraceMs : 120_000;
   let terminalCall = null;
   let graceTimer = null;
+  // The provider reports each tool call as it starts, on another path than the call itself, so a terminal
+  // call's result can reach the gate before the provider's report of that call does. The provider reports
+  // calls in order: the reports up to and including the terminal call's own are calls made before or with
+  // it, and only a report after that one is a call made after the turn ended.
+  const reports = [];
+  let ownReported = false;
   const unsubscribe = gate.onCallerTerminal((call) => {
     if (terminalCall) return;
     terminalCall = call;
+    ownReported = reports.some((use) => reportOf(use, call));
     graceTimer = setTimeout(() => stop.abort(new Error("terminal tool grace elapsed")), graceMs);
     graceTimer.unref?.();
   });
   const signal = options.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal;
-  const onProviderToolUse = () => { if (terminalCall) stop.abort(new Error("tool call after a terminal tool")); };
+  const onProviderToolUse = (use) => {
+    if (!terminalCall) return void reports.push(use);
+    if (ownReported) return void stop.abort(new Error("tool call after a terminal tool"));
+    if (reportOf(use, terminalCall)) ownReported = true;
+  };
   try {
     const result = await request(signal, { onProviderToolUse });
     return terminalCall ? { ...result, terminalCall } : result;
@@ -166,4 +179,12 @@ async function runUntilCallerTerminal(gate, options, request) {
     unsubscribe();
     if (graceTimer) clearTimeout(graceTimer);
   }
+}
+
+// Whether a provider's report of a tool call is of the caller tool call `call`. Providers name a caller tool
+// in their own spelling of its id (tools.caller.x.y, or with a server prefix and underscores), so names are
+// compared on their letters and digits.
+const letters = (name) => String(name || "").replace(/[^A-Za-z0-9]/g, "").toLowerCase();
+function reportOf(use, call) {
+  return letters(use?.tool).endsWith(letters(callerToolId(call.name))) && isDeepStrictEqual(use?.input ?? {}, call.arguments ?? {});
 }

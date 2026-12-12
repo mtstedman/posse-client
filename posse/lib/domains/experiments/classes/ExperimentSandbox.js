@@ -20,7 +20,8 @@ const environment = () => ({ PATH: "/usr/bin:/bin", HOME: os.homedir(), XDG_RUNT
 // the scoring code, labels, receipts, Docker socket and owner state stay outside.
 // A transient systemd service owns the deadline even if the Node owner dies.
 export class ExperimentSandbox {
-  constructor({ images = {}, artifactRoot = path.join(os.tmpdir(), `posse-experiment-builds-${process.getuid?.() ?? 0}`) } = {}) { this.images = structuredClone(images); this.moduleRoots = new Map(); this.artifactRoot = artifactRoot; }
+  // `spawn` starts the systemd-run that supervises a container (replaceable in tests).
+  constructor({ images = {}, artifactRoot = path.join(os.tmpdir(), `posse-experiment-builds-${process.getuid?.() ?? 0}`), spawn: start = spawn } = {}) { this.images = structuredClone(images); this.moduleRoots = new Map(); this.artifactRoot = artifactRoot; this.spawn = start; }
   fingerprint(plan, evaluation) { return experimentDigest({ profile: plan.runtime.profile, image: this.images[plan.runtime.profile], evaluation: plan.evaluation.digest, scratch_mb: plan.resources.scratch_mb, ...(plan.build ? { build: plan.build } : {}), protocol: hasLatencyMeasurement(evaluation) ? EXPERIMENT_TIMED_CORPUS_PROTOCOL : evaluation?.schema === EXPERIMENT_CORPUS_EVALUATION_SCHEMA ? "jsonl.corpus.v1" : "jsonl.numeric.v1" }); }
   async command(file, args, { timeout = 15000 } = {}) { return (await exec(file, args, { env: environment(), timeout, maxBuffer: 1048576 })).stdout.trim(); }
   identity(runId) {
@@ -88,7 +89,7 @@ export class ExperimentSandbox {
         ...(built ? ["--mount", `type=bind,src=${built.directory},dst=${B.mount},readonly,bind-propagation=rprivate`] : []),
         "--entrypoint", executable, this.images[plan.runtime.profile], ...(plan.runtime.profile === "python" ? ["-I", "-u"] : []), `/payload/${plan.entrypoint}`]);
       if (signal.aborted) throw new Error("Cancelled.");
-      const child = spawn("/usr/bin/systemd-run", ["--user", "--quiet", "--pipe", "--wait", "--collect", `--unit=${name}`,
+      const child = this.spawn("/usr/bin/systemd-run", ["--user", "--quiet", "--pipe", "--wait", "--collect", `--unit=${name}`,
         `--property=RuntimeMaxSec=${plan.resources.wall_seconds}`, "--property=TimeoutStopSec=5",
         `--property=ExecStopPost=/bin/sh -c '${docker} rm -f ${name} >/dev/null 2>&1'`, "--", docker, "start", "--attach", "--interactive", name],
       { env: environment(), stdio: ["pipe", "pipe", "pipe"] });
@@ -135,14 +136,20 @@ export class ExperimentSandbox {
         // The command's own output is diagnostics; only the artifact goes to stdout.
         "--entrypoint", "/bin/sh", image, "-c", 'set -e; "$@" 1>&2; cat -- "$POSSE_BUILD_ARTIFACT"', "posse-build", ...spec.command]);
       if (signal?.aborted) throw new Error("Cancelled.");
-      const child = spawn("/usr/bin/systemd-run", ["--user", "--quiet", "--pipe", "--wait", "--collect", `--unit=${name}`,
+      const child = this.spawn("/usr/bin/systemd-run", ["--user", "--quiet", "--pipe", "--wait", "--collect", `--unit=${name}`,
         `--property=RuntimeMaxSec=${spec.wall_seconds}`, "--property=TimeoutStopSec=5",
         `--property=ExecStopPost=/bin/sh -c '${docker} rm -f ${name} >/dev/null 2>&1'`, "--", docker, "start", "--attach", name],
       { env: environment(), stdio: ["ignore", "pipe", "pipe"] });
       await new Promise((resolve, reject) => {
         let bytes = 0, error = null;
         const out = createWriteStream(partial, { mode: 0o600 });
-        const stop = reason => { error ||= reason; child.kill("SIGTERM"); };
+        // Killing systemd-run leaves its unit running, and the unit holds the pipes open until the build ends:
+        // the unit is stopped and its container removed too, as a measurement's are.
+        const stop = reason => {
+          error ||= reason; child.kill("SIGTERM");
+          void this.command("/usr/bin/systemctl", ["--user", "stop", `${name}.service`]).catch(() => {})
+            .then(() => this.command(docker, ["rm", "--force", name])).catch(() => {});
+        };
         const abort = () => stop(new Error("Cancelled."));
         signal?.addEventListener("abort", abort, { once: true });
         const timer = setTimeout(() => stop(new Error(`Build deadline of ${spec.wall_seconds} seconds exceeded.`)), (spec.wall_seconds + 10) * 1000);
