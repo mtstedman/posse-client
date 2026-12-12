@@ -311,7 +311,7 @@ export class ExperimentRunner {
   }
   async sourceDecision(record, role, context, finalTools, accepted, candidate, signal, reads = { entries: [], omitted: 0 }, options = {}) {
     const route = this.roleSessionRoute(record, role);
-    if (route && this.sessionDecisions.carries(route, options.shown)) {
+    if (route && this.sessionDecisions.carries(options.shown)) {
       try { return await this.sessionDecisions.source(record, role, { route, context, finalTools, accepted, candidate, reads, ...options }, signal); }
       catch (error) { if (!error.sessionUnavailable) throw error; if (!error.busy) this.roleSessionsOff(record, error); }
     }

@@ -2,7 +2,7 @@
 // the role's final tools are served on the role's gate and fixed for the session; the decision is one
 // provider turn, ended by a final tool. A lookup is counted, nudged or refused when it is called, and its
 // result is the new information: the role's state is not rebuilt and sent again.
-import { AGENT_DISPATCH_PROTOCOL, AGENT_INPUT_IMAGES } from "../../../catalog/agent.js";
+import { AGENT_DISPATCH_PROTOCOL } from "../../../catalog/agent.js";
 import { EXPERIMENT_CORPUS_CASES_TOOL } from '../../../catalog/experiment-inspection.js';
 import { EXPERIMENT_DIAGNOSTIC_ROLE as DIAGNOSTIC } from "../../../catalog/experiments.js";
 import { EXPERIMENT_READ_TOOL as readTool, EXPERIMENT_SEARCH_TOOL as searchTool, EXPERIMENT_DIAGNOSIS_TOOL as diagnosisTool, EXPERIMENT_DECLINE_TOOL as declineTool,
@@ -18,7 +18,6 @@ import { listRelics } from '../functions/relic-view.js';
 import { EXPERIMENT_CORPUS_EVALUATION_SCHEMA } from '../../../catalog/experiment-corpus.js';
 import { actionSummary, recordContextUsage, rememberSourceRead, sourcePacket, lookupDiagnostic } from "../functions/agent-context.js";
 import { recordExperimentPrompt } from '../functions/prompt-log.js';
-import { inlineImageAccepted } from '../functions/visual-evidence.js';
 import { roleSourceState, lookupStanding, diagnosisWithViews, declineWithInspection, sessionOpening, sessionUpdate, rememberThreadSource, SESSION_TURN_SECONDS, SESSION_CALLS_EXHAUSTED, SESSION_HELD_CALLS, SESSION_ROUTE_LOOKUP_RULE, SESSION_ROUTE_FILE_LOOKUP_RULE, SESSION_READ_TOOL, sessionSystemPrompt,
   sessionHeldSource, lookupRounds, sessionCallCeiling } from '../functions/role-sessions.js';
 import { FATAL, SESSION_RULE, usageKnown, recordSessionTools, recordLookupRound, pricedStats } from '../functions/runner-calls.js';
@@ -49,9 +48,9 @@ const reported = (route, progress) => {
 export class ExperimentSessionDecisions {
   // `clock`: milliseconds, for telling the lookups of one reply from the next (lookupRounds).
   constructor(runner, { clock = () => performance.now() } = {}) { this.runner = runner; this.clock = clock; }
-  // Pictures the harness attaches to a decision ride on the provider's own input; a provider that takes
-  // none decides that one as a single request.
-  carries(route, images = []) { return !images?.length || (AGENT_INPUT_IMAGES.providers.includes(route.provider) && images.every(inlineImageAccepted)); }
+  // Remote's dispatcher takes attached pictures only on a fresh request that issues no runner tools. A
+  // session turn always issues them, so a decision with attached pictures goes out as a single request.
+  carries(images = []) { return !images?.length; }
 
   /** A writer, assessor or diagnostic decision. Returns the final call, like sourceDecision. */
   async source(record, role, { route, context, finalTools, accepted, candidate, reads, lookupTurns = EXPERIMENT_SOURCE_LIMITS.lookupTurns, extra = [], shown = [], inspected = [] }, signal) {
