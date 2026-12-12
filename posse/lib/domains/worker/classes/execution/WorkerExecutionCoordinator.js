@@ -19,6 +19,7 @@ import { runLocalImageRenderJob as runLocalImageRenderJobFromModule } from "../.
 import { localImageRenderSpec } from "../../../providers/functions/posse-local/image-render-queue.js";
 import { runWaitingLanePreparationJob as runWaitingLanePreparationJobFromModule } from "../../functions/execution/waiting-lane-prepare-job.js";
 import { runLegacyDelegateJob as runLegacyDelegateJobFromModule } from "../../functions/execution/legacy-delegate-job.js";
+import { settleCompiledPlanIfComplete } from "../../functions/execution/compiled-plan-settlement.js";
 import { projectRelativeSiblingOwnership, runPreDevTypecheck } from "../../functions/helpers/pre-dev-typecheck.js";
 import { siblingOwnedWorktreePaths } from "../../../queue/functions/file-locks.js";
 import { setUpWorktreeForJob as setUpWorktreeForJobFromModule, clearActiveWorktreeSentinel as clearActiveWorktreeSentinelFromModule } from "../../functions/helpers/worktree-lifecycle.js";
@@ -104,6 +105,11 @@ export class WorkerExecutionCoordinator {
         }
         return;
       }
+
+      // A plan job re-leased after its compile completed (a forced exit, crash
+      // or expired lease during the eager plan baseline) settles on the
+      // children it already committed instead of planning again.
+      if (settleCompiledPlanIfComplete(worker, job, leaseToken)) return;
 
       const atlasFreshnessGate = await worker._gateAtlasFreshnessBeforePlanningOrDev(job, leaseToken, {
         signal: executeAbortController?.signal || null,

@@ -34,6 +34,8 @@ import {
 } from "../../functions/v2/native/view-read.js";
 import { buildNativeVectorBridge } from "../../functions/v2/embeddings/native-vector-bridge.js";
 import { seedWorkItemEmbeddingStore } from "../../functions/v2/embeddings/wi-seed.js";
+import { embeddingStoreGatePath, runIfEmbeddingStoreFree } from "../../functions/v2/embeddings/store-gate.js";
+import { ATLAS_EMBEDDING_STORE_BUSY_REASON } from "../../../../catalog/atlas.js";
 import { grepIndexedSource } from "../../functions/v2/retrieval/nonindexed-grep.js";
 import {
   applyPathQualityPriors,
@@ -55,6 +57,10 @@ import { AtlasToolDispatchCache } from "./AtlasToolDispatchCache.js";
 import fs from "node:fs";
 import path from "node:path";
 import { ATLAS_GATEWAY_FAMILIES } from "../../../../catalog/atlas-tools.js";
+import {
+  ATLAS_VECTOR_BRIDGE_DEADLINE_FALLBACK,
+  ATLAS_VECTOR_BRIDGE_DEADLINE_MS,
+} from "../../../../catalog/atlas.js";
 import { ATLAS_WRITE_SLOT_ACTIONS } from "../../../../catalog/tool-surface/roles.js";
 
 const DEFAULT_DEDUPE_WINDOW_MS = 1500;
@@ -822,6 +828,7 @@ export class AtlasToolExecutor {
   #nativeToolCall;
   #nativeViewMigrationRepair;
   #nativeVectorBridge;
+  #vectorBridgeDeadlineMs;
   #gate;
   #dedupeWindowMs;
   #waitMs;
@@ -851,6 +858,7 @@ export class AtlasToolExecutor {
     nativeToolCall = (payload, opts) => runAtlasNativeMethodAsync("execute-tool", payload, opts),
     nativeViewMigrationRepair = repairNativeViewMigration,
     nativeVectorBridge = buildNativeVectorBridge,
+    vectorBridgeDeadlineMs = ATLAS_VECTOR_BRIDGE_DEADLINE_MS,
     gate = new AsyncResourceGate({ name: "ATLAS tool executor", policy: "writer-priority" }),
     dedupeWindowMs = DEFAULT_DEDUPE_WINDOW_MS,
     waitMs = DEFAULT_WAIT_MS,
@@ -865,6 +873,9 @@ export class AtlasToolExecutor {
     this.#nativeToolCall = nativeToolCall;
     this.#nativeViewMigrationRepair = nativeViewMigrationRepair;
     this.#nativeVectorBridge = nativeVectorBridge;
+    this.#vectorBridgeDeadlineMs = Number(vectorBridgeDeadlineMs) > 0
+      ? Number(vectorBridgeDeadlineMs)
+      : ATLAS_VECTOR_BRIDGE_DEADLINE_MS;
     this.#gate = gate;
     this.#dedupeWindowMs = Math.max(0, Number(dedupeWindowMs) || 0);
     this.#waitMs = Math.max(0, Number(waitMs) || DEFAULT_WAIT_MS);
@@ -1151,21 +1162,32 @@ export class AtlasToolExecutor {
               });
             }
             const conductor = this.#conductorFactory();
-            const result = await conductor.warm({
+            const job = {
+              purpose: workItemId != null ? "wi-live" : "main-incremental",
+              ...(workItemId == null ? {} : { work_item_id: Number(workItemId) }),
+              branch,
+              paths: batchPaths,
+              trigger_event: "atlas.executor.deterministic_write",
+              out_view_path: refreshViewPath,
+            };
+            const warm = (/** @type {any} */ warmJob) => conductor.warm({
               ledgerPath: refreshLedgerPath,
               dbPath: refreshViewPath,
               repoRoot: refreshRoot,
               branch,
               config,
-              job: {
-                purpose: workItemId != null ? "wi-live" : "main-incremental",
-                ...(workItemId == null ? {} : { work_item_id: Number(workItemId) }),
-                branch,
-                paths: batchPaths,
-                trigger_event: "atlas.executor.deterministic_write",
-                out_view_path: refreshViewPath,
-              },
+              job: warmJob,
             }, { timeoutMs: request.waitMs || this.#waitMs });
+            // A main refresh also writes the repository's vectors. An agent
+            // edit never waits for another pass's embedding store: when it is
+            // busy, the refresh writes the view and skips its vectors.
+            const result = workItemId != null
+              ? await warm(job)
+              : await runIfEmbeddingStoreFree(
+                embeddingStoreGatePath(refreshRoot),
+                ({ storeHeld }) => warm(storeHeld ? job : { ...job, skip_embedding_writes: ATLAS_EMBEDDING_STORE_BUSY_REASON }),
+                { label: "atlas.deterministic_write.refresh" },
+              );
             if (result?.ok === false || result?.rebuild_required || result?.truncated
               || !result?.view_written
               || path.resolve(result.view_written) !== path.resolve(refreshViewPath)
@@ -1429,20 +1451,30 @@ export class AtlasToolExecutor {
             ? String(request.args?.taskText || "")
             : "";
         const vectorStartedAt = this.#now();
-        const vectorBridge = vectorQuery && (
-          (request.action === "symbol.search" && request.args?.semantic === true)
-          || request.action === "tree.scope"
-        )
-          ? await this.#nativeVectorBridge({
-            query: vectorQuery,
-            limit: Number(request.args?.limit || 50),
-            candidateLimit: request.args?.vectorCandidateLimit == null
-              ? undefined
-              : Number(request.args.vectorCandidateLimit),
-            repoRoot: nativeRepoRoot,
-            config: readPayload.config || {},
-          })
-          : null;
+        const vectorBridgeInput = {
+          query: vectorQuery,
+          limit: Number(request.args?.limit || 50),
+          candidateLimit: request.args?.vectorCandidateLimit == null
+            ? undefined
+            : Number(request.args.vectorCandidateLimit),
+          repoRoot: nativeRepoRoot,
+          config: readPayload.config || {},
+        };
+        // tree.scope only enriches its lexical scope with semantic paths, so
+        // a late bridge is cut off and the scope runs lexical-only. An
+        // explicit semantic symbol.search fails closed on an unhealthy
+        // bridge natively, so it keeps waiting for the bridge instead.
+        const vectorBridgeRun = !vectorQuery
+          ? null
+          : request.action === "tree.scope"
+            ? await this.#boundedVectorBridge(vectorBridgeInput)
+            : request.action === "symbol.search" && request.args?.semantic === true
+              ? { bridge: await this.#nativeVectorBridge(vectorBridgeInput), fallback: null }
+              : null;
+        const vectorBridge = vectorBridgeRun?.bridge ?? null;
+        // The scope beam runs its own bounded bridge only when this one
+        // produced none, so either may record the fallback.
+        let vectorFallback = vectorBridgeRun?.fallback ?? null;
         const vectorBridgeMs = Math.max(0, this.#now() - vectorStartedAt);
         const nativeArgs = request.action === "tree.scope"
           ? treeScopeDiscoveryArgs(request.args || {}, readPayload.readRoot)
@@ -1534,6 +1566,7 @@ export class AtlasToolExecutor {
             repoRoot: nativeRepoRoot,
             deadline: nativeDeadline,
             searchVectorBridge: vectorBridge,
+            onVectorFallback: (fallback) => { vectorFallback = fallback; },
           });
           scopeBeamMs = Math.max(0, this.#now() - scopeBeamStartedAt);
           searchDiagnostics = stripSearchDiagnostics(transformedEnvelope);
@@ -1549,6 +1582,7 @@ export class AtlasToolExecutor {
         const resultTransformMs = Math.max(0, this.#now() - transformStartedAt);
         return withExecutorDiagnostics(converted, {
           via: "native_complete",
+          ...(vectorFallback ? { vector_fallback: vectorFallback } : {}),
           ...(searchDiagnostics ? { search_diagnostics: searchDiagnostics } : {}),
           queue: {
             key: queueInfo.key,
@@ -1619,7 +1653,49 @@ export class AtlasToolExecutor {
       : this.#gate.read(request.repoKey, runner, { label, waitMs: request.waitMs || this.#waitMs });
   }
 
-  async #attachNativeScopeBeam({ envelope, request, readPayload, repoRoot, deadline, searchVectorBridge }) {
+  /**
+   * Run the vector bridge under its own deadline. A bridge still running at
+   * the deadline (a read-only index open that must rebuild its ANN while an
+   * embedding writer is mid-pass) is left to settle in the background, and
+   * the read continues lexical-only with the same unhealthy-bridge input the
+   * native runtime already handles for any unavailable vector store.
+   *
+   * @param {Parameters<typeof buildNativeVectorBridge>[0]} input
+   * @returns {Promise<{ bridge: any, fallback: string | null }>}
+   */
+  async #boundedVectorBridge(input) {
+    const expired = Symbol("vector-bridge-deadline");
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let timer;
+    const deadline = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(expired), this.#vectorBridgeDeadlineMs);
+    });
+    try {
+      // Promise.race subscribes to the bridge, so a late rejection of an
+      // abandoned bridge is handled rather than reported as unhandled.
+      const outcome = await Promise.race([
+        Promise.resolve().then(() => this.#nativeVectorBridge(input)),
+        deadline,
+      ]);
+      if (outcome !== expired) return { bridge: outcome, fallback: null };
+    } finally {
+      clearTimeout(timer);
+    }
+    return {
+      bridge: { ok: false, reason: ATLAS_VECTOR_BRIDGE_DEADLINE_FALLBACK, hits: [] },
+      fallback: ATLAS_VECTOR_BRIDGE_DEADLINE_FALLBACK,
+    };
+  }
+
+  async #attachNativeScopeBeam({
+    envelope,
+    request,
+    readPayload,
+    repoRoot,
+    deadline,
+    searchVectorBridge,
+    onVectorFallback = null,
+  }) {
     const limit = symbolSearchLimit(request.args?.limit, 12);
     if (!Array.isArray(envelope?.data?.items) || envelope.data.items.length === 0) return envelope;
     if (!symbolSearchHasUnusedSlots(envelope, limit)) return envelope;
@@ -1629,14 +1705,17 @@ export class AtlasToolExecutor {
     let scopeVectorBridge = searchVectorBridge;
     if (!scopeVectorBridge) {
       const [bridgeResult] = await Promise.allSettled([
-        this.#nativeVectorBridge({
+        this.#boundedVectorBridge({
           query: String(request.args?.query || ""),
           limit: scopeBeamMaxFiles(limit),
           repoRoot,
           config: beamConfig,
         }),
       ]);
-      if (bridgeResult.status === "fulfilled") scopeVectorBridge = bridgeResult.value;
+      if (bridgeResult.status === "fulfilled") {
+        scopeVectorBridge = bridgeResult.value.bridge;
+        if (bridgeResult.value.fallback) onVectorFallback?.(bridgeResult.value.fallback);
+      }
     }
     if (this.#now() >= deadline) return markScopeBeamDegraded(envelope);
 

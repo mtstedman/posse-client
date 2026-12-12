@@ -20,8 +20,10 @@ import { DEFAULT_DEV_MODE } from "../../../catalog/dev-mode.js";
 import { COMMON_WEB_ROOTS, FRONTEND_DESIGN_LOGIC_PHRASES, FRONTEND_DESIGN_UI_SURFACE_PHRASES, FRONTEND_DESIGN_VISUAL_PHRASES, SKILL_INFERENCE_BROWSER_SCRIPT_EXTENSIONS, SKILL_INFERENCE_COMPONENT_EXTENSIONS, SKILL_INFERENCE_LOGIC_BASENAME_WORDS, SKILL_INFERENCE_LOGIC_DIRECTORIES, SKILL_INFERENCE_MARKUP_EXTENSIONS, SKILL_INFERENCE_STYLESHEET_EXTENSIONS, SKILL_INFERENCE_TEST_BASENAME_PATTERN, SKILL_INFERENCE_TEST_DIRECTORIES } from "../../../catalog/skill-inference.js";
 import { DB_TASK_PRE_MERGE_POLICIES, SETTING_KEYS } from "../../../catalog/settings.js";
 import { getIntSetting } from "../../queue/functions/index.js";
-import { addDependency, applyDelegation, compiledRewiresPayload, completeJobExecutedByPlanner, getDependents, getJob, getSetting, getWorkItem, isDbTaskJob, logEvent, normalizeDbTaskPreMergePolicy, rewireDependency, retireWaitingLanePlanning, setJobError, updateJobPayload, updateJobStatus, updateWorkItemRouting } from "../../queue/functions/index.js";
+import { addDependency, applyDelegation, compiledRewiresPayload, completeJobExecutedByPlanner, getDependents, getJob, getSetting, getWorkItem, isDbTaskJob, listJobsByWorkItem, logEvent, normalizeDbTaskPreMergePolicy, rewireDependency, retireWaitingLanePlanning, setJobError, updateJobPayload, updateJobStatus, updateWorkItemRouting } from "../../queue/functions/index.js";
 import { parseJobPayload } from "../../queue/functions/payload.js";
+import { PLANNER_CLARIFICATION_REVIEW_TYPE } from "../../../catalog/tools/planner-clarification.js";
+import { ENVIRONMENT_SETUP_REVIEW_TYPE } from "../../../catalog/tools/environment-setup.js";
 import { snapshotPlanAnchor } from "../../verification/functions/plan-anchor.js";
 import { plannedRepositoryVerificationSnapshot } from "../../verification/functions/verification-plan.js";
 import { getAvailableProviders, getProviderMap, getProviderName, needsDelegation } from "../../providers/functions/provider.js";
@@ -291,6 +293,49 @@ export function planCompileIncompleteInAttempt(planJob, attempt) {
   // Compiles started without an attempt id (the question-answer brief) are
   // matched by time, as the guard already matches children to the attempt.
   return Boolean(attempt?.started_at) && String(state.started_at || "") >= String(attempt.started_at);
+}
+
+const DURABLE_PLAN_CHILD_TYPES = new Set(["plan", "research", "dev", "artificer", "promote", "human_input"]);
+
+// The children that make a plan job's compile its durable commit point:
+// created by the plan job at or after `sinceIso`, not canceled, and not a
+// clarification or environment-setup gate the planner asked (the attempt
+// parks on those and continues; nothing was compiled).
+export function durablePlanChildren(planJob, sinceIso, { listJobs = listJobsByWorkItem } = {}) {
+  if (!planJob?.work_item_id || !sinceIso) return [];
+  return listJobs(planJob.work_item_id).filter((candidate) => (
+    Number(candidate.parent_job_id) === Number(planJob.id)
+    && DURABLE_PLAN_CHILD_TYPES.has(candidate.job_type)
+    && String(candidate.created_at || "") >= String(sinceIso)
+    && candidate.status !== "canceled"
+    && !(candidate.job_type === "human_input"
+      && [PLANNER_CLARIFICATION_REVIEW_TYPE, ENVIRONMENT_SETUP_REVIEW_TYPE].includes(parseJobPayload(candidate).review_type))
+  ));
+}
+
+// A plan job re-leased after its compile completed: a forced exit, crash or
+// expired lease interrupted the attempt while it ran the eager shared
+// baseline. Planning it again would pay for the plan twice and compile a
+// second wave beside the first (a plan job never supersedes its own
+// children). Returns the compile's durable children when the job should be
+// settled instead, or null when it must plan: no completed compile, no live
+// child of it, or an operator retry generation that began after the compile.
+export function completedPlanCompileAwaitingSettlement(planJob, { attempts = [], listJobs = listJobsByWorkItem } = {}) {
+  if (planJob?.job_type !== "plan") return null;
+  const payload = parseJobPayload(planJob) || {};
+  const state = payload[PLAN_COMPILE_STATE_KEY];
+  if (!state || typeof state !== "object" || !state.completed_at || !state.started_at) return null;
+  const ordered = [...attempts].sort((left, right) => Number(left.attempt_number) - Number(right.attempt_number));
+  const compileAttempt = (state.attempt_id != null
+    ? ordered.find((attempt) => Number(attempt.id) === Number(state.attempt_id))
+    : null)
+    || ordered.filter((attempt) => String(attempt.started_at || "") <= String(state.started_at)).at(-1)
+    || null;
+  const generation = Number(payload._retry_generation || 0);
+  if (compileAttempt && generation >= Number(compileAttempt.attempt_number)) return null;
+  const children = durablePlanChildren(planJob, state.started_at, { listJobs });
+  if (!children.length) return null;
+  return { compileAttemptId: compileAttempt?.id ?? state.attempt_id ?? null, children };
 }
 
 export function createJobsFromPlan(worker, planJob, tasks, options = {}) {

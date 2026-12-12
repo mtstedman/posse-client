@@ -123,6 +123,32 @@ function boundedSelector(evidence, entry) {
   };
 }
 
+function overHunkLimit(lines, text) {
+  return lines.length > SUB_AGENT_LIMITS.maxEvidenceLines || text.length > SUB_AGENT_LIMITS.maxEvidenceChars;
+}
+
+// Caps fit, never drop: a cited range larger than one hunk keeps its leading
+// whole lines up to the line and character caps. Returns null only when not
+// even the first line fits.
+function fittedSelector(value, lines) {
+  const selector = parseAgentHandoffEvidenceSelector(value);
+  if (selector.start == null || !selector.ref) return null;
+  let count = 0;
+  let chars = 0;
+  while (count < lines.length && count < SUB_AGENT_LIMITS.maxEvidenceLines) {
+    const next = chars + (count > 0 ? 1 : 0) + lines[count].length;
+    if (next > SUB_AGENT_LIMITS.maxEvidenceChars) break;
+    chars = next;
+    count += 1;
+  }
+  if (count === 0) return null;
+  return {
+    ref: selector.ref,
+    ...(selector.path ? { path: selector.path } : {}),
+    lines: { start: selector.start, end: selector.start + count - 1 },
+  };
+}
+
 function excerptLines(candidate) {
   return candidate.excerpt.replace(/\r\n?/g, "\n").split("\n");
 }
@@ -234,15 +260,18 @@ export function expandResearchBatchEvidence(batch, {
             const sourceRef = parsed.ref;
             const source = resolveEvidenceSource(entry.sourceContext, sourceRef);
             if (!source?.payload_text) throw new Error(RESEARCH_EXPANSION_REASONS.SOURCE_UNAVAILABLE);
-            const materialized = materializeAgentHandoffEvidenceSelector(
-              boundedSelector(evidence, source),
-              entry.sourceContext,
-              { allowDisjointSource: true },
-            );
-            const excerpt = String(materialized.excerpt || "");
-            const excerptLines = excerpt.replace(/\r\n?/g, "\n").split("\n");
-            if (excerptLines.length > SUB_AGENT_LIMITS.maxEvidenceLines || excerpt.length > SUB_AGENT_LIMITS.maxEvidenceChars) {
-              throw new Error(RESEARCH_EXPANSION_REASONS.HUNK_LIMIT);
+            const selector = boundedSelector(evidence, source);
+            let materialized = materializeAgentHandoffEvidenceSelector(selector, entry.sourceContext, { allowDisjointSource: true });
+            let excerpt = String(materialized.excerpt || "");
+            let excerptLines = excerpt.replace(/\r\n?/g, "\n").split("\n");
+            if (overHunkLimit(excerptLines, excerpt)) {
+              const fitted = fittedSelector(selector, excerptLines);
+              if (!fitted) throw new Error(RESEARCH_EXPANSION_REASONS.HUNK_LIMIT);
+              materialized = materializeAgentHandoffEvidenceSelector(fitted, entry.sourceContext, { allowDisjointSource: true });
+              excerpt = String(materialized.excerpt || "");
+              excerptLines = excerpt.replace(/\r\n?/g, "\n").split("\n");
+              if (overHunkLimit(excerptLines, excerpt)) throw new Error(RESEARCH_EXPANSION_REASONS.HUNK_LIMIT);
+              occurrence.fitted = true;
             }
             const visibleRange = visiblePayloadRange(source, materialized);
             if (!visibleRange) throw new Error(RESEARCH_EXPANSION_REASONS.VISIBILITY_RANGE_UNRESOLVED);
@@ -385,6 +414,12 @@ export function expandResearchBatchEvidence(batch, {
     expanded_hunks: files.reduce((sum, file) => sum + file.hunks.length, 0),
     omitted: occurrences.filter((occurrence) => occurrence.evidence.expanded !== true).length,
   };
+  const omittedReasons = {};
+  for (const occurrence of occurrences) {
+    if (occurrence.evidence.expanded === true) continue;
+    const reason = String(occurrence.evidence.expansion_reason || RESEARCH_EXPANSION_REASONS.SOURCE_UNAVAILABLE);
+    omittedReasons[reason] = (omittedReasons[reason] || 0) + 1;
+  }
   try {
     recordObservation({
       work_item_id: parentContext.work_item_id ?? parentContext.workItemId ?? null,
@@ -399,6 +434,8 @@ export function expandResearchBatchEvidence(batch, {
         refs_minted: files.length,
         source_refs_stamped: stamped.size,
         omitted: result.omitted,
+        omitted_reasons: omittedReasons,
+        fitted: occurrences.filter((occurrence) => occurrence.fitted === true && occurrence.evidence.expanded === true).length,
       },
     });
   } catch {

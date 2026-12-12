@@ -80,6 +80,11 @@ export class RustEmbeddingIndex {
     return new RustEmbeddingIndex(args);
   }
 
+  /** The repository embedding store this index writes (its gate path). */
+  get embeddingsRoot() {
+    return this.#embeddingsRoot;
+  }
+
   async #ensureOpen() {
     if (this.#closed) throw stateError("RustEmbeddingIndex: closed");
     if (this.#closing) throw stateError("RustEmbeddingIndex: closing");

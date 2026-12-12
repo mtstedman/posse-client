@@ -45,6 +45,12 @@ function progress(event) {
 const stopController = new AbortController();
 let stopRequested = false;
 
+function throwIfStopped() {
+  if (stopRequested && stopController.signal.aborted) {
+    throw stopController.signal.reason || new Error("ATLAS boot worker stopped");
+  }
+}
+
 parentPort?.on("message", (message = {}) => {
   if (message?.type !== "stop") return;
   stopRequested = true;
@@ -144,6 +150,10 @@ async function main() {
       config: config && typeof config === "object" ? config : {},
       onProgress: progress,
       signal: stopController.signal,
+      // Hold the embedding tail (streaming drain + reconcile encode) until
+      // the warm's ledger/view work is durable; it runs in the flush below.
+      deferEmbeddings: true,
+      deferEmbeddingDrain: true,
     });
 
     const warmPurpose = purpose === "main-incremental" ? "main-incremental" : "main-full";
@@ -162,9 +172,25 @@ async function main() {
       source_proof: sourceProof,
       source_lock_held: sourceLockHeld === true,
     });
-    if (stopRequested && stopController.signal.aborted) {
-      throw stopController.signal.reason || new Error("ATLAS boot worker stopped");
+    throwIfStopped();
+    // Ledger intake, the merged main view, and its generation publication are
+    // durable here; the deferred tail writes only the embedding store. Tell
+    // the parent so it can release its ledger gate and boot hold now. A
+    // result that asks for a ledger rebuild keeps the gate for the reset.
+    if (!result?.rebuild_required) {
+      const sourceIntake = {
+        view_written: result?.view_written || null,
+        generation: result?.generation || null,
+        generation_proof_reason: result?.generation_proof_reason || null,
+      };
+      recordEmbeddingForensics("atlas.boot_worker.source_intake_done", {
+        worker_data: publicWorkerData(),
+        source_intake: sourceIntake,
+      });
+      post({ type: "source_intake_done", sourceIntake });
     }
+    await warmer.flushDeferredEmbeddings();
+    throwIfStopped();
     recordEmbeddingForensics("atlas.boot_worker.done", {
       worker_data: publicWorkerData(),
       result,

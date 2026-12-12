@@ -13,6 +13,8 @@ import {
   summarizeSymbols,
 } from "./forensics.js";
 import { iterateViewSymbolPages } from "../view-symbol-pages.js";
+import { embeddingStoreGatePath, runIfEmbeddingStoreFree } from "./store-gate.js";
+import { ATLAS_EMBEDDING_STORE_BUSY_REASON } from "../../../../../catalog/atlas.js";
 
 /** @typedef {import("../contracts/api.js").View} View */
 /** @typedef {import("../contracts/api.js").ViewSymbol} ViewSymbol */
@@ -68,14 +70,29 @@ export async function ensureEmbeddingsForView({
     index: indexTelemetry(index),
   });
 
-  const run = encodeViewSymbols({
+  const encode = () => encodeViewSymbols({
     view,
     index,
     encoder,
     repoRoot,
     limit: symbolsLimit,
     timeoutMs,
-  }).finally(() => {
+  });
+  // A search-time fill never waits for another pass's embedding store (the
+  // boot tail or a background warm): it skips the fill and searches the
+  // vectors already indexed.
+  const storeRoot = /** @type {any} */ (index).embeddingsRoot || (repoRoot ? embeddingStoreGatePath(repoRoot) : null);
+  const run = (storeRoot
+    ? runIfEmbeddingStoreFree(storeRoot, ({ storeHeld }) => {
+      if (storeHeld) return encode();
+      recordEmbeddingForensics("on_demand.store_busy", {
+        guard_key_hash: hashString(guardKey),
+        symbols_limit: symbolsLimit ?? "all",
+      });
+      return { skipped: true, reason: ATLAS_EMBEDDING_STORE_BUSY_REASON };
+    }, { label: "atlas.on_demand_fill" })
+    : encode()
+  ).finally(() => {
     if (IN_FLIGHT_BY_VIEW.get(guardKey) === run) IN_FLIGHT_BY_VIEW.delete(guardKey);
   });
   IN_FLIGHT_BY_VIEW.set(guardKey, run);

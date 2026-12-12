@@ -26,6 +26,14 @@ export const ATLAS_COMPACT_STRUCTURE_MAX_CHARS = 12_000;
 // changing still fails instead of looping.
 export const ATLAS_WI_REFRESH_MAX_SOURCE_PASSES = 3;
 
+// Budget for the vector bridge (query encode + read-only vector index open +
+// nearest) that adds semantic candidates to tree.scope, including the
+// planner's first tree.scope prefetch, and to the symbol.search scope beam.
+// Past it the read runs lexical-only and records the fallback token below,
+// so a slow index open cannot stall the call.
+export const ATLAS_VECTOR_BRIDGE_DEADLINE_MS = 3_000;
+export const ATLAS_VECTOR_BRIDGE_DEADLINE_FALLBACK = "vector_deadline";
+
 // The worker's normal freshness retry window is three 2.5-second waits.
 // A pending main warm may keep a fresh job out of the lease pool only for
 // this bounded interval; the worker remains the authoritative readiness gate.
@@ -169,6 +177,21 @@ export const ATLAS_VIEW_CLONE_METHOD = "view-clone";
 export const ATLAS_VIEW_PATCH_META_METHOD = "view-patch-meta";
 export const ATLAS_STORAGE_CACHE_STATS_METHOD = "storage-cache-stats";
 export const ATLAS_STORAGE_CACHE_INVALIDATE_METHOD = "storage-cache-invalidate";
+
+// Boot progress event: the boot pass finished its ledger intake, merged the
+// main view at its canonical path, and published its generation when the
+// source proof allowed it. Only the embedding tail remains.
+export const ATLAS_BOOT_VIEWS_READY_EVENT = "atlas.boot.views_ready";
+
+// Recorded (as embeddings_skipped_reason / on-demand fill reason) when an
+// agent-facing pass skipped its vector writes because another pass held the
+// repository's embedding store.
+export const ATLAS_EMBEDDING_STORE_BUSY_REASON = "embedding_store_busy";
+// Thrown by a background atlas_warm that found the embedding store held (by
+// the boot pass's embedding tail, typically). The warm releases its slot and
+// requeues itself after this delay, with no attempt penalty and no cap.
+export const ATLAS_EMBEDDING_STORE_BUSY_CODE = "ATLAS_EMBEDDING_STORE_BUSY";
+export const ATLAS_WARM_EMBEDDING_STORE_BUSY_REQUEUE_DELAY_MS = 20_000;
 
 // Operator reasons for `posse admin memory flag` and the memory.feedback
 // verdict each records. A reason with no verdict here flags the memory stale.

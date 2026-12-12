@@ -884,6 +884,29 @@ function summarizeAtlasArgs(args = {}) {
   return out;
 }
 
+// Executor diagnostics worth keeping on the observation row: the path that
+// served the call, its per-stage timings (read_context, vector_bridge,
+// native_call, ...), and any vector fallback. Bulky search diagnostics stay
+// out of the row.
+const ATLAS_EXECUTOR_OBSERVATION_KEYS = Object.freeze([
+  "via",
+  "timings_ms",
+  "vector_fallback",
+  "native",
+  "deduped",
+  "cache",
+  "native_view_migration_repaired",
+]);
+
+function atlasExecutorObservation(executor) {
+  if (!executor || typeof executor !== "object" || Array.isArray(executor)) return null;
+  const projected = {};
+  for (const key of ATLAS_EXECUTOR_OBSERVATION_KEYS) {
+    if (executor[key] !== undefined) projected[key] = executor[key];
+  }
+  return Object.keys(projected).length > 0 ? projected : null;
+}
+
 /**
  * @param {any} [args]
  */
@@ -901,6 +924,7 @@ function recordAtlasToolObservation({
   artifacts = null,
   resultChars = null,
   responseTelemetry = null,
+  executor = null,
 } = {}) {
   try {
     const rawContext = getObservationContext();
@@ -939,6 +963,7 @@ function recordAtlasToolObservation({
           result_chars: Number(resultChars || 0),
         } : null,
         context_missing: !rawContext,
+        executor: atlasExecutorObservation(executor),
         queue: queueInfo ? {
           wait_ms: Number(queueInfo.waitMs || 0),
           depth_at_enqueue: Number(queueInfo.depthAtEnqueue || 0),
@@ -1351,6 +1376,7 @@ async function executeEmbeddedAtlasViaExecutor({
     origin,
     queueInfo,
     cacheHit: executorCacheHit,
+    executor: executed?.executor,
     resultChars: text.length,
     ...(ok ? {
       artifacts: extractAtlasResultArtifacts(text, { action, args: payload }),

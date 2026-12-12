@@ -40,6 +40,7 @@ import {
 } from "../../integrations/functions/atlas.js";
 import { recordWaitingLaneTelemetry } from "../../observability/functions/waiting-lane-telemetry.js";
 import { gitExecAsync } from "./utils.js";
+import { removeLeakedBaselineCheckouts } from "../../verification/functions/baseline-checkout.js";
 import { createGcTiming } from "./worktree-internal.js";
 import { worktreeRoot } from "./worktree-path.js";
 import {
@@ -465,6 +466,7 @@ export async function gcWorktreesAsync(projectDir, onMsg = () => {}, {
     const selectedPreparationIds = eviction.selectedPreparationIds;
 
     await timing.step("replan read-only worktree sweep", () => gcReplanReadonlyWorktreesAsync(projectDir, onMsg, { signal }), { gitCwd: projectDir });
+    await timing.step("leaked baseline checkout sweep", () => removeLeakedBaselineCheckouts(projectDir, { onMsg }), { gitCwd: projectDir });
 
     const gcSubRepositories = async () => {
       try { await gcSubRepositoryBranchesAsync(projectDir, onMsg, signal); }

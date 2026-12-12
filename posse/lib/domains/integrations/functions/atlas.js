@@ -45,7 +45,8 @@ import {
   requestAtlasMainRepositoryRecheck,
 } from "../../atlas/functions/v2/main-intake-state.js";
 import { adoptPublishedAtlasMainGeneration, withAtlasMainSourceProofLock } from "../../atlas/functions/v2/main-generation.js";
-import { runSqliteWrite } from "../../../shared/concurrency/functions/sqlite-gate.js";
+import { runSqliteWriteUntilReleased } from "../../../shared/concurrency/functions/sqlite-gate.js";
+import { embeddingStoreGatePath, runEmbeddingStoreWrite } from "../../atlas/functions/v2/embeddings/store-gate.js";
 import { ThreadManager } from "../../../shared/concurrency/classes/ThreadManager.js";
 import { heartbeatAuthManager } from "../../../shared/native/classes/HeartbeatAuthManager.js";
 import { nativeBinaries } from "../../../shared/tools/classes/BinaryManager.js";
@@ -67,7 +68,7 @@ import { resolveAtlasRepoTarget, resolveAtlasRepoTargetAsync } from "./atlas/rep
 import { normalizeWaitingLaneGeneration, waitingLaneGenerationsEqual } from "../../../catalog/waiting-lane.js";
 import { normalizeAtlasCodeWindowPolicy } from "../../../catalog/atlas-tools.js";
 import { getEffectiveCodeWindowPolicy } from "../../atlas/functions/v2/retrieval/policy.js";
-import { ATLAS_BOOT_REINDEX_POLICY_VALUES } from "../../../catalog/atlas.js";
+import { ATLAS_BOOT_REINDEX_POLICY_VALUES, ATLAS_BOOT_VIEWS_READY_EVENT } from "../../../catalog/atlas.js";
 
 export {
   ATLAS_ROLE_ORDER,
@@ -886,7 +887,7 @@ function decorateWorkerError(err, extra = {}) {
   return err;
 }
 
-/** @param {{ ledgerDbPath: string, repoRoot: string, defaultBranch: string, mainViewDbPath: string, config?: Record<string, any>, onProgress?: ((event: any) => void) | null, timeoutMs?: number | null, testBlockMs?: number, purpose?: string, sourceProof?: any, sourceLockHeld?: boolean }} args */
+/** @param {{ ledgerDbPath: string, repoRoot: string, defaultBranch: string, mainViewDbPath: string, config?: Record<string, any>, onProgress?: ((event: any) => void) | null, onSourceIntakeDone?: ((sourceIntake: any) => void) | null, timeoutMs?: number | null, testBlockMs?: number, purpose?: string, sourceProof?: any, sourceLockHeld?: boolean }} args */
 async function runAtlasV2BootWarmWorkerThread({
   ledgerDbPath,
   repoRoot,
@@ -894,6 +895,7 @@ async function runAtlasV2BootWarmWorkerThread({
   mainViewDbPath,
   config = {},
   onProgress = null,
+  onSourceIntakeDone = null,
   timeoutMs = null,
   testBlockMs = 0,
   purpose = "main-full",
@@ -1001,6 +1003,18 @@ async function runAtlasV2BootWarmWorkerThread({
       if (message?.type === "progress") {
         if (typeof onProgress === "function") {
           try { onProgress(message.event || {}); } catch { /* progress is observational */ }
+        }
+        return;
+      }
+      if (message?.type === "source_intake_done") {
+        if (settled) return;
+        recordEmbeddingForensics("atlas.boot_worker_thread.source_intake_done", {
+          worker_thread_id: worker.threadId,
+          purpose,
+          source_intake: message.sourceIntake || null,
+        });
+        if (typeof onSourceIntakeDone === "function") {
+          try { onSourceIntakeDone(message.sourceIntake || {}); } catch { /* the result still settles the pass */ }
         }
         return;
       }
@@ -1664,9 +1678,16 @@ function runAtlasV2BootWarmInWorker(args) {
   // and ingests it AFTER parse, all inside this awaited pass — so the merged
   // view reflects both the tree-sitter and SCIP layers before boot completes.
   // There is no deferral to a later ledger pass. See ParseEngine.handleWarmJob.
-  return runSqliteWrite(
+  //
+  // This thread's ledger gate covers the boot state probe, any reset, and the
+  // warm through view merge and generation publication. The worker reports
+  // that point (source intake done) before its embedding tail, which writes
+  // only the embedding store; holding the gate across that inference made
+  // main-thread ledger writers (worktree joins) time out. The returned pass
+  // still settles with the worker's result, failure, or timeout.
+  return runSqliteWriteUntilReleased(
     args.ledgerDbPath,
-    async () => {
+    async ({ release }) => {
       const bootState = await inspectBootState();
       // Even when the index looks current, run main-incremental: the worker's
       // boot source-stat freshness scan only hashes files whose size/mtime
@@ -1691,7 +1712,15 @@ function runAtlasV2BootWarmInWorker(args) {
         });
       }
       return runAtlasV2BootWarmWithRebuildRecovery(
-        { ...args, timeoutMs },
+        {
+          ...args,
+          timeoutMs,
+          onSourceIntakeDone: (sourceIntake) => {
+            release();
+            const viewsReady = atlasBootViewsReadyEvent(sourceIntake);
+            if (viewsReady) emitBootProgress(args.onProgress, viewsReady);
+          },
+        },
         purpose,
       );
     },
@@ -1700,6 +1729,27 @@ function runAtlasV2BootWarmInWorker(args) {
       waitMs: timeoutMs,
     },
   );
+}
+
+/**
+ * The boot hold's views-ready event, or null when the pass wrote no main view.
+ * Stage "view" with "merged" text keeps the boot panel's zip bar (and the
+ * heartbeat that replays this line) on its terminal state.
+ *
+ * @param {{ view_written?: string | null, generation?: any, generation_proof_reason?: string | null } | null | undefined} sourceIntake
+ */
+export function atlasBootViewsReadyEvent(sourceIntake) {
+  if (!sourceIntake?.view_written) return null;
+  const generation = sourceIntake.generation || null;
+  return {
+    kind: ATLAS_BOOT_VIEWS_READY_EVENT,
+    stream: "system",
+    stage: "view",
+    percent: 100,
+    text: generation ? "merged; main generation published" : "merged; main view ready",
+    generation,
+    generation_proof_reason: sourceIntake.generation_proof_reason || null,
+  };
 }
 
 /**
@@ -2480,7 +2530,12 @@ export async function ensureAtlasRepoIndexedOnBoot(opts = {}) {
   };
   warmReadinessStarted();
   try {
-    const result = await withAtlasMainSourceProofLock({
+    // The boot pass owns the repository's embedding store for its whole run:
+    // its streaming intake adds vectors during parse, and its embedding tail
+    // keeps encoding after views-ready releases the ledger gate and the boot
+    // hold. Main-thread vector writers wait for the store (background warms)
+    // or skip their vector writes (agent-facing passes) until it settles.
+    const result = await runEmbeddingStoreWrite(embeddingStoreGatePath(storage.repoRoot), () => withAtlasMainSourceProofLock({
       repoRoot: storage.repoRoot,
       targetBranch: baselineBranch,
       signal: opts?.signal || null,
@@ -2515,7 +2570,7 @@ export async function ensureAtlasRepoIndexedOnBoot(opts = {}) {
           },
         });
       },
-    });
+    }), { label: "ATLAS boot pass", signal: opts?.signal || null });
     seedAtlasBootReadiness({ ok: true, result, config });
     return {
       attempted: true,

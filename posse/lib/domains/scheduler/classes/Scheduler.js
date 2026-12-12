@@ -1093,6 +1093,13 @@ export class Scheduler {
     this._log("Boot: scheduler initialized — post-boot readiness pending");
     emitBootEvent("scheduler initialized", { section: "scheduler", status: "ok", detail: "post-boot readiness pending" });
     log.info("scheduler", "Scheduler initialized", { concurrency: this.concurrency, pollMs: this.pollMs, leaseSec: this.leaseSec });
+    // The run is alive while post-boot readiness (the ATLAS warm hold) runs:
+    // heartbeat from here so a long hold does not read as a stalled run.
+    // runLoop replaces this heartbeat with one that reports active workers.
+    // The timer is unref'd, so a boot that ends here never keeps the process up.
+    if (!this._stopRunHeartbeat) {
+      this._stopRunHeartbeat = startRunHeartbeat({ ownerId: this.ownerId });
+    }
   }
 
   async boot(options = {}) {

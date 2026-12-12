@@ -200,7 +200,14 @@ runDaemonThread(async (payload, _message, emitProgress) => {
       const pending = pendingEmbeddingFlushes.get(flushKey);
       if (!pending) throw Object.assign(new Error("embedding flush is no longer pending"), { code: "unknown_embedding_flush" });
       pendingEmbeddingFlushes.delete(flushKey);
-      await runEmbeddingWriteExclusive(pending.repoRoot, () => pending.engine.flushDeferredEmbeddings());
+      await runEmbeddingWriteExclusive(pending.repoRoot, async () => {
+        await pending.engine.flushDeferredEmbeddings();
+        // Close this host's idle vector handles before answering: a close
+        // saves the dirty ANN tail, and the caller holds the main-thread
+        // embedding-store gate only until this flush returns.
+        const { retirePooledEmbeddingResourcesAndWait } = await import("../embeddings/resources.js");
+        await retirePooledEmbeddingResourcesAndWait();
+      });
       const { invalidateConductorRetrieveResources } = await import("./retrieve-runner.js");
       await invalidateConductorRetrieveResources();
       return pending.result;

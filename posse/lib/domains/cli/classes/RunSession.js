@@ -8,6 +8,7 @@ import { ensureRemoteCatalogLoaded, getRemoteCatalog } from "../../providers/fun
 import { noteGoWindow } from "../../pairing/functions/session-owner-launch.js";
 import { pairingSessionLive, sharedRunEligible, sharedRunTerminalAttached, workItemsSettledForSeeding } from "../../pairing/functions/shared-run.js";
 import { SESSION_OWNER_CHILD_ENV } from "../../../catalog/session-sync.js";
+import { ATLAS_BOOT_VIEWS_READY_EVENT } from "../../../catalog/atlas.js";
 import { getLivePairingState } from "../../pairing/functions/state.js";
 import { leasedToSessionHost } from "../../pairing/functions/compute-lease.js";
 import { startAtlasHostLeaseWatch } from "../../integrations/functions/atlas.js";
@@ -1657,6 +1658,25 @@ export class RunSession {
         const remainder = minutes % 60;
         return remainder > 0 ? `${hours}h ${remainder}m` : `${hours}h`;
       };
+      // "SCIP + views ready": the boot merged the main view at its canonical
+      // path and published its generation (when the source proof allows); only
+      // the embedding/compression tail remains. Before the soft timeout, hold
+      // boot here so the user can watch it warm and optionally press Enter.
+      // Once the timeout has elapsed, source readiness is satisfied, so release
+      // automatically instead of making a cold encode look like a boot hang. A
+      // headless boot releases immediately because it cannot take the keypress.
+      const armAtlasBootViewsReadyHold = () => {
+        if (atlasBootBackgroundRequested) return;
+        atlasBootViewsReady = true;
+        if (atlasWarmupSoftTimedOut) {
+          requestAtlasBootBackground("soft-timeout-views-ready");
+        } else if (bootCanPromptForBackground()) {
+          setBootEnterAction(() => requestAtlasBootBackground("enter"));
+          updateBootFooter("hit Enter to load ONNX in the background");
+        } else {
+          requestAtlasBootBackground("non-interactive-views-ready");
+        }
+      };
       const renderEncodeBootActivity = (event = {}, { armHold = true, streaming = false } = {}) => {
         atlasEncodeStarted = true;
         if (atlasEncodeStartedAt == null) atlasEncodeStartedAt = Date.now();
@@ -1722,24 +1742,10 @@ export class RunSession {
           detail,
           streaming,
         });
-        if (armHold && !atlasBootBackgroundRequested) {
-          // Encoding starts only after SCIP intake + view merge have landed, so
-          // this is the "SCIP + views ready" point — the embedding/ONNX layer is
-          // now warming. Before the soft timeout, hold boot here so the user can
-          // watch it warm and optionally press Enter. Once the timeout has
-          // elapsed, source readiness is satisfied, so release automatically
-          // instead of making a cold encode look like a boot hang. A headless
-          // boot releases immediately because it cannot take the keypress.
-          atlasBootViewsReady = true;
-          if (atlasWarmupSoftTimedOut) {
-            requestAtlasBootBackground("soft-timeout-views-ready");
-          } else if (bootCanPromptForBackground()) {
-            setBootEnterAction(() => requestAtlasBootBackground("enter"));
-            updateBootFooter("hit Enter to load ONNX in the background");
-          } else {
-            requestAtlasBootBackground("non-interactive-views-ready");
-          }
-        }
+        // The reconcile encode runs only after the boot published its views
+        // (see ATLAS_BOOT_VIEWS_READY_EVENT), so its progress is a valid
+        // fallback for the same hold point.
+        if (armHold) armAtlasBootViewsReadyHold();
       };
       // Captures the per-language SYMBOL total from encoding events so the
       // "done" detail can render "12.4K symbols" per language instead of
@@ -1774,6 +1780,10 @@ export class RunSession {
             const noticeLines = [notice, noticeDetail].filter(Boolean);
             if (noticeLines.length > 0) updateBootAtlasNotice(noticeLines);
           }
+          // Source intake finished: views are merged and published, so this is
+          // the views-ready hold point. The event also carries the terminal
+          // "view" stage for the zip bar below.
+          if (event?.kind === ATLAS_BOOT_VIEWS_READY_EVENT) armAtlasBootViewsReadyHold();
           // ── Streaming ONNX ride-along (shared tree-sitter × SCIP intake) ──
           // In layer-merge mode the ONNX encoder streams merged documents
           // WHILE tree-sitter parses and SCIP intakes. Its structured events
@@ -2012,7 +2022,10 @@ export class RunSession {
             const text = String(event.text || "");
             if (!text.trim()) return;
             if (event.stage === "embeddings" || event.stage === "encoding") {
-              renderEncodeBootActivity(event);
+              // "embeddings" status lines can precede the views-ready event
+              // ("checking embeddings" is emitted before the generation is
+              // published), so only encode progress arms the hold.
+              renderEncodeBootActivity(event, { armHold: event.stage === "encoding" });
               return;
             }
             if (event.stage === "scip" || event.stage === "scip.indexing") {
@@ -2045,7 +2058,7 @@ export class RunSession {
           } else if (event.kind === "heartbeat") {
             const parsedPercent = atlasProgressPercentFromEvent(event);
             if (event.stage === "embeddings" || event.stage === "encoding") {
-              renderEncodeBootActivity(event);
+              renderEncodeBootActivity(event, { armHold: event.stage === "encoding" });
               return;
             }
             if (event.stage === "scip" || event.stage === "scip.indexing") {

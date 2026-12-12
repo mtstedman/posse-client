@@ -58,6 +58,7 @@
  * @property {string} [target_git_oid]        Legacy alias for git_oid.
  * @property {Record<string, unknown>} [source_proof] Internal pre-gate source proof passed by threaded warm owners holding the root lock.
  * @property {boolean} [source_lock_held]      Internal assertion that the caller holds the root lock across intake closeout.
+ * @property {string} [skip_embedding_writes] Internal: the caller could not take the repository's embedding store; do the ledger/view work, write no vectors, and report this reason as embeddings_skipped_reason.
  * @property {string} [onto_branch]           Destination branch for "main-merge". Defaults to "main".
  * @property {string[]} [paths]               Canonical repo-relative paths. Required iff purpose === "main-incremental"; optional hint when purpose === "wi".
  * @property {boolean} [paths_truncated]      Set when a hint list overflowed a cap (executor clamp or coalescer union): the warm must run the freshness scan instead of indexing the silent subset.

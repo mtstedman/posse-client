@@ -33,6 +33,7 @@ import { recordWaitingLaneTelemetry } from "../../../observability/functions/wai
 import { resolveTargetBranchAsync } from "../../../git/functions/target-branch.js";
 import { branchViewPath, ledgerDbPath } from "../../../atlas/functions/v2/runtime-paths.js";
 import { getSharedConductor } from "../../../atlas/functions/v2/parse/conductor.js";
+import { embeddingStoreGatePath, runIfEmbeddingStoreFree, warmPurposeWritesEmbeddings } from "../../../atlas/functions/v2/embeddings/store-gate.js";
 import { emitEmbeddingsResume, emitScipStaged } from "../../../atlas/classes/v2/PipelineHooks.js";
 import { warmReadinessStarted, warmReadinessProgress, warmReadinessDone } from "../../../atlas/functions/v2/warm-progress.js";
 import { getAtlasIntegrationConfig, getAtlasRuntimeDisabledReason, noteAtlasIndexFailureForRun, noteAtlasIndexSuccessForRun } from "../../../integrations/functions/atlas/config.js";
@@ -51,7 +52,12 @@ import {
   isAtlasMainGenerationPurpose,
   withAtlasMainSourceProofLock,
 } from "../../../atlas/functions/v2/main-generation.js";
-import { ATLAS_MAIN_GENERATION_PURPOSES } from "../../../../catalog/atlas.js";
+import {
+  ATLAS_EMBEDDING_STORE_BUSY_CODE,
+  ATLAS_EMBEDDING_STORE_BUSY_REASON,
+  ATLAS_MAIN_GENERATION_PURPOSES,
+  ATLAS_WARM_EMBEDDING_STORE_BUSY_REQUEUE_DELAY_MS,
+} from "../../../../catalog/atlas.js";
 export {
   inspectAtlasMainSourceProof,
   publishAtlasMainGenerationIfProven,
@@ -605,6 +611,9 @@ export async function runAtlasWarmJob(worker, job, wrappedJob, {
     if (requeueAtlasWarmAfterHostRetire(worker, job, attempt.attempt.id, startTime, leaseToken, err)) {
       return;
     }
+    if (deferAtlasWarmAfterEmbeddingStoreBusy(worker, job, attempt.attempt.id, startTime, leaseToken, err)) {
+      return;
+    }
     if (deferAtlasWarmAfterGateBusy(worker, job, attempt.attempt.id, startTime, leaseToken, err)) {
       return;
     }
@@ -686,6 +695,57 @@ export function requeueAtlasWarmAfterHostRetire(worker, job, attemptId, startTim
   if (released && job.work_item_id) refreshWorkItemStatus(job.work_item_id);
   try {
     worker.emit(job.id, `${C.dim}[atlas] warm job #${job.id}: ${message} — ${released ? (exhausted ? "failed" : "requeued") : "lease already released"}${C.reset}`);
+  } catch { /* emit is best-effort */ }
+  return true;
+}
+
+/**
+ * A background warm that found the repository's embedding store held (by the
+ * boot pass's embedding tail, typically) did no work. It must not wait in the
+ * ATLAS background slot, which would block every other atlas_warm, including
+ * the WI evidence warms dev jobs gate on. Requeue the same job behind a short
+ * delay without an attempt penalty. Waiting on ATLAS is never the job's
+ * failure, so there is no cap; the running count is only reported.
+ * @param {any} worker
+ * @param {any} job
+ * @param {number} attemptId
+ * @param {number} startTime
+ * @param {string} leaseToken
+ * @param {any} err
+ */
+export function deferAtlasWarmAfterEmbeddingStoreBusy(worker, job, attemptId, startTime, leaseToken, err) {
+  if (err?.code !== ATLAS_EMBEDDING_STORE_BUSY_CODE) return false;
+  const payload = parseJobPayload(job) || {};
+  const purpose = String(payload.purpose || "wi");
+  const prior = Number(payload._atlas_warm_store_busy_requeues || 0);
+  const requeues = (Number.isFinite(prior) && prior > 0 ? Math.floor(prior) : 0) + 1;
+  const readyAt = new Date(Date.now() + ATLAS_WARM_EMBEDDING_STORE_BUSY_REQUEUE_DELAY_MS).toISOString();
+  job.payload_json = JSON.stringify({ ...payload, _atlas_warm_store_busy_requeues: requeues });
+  updateJobPayload(job.id, job.payload_json);
+  completeAttempt(attemptId, {
+    status: "interrupted",
+    duration_ms: nowMs() - startTime,
+    error_text: `ATLAS embedding store busy — warm requeued (${requeues})`,
+  });
+  logEvent({
+    work_item_id: job.work_item_id,
+    job_id: job.id,
+    attempt_id: attemptId,
+    event_type: EVENT_TYPES.ATLAS_WARM_DEFERRED,
+    actor_type: EVENT_ACTORS.ATLAS,
+    message: `ATLAS warm (${purpose}) deferred: embedding store busy (requeue ${requeues})`,
+    event_json: JSON.stringify({
+      purpose,
+      reason: ATLAS_EMBEDDING_STORE_BUSY_REASON,
+      requeues,
+      ready_at: readyAt,
+      delay_ms: ATLAS_WARM_EMBEDDING_STORE_BUSY_REQUEUE_DELAY_MS,
+    }),
+  });
+  const released = worker._releaseWithoutAttemptPenalty(job, leaseToken, "queued", { attemptId, readyAt });
+  if (released && job.work_item_id) refreshWorkItemStatus(job.work_item_id);
+  try {
+    worker.emit(job.id, `${C.dim}[atlas] warm #${job.id} (${purpose}) waiting for the embedding store; ${released ? `requeued (${requeues})` : "lease already released"}${C.reset}`);
   } catch { /* emit is best-effort */ }
   return true;
 }
@@ -854,8 +914,36 @@ async function runRealWarmer({ payload, branch, paths, worker, jobId, baselineBr
       emitAtlasWarmProgress(worker, jobId, event);
       if (tracksGlobalReadiness) warmReadinessProgress(event);
     };
-    if (tracksGlobalReadiness) warmReadinessStarted();
     let warmOk = false;
+    let readinessStarted = false;
+    // A warm that may write vectors (its streaming intake or its embedding
+    // flush, both inside conductor.warm) first takes the repository's
+    // embedding store, which the boot pass holds for its whole run: the
+    // vector sidecars take no file locks, so a concurrent save would be
+    // last-writer-wins. It never waits for the store in the ATLAS background
+    // slot: a busy store throws ATLAS_EMBEDDING_STORE_BUSY_CODE before the
+    // root lock, the ledger gate, or readiness, and the executor requeues the
+    // job (deferAtlasWarmAfterEmbeddingStoreBusy).
+    const withEmbeddingStore = (/** @type {() => Promise<any>} */ run) => {
+      const start = () => {
+        if (tracksGlobalReadiness) {
+          warmReadinessStarted();
+          readinessStarted = true;
+        }
+        return run();
+      };
+      if (!warmPurposeWritesEmbeddings(purpose, config)) return start();
+      const storePath = embeddingStoreGatePath(repoRoot);
+      return runIfEmbeddingStoreFree(storePath, ({ storeHeld }) => {
+        if (!storeHeld) {
+          throw Object.assign(
+            new Error(`ATLAS embedding store busy (${storePath}): another pass is writing vectors`),
+            { code: ATLAS_EMBEDDING_STORE_BUSY_CODE },
+          );
+        }
+        return start();
+      }, { label: `${label} embedding store` });
+    };
     try {
       const executeWarm = (sourceProof = null, sourceLockHeld = false) => runSqliteWrite(
         ledgerPath,
@@ -955,9 +1043,9 @@ async function runRealWarmer({ payload, branch, paths, worker, jobId, baselineBr
           },
         },
       );
-      const result = !isAtlasMainGenerationPurpose(purpose)
-        ? await executeWarm()
-        : await withAtlasMainSourceProofLock({
+      const result = await withEmbeddingStore(() => !isAtlasMainGenerationPurpose(purpose)
+        ? executeWarm()
+        : withAtlasMainSourceProofLock({
             repoRoot,
             targetBranch: payload?.target_branch || baselineBranch,
             expectedGitOid: payload?.git_oid || payload?.target_git_oid || null,
@@ -972,15 +1060,24 @@ async function runRealWarmer({ payload, branch, paths, worker, jobId, baselineBr
               }
               return executeWarm(sourceProof, true);
             },
-          });
+          }));
       warmOk = atlasWarmCompletionStatus(result) === "succeeded";
       return result;
     } finally {
-      if (tracksGlobalReadiness) warmReadinessDone(warmOk);
+      if (readinessStarted) warmReadinessDone(warmOk);
     }
   } catch (err) {
     const purpose = String(payload?.purpose || "wi");
     const message = /** @type {any} */ (err)?.message || String(err);
+    if (err?.code === ATLAS_EMBEDDING_STORE_BUSY_CODE) {
+      logAtlasWarmTelemetry("atlas.warm.skipped", {
+        ...atlasWarmTelemetryContext({ jobId, purpose, branch: branch || payload?.branch || null, baselineBranch, repoRoot, paths, budgetMs: timeoutMs, timeoutMs }),
+        outcome: ATLAS_EMBEDDING_STORE_BUSY_REASON,
+        error: errorSummary(err),
+      });
+      // No work was done; the executor requeues the job without a penalty.
+      throw err;
+    }
     if (isAtlasWarmGateBusy(err)) {
       logAtlasWarmTelemetry("atlas.warm.skipped", {
         ...atlasWarmTelemetryContext({ jobId, purpose, branch: branch || payload?.branch || null, baselineBranch, repoRoot, paths, budgetMs: timeoutMs, timeoutMs }),

@@ -15,6 +15,8 @@ import { ensureLedgerBranchForWrite } from "../../atlas/functions/v2/ledger-bran
 import { ingestScipFile } from "../../atlas/functions/v2/scip/ingester.js";
 import { createAtlasPortableSnapshot } from "../../atlas/functions/v2/portable-snapshot.js";
 import { resolveTargetBranchAsync } from "../../git/functions/target-branch.js";
+import { embeddingStoreGatePath, runIfEmbeddingStoreFree } from "../../atlas/functions/v2/embeddings/store-gate.js";
+import { ATLAS_EMBEDDING_STORE_BUSY_REASON } from "../../../catalog/atlas.js";
 
 /**
  * @typedef {Object} AtlasSystemBase
@@ -39,6 +41,26 @@ async function defaultBranchFor(repoRoot, branch) {
   } catch {
     return "main";
   }
+}
+
+/**
+ * Run a refresh/parse warm, which may write the repository's vectors. These
+ * are agent-facing (index.refresh): they never wait for another pass's
+ * embedding store, and skip their vector writes while it is busy.
+ *
+ * @param {ParseEngine} engine
+ * @param {string} repoRoot
+ * @param {Record<string, any>} job
+ * @param {string} label
+ */
+function warmWithEmbeddingStoreIfFree(engine, repoRoot, job, label) {
+  return runIfEmbeddingStoreFree(
+    embeddingStoreGatePath(repoRoot),
+    ({ storeHeld }) => engine.handleWarmJob(/** @type {any} */ (storeHeld
+      ? job
+      : { ...job, skip_embedding_writes: ATLAS_EMBEDDING_STORE_BUSY_REASON })),
+    { label },
+  );
 }
 
 /**
@@ -95,13 +117,13 @@ export async function refresh(opts) {
     : "full";
   const { repoRoot, branch, ledger, engine, closeLedger } = await openEngine(opts);
   try {
-    const warmResult = await engine.handleWarmJob({
+    const warmResult = await warmWithEmbeddingStoreIfFree(engine, repoRoot, {
       purpose: mode === "incremental" ? "main-incremental" : "main-full",
       branch,
       paths,
       trigger_event: `system.atlas.refresh:${opts.reason || "unspecified"}`,
       out_view_path: mainViewPath(repoRoot),
-    });
+    }, "system.atlas.refresh");
     return {
       ok: true,
       operation: "refresh",
@@ -143,7 +165,7 @@ export async function parse(opts) {
     const purpose = workItemId != null && Number.isFinite(workItemId)
       ? "wi"
       : (paths.length > 0 ? "main-incremental" : "main-full");
-    const warmResult = await engine.handleWarmJob({
+    const warmResult = await warmWithEmbeddingStoreIfFree(engine, repoRoot, {
       purpose,
       branch,
       paths,
@@ -152,7 +174,7 @@ export async function parse(opts) {
       ...(workItemId != null && Number.isFinite(workItemId)
         ? { out_view_path: warmedViewPath(repoRoot, workItemId) }
         : { out_view_path: mainViewPath(repoRoot) }),
-    });
+    }, "system.atlas.parse");
     return {
       ok: true,
       operation: "parse",
@@ -241,14 +263,14 @@ export async function merge(opts) {
   const { repoRoot, branch, ledger, engine, closeLedger } = await openEngine(opts);
   try {
     const ontoBranch = opts.ontoBranch || await defaultBranchFor(repoRoot, null);
-    const warmResult = await engine.handleWarmJob({
+    const warmResult = await warmWithEmbeddingStoreIfFree(engine, repoRoot, {
       purpose: "main-merge",
       branch,
       work_item_id: opts.workItemId == null ? null : Number(opts.workItemId),
       onto_branch: ontoBranch,
       trigger_event: `system.atlas.merge:${opts.reason || "unspecified"}`,
       out_view_path: mainViewPath(repoRoot),
-    });
+    }, "system.atlas.merge");
     return {
       ok: true,
       operation: "merge",

@@ -934,7 +934,7 @@ Remote roles: `planner`.
 | Parallel calls | No |
 | System-prefetch capable | No |
 
-Ask the user to resolve a planning ambiguity and wait for their answer in this session. The compute slot is released while waiting. Continue planning from the returned answer; this does not finish or replace the plan. Use only for requirements that repository evidence cannot resolve.
+Ask the user to resolve a planning ambiguity and wait for their answer in this session. The compute slot is released while waiting. Continue planning from the returned answer; this does not finish or replace the plan. Use only for requirements that repository evidence cannot resolve. Ask so that any reply is unambiguous: for a choice between alternatives, list them as numbered options in the question and ask for the number of the chosen one.
 
 | Parameter | Type | Requirement | Constraints | Description |
 |---|---|---|---|---|

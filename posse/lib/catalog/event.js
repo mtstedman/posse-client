@@ -363,6 +363,7 @@ export const EVENT_TYPES = Object.freeze({
   PLAN_APPROVAL_GATE_CREATED: "plan.approval_gate_created",
   PLAN_APPROVAL_GATE_FAILED: "plan.approval_gate_failed",
   PLAN_APPROVED: "plan.approved",
+  PLAN_COMPILED_SETTLED: "plan.compiled_settled",
   PLAN_DEPENDENCY_MISSING: "plan.dependency_missing",
   PLAN_HUMAN_INPUT_MERGED: "plan.human_input_merged",
   PLAN_MODALITY_MISMATCH: "plan.modality_mismatch",

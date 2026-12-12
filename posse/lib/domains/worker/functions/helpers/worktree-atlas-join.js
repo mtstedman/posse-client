@@ -1,4 +1,4 @@
-import { ATLAS_JOIN_MAX_REQUEUES, ATLAS_JOIN_REQUEUE_DELAY_MS } from "../../../../catalog/scheduler-lifecycle.js";
+import { ATLAS_JOIN_REQUEUE_DELAY_MS } from "../../../../catalog/scheduler-lifecycle.js";
 import { EVENT_ACTORS, EVENT_TYPES } from "../../../../catalog/event.js";
 import { ensureWorkItemAtlasJoinAsync, getAtlasIntegrationConfig } from "../../../integrations/functions/atlas.js";
 import { completeAttempt, getAttempts, getJob, incrementAndCreateAttempt, isLeaseValid, logEvent, runInTransaction, setJobError } from "../../../queue/functions/index.js";
@@ -38,8 +38,11 @@ export async function attachWorktreeAtlas(job, { projectDir, worktreePath, signa
   }
 }
 
-// Persist recovery accounting in setup attempts, so a fresh lease/process
-// cannot reset the bound. Explicit operator retries start a new generation.
+// Waiting on a busy Atlas writer is Posse's own contention, never the job's
+// failure: a busy join requeues without spending an attempt and without a
+// requeue limit. The gate holder bounds the wait itself (the boot warm pass
+// has its own timeout and releases the gate when it ends). Setup attempts
+// still record each requeue, so the count stays visible in the event.
 export function deferAtlasJoinAfterQueueBusy(worker, job, leaseToken, error) {
   if (!isAtlasJoinQueueBusy(error)) return false;
   return runInTransaction(() => {
@@ -49,21 +52,19 @@ export function deferAtlasJoinAfterQueueBusy(worker, job, leaseToken, error) {
       if (entry.attempt_number <= generation) return false;
       try { return JSON.parse(entry.notes || "{}").atlas_join_queue_busy === true; } catch { return false; }
     }).length;
-    const exhausted = prior >= ATLAS_JOIN_MAX_REQUEUES;
     const attemptId = incrementAndCreateAttempt(job.id, leaseToken, "system", "worktree-setup", null, { setupOnly: true })?.attempt?.id;
     if (!attemptId) return false;
-    const message = `${error.message}${exhausted ? `; ATLAS join recovery exhausted after ${prior} requeues` : "; retrying worktree setup before provider dispatch"}`;
+    const message = `${error.message}; waiting for ATLAS, retrying worktree setup before provider dispatch`;
     completeAttempt(attemptId, { status: "interrupted", error_text: message,
       notes: JSON.stringify({ atlas_join_queue_busy: true, error_code: error.code }) });
-    const readyAt = exhausted ? null : new Date(Date.now() + ATLAS_JOIN_REQUEUE_DELAY_MS).toISOString();
-    if (!worker._releaseWithoutAttemptPenalty(job, leaseToken, exhausted ? "failed" : "queued", { attemptId, readyAt })) return false;
+    const readyAt = new Date(Date.now() + ATLAS_JOIN_REQUEUE_DELAY_MS).toISOString();
+    if (!worker._releaseWithoutAttemptPenalty(job, leaseToken, "queued", { attemptId, readyAt })) return false;
     setJobError(job.id, message);
     logEvent({ work_item_id: job.work_item_id, job_id: job.id, attempt_id: attemptId,
-      event_type: exhausted ? EVENT_TYPES.ATLAS_FRESHNESS_GATE_DEGRADED : EVENT_TYPES.ATLAS_FRESHNESS_GATE_DEFERRED,
+      event_type: EVENT_TYPES.ATLAS_FRESHNESS_GATE_DEFERRED,
       actor_type: EVENT_ACTORS.ATLAS, message,
       event_json: { source: "worktree_join", reason: "sqlite_gate_busy", code: error.code,
-        outcome: exhausted ? "failed" : "deferred",
-        requeues: prior, max_requeues: ATLAS_JOIN_MAX_REQUEUES, exhausted, ready_at: readyAt,
+        outcome: "deferred", requeues: prior + 1, ready_at: readyAt,
         provider_execution_blocked: true } });
     worker.emit(job.id, message);
     return true;

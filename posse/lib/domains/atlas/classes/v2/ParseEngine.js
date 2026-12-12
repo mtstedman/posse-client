@@ -56,6 +56,7 @@ import {
 } from "../../functions/v2/contracts/jobs.js";
 import { errorForTelemetry, recordEmbeddingForensics } from "../../functions/v2/embeddings/forensics.js";
 import { cleanupStaleEmbeddingDirs, openEmbeddingResources } from "../../functions/v2/embeddings/resources.js";
+import { resolveWiEmbeddingsMode } from "../../functions/v2/embeddings/store-gate.js";
 import {
   DOCUMENTATION_TEXT_SHAPE_VERSION,
   embeddingKeysForSymbol,
@@ -235,6 +236,13 @@ export class ParseEngine {
   #defaultBranchEnsured = false;
   /** @type {boolean} */
   #deferEmbeddings;
+  /** @type {boolean} */
+  #deferEmbeddingDrain;
+  /**
+   * Jobs whose caller could not take the embedding store: result -> reason.
+   * @type {WeakMap<AtlasWarmJobResult, string>}
+   */
+  #embeddingWritesSkipped = new WeakMap();
   /** @type {AbortSignal | null} */
   #signal;
   /** @type {Array<{ viewPath: string, base: AtlasWarmJobResult, embeddingScope?: EmbeddingIngestScope | null, run?: () => Promise<void> }>} */
@@ -252,10 +260,11 @@ export class ParseEngine {
    *   scipDir?: string,
    *   onProgress?: ((event: Record<string, unknown>) => void) | null,
    *   deferEmbeddings?: boolean,
+   *   deferEmbeddingDrain?: boolean,
    *   signal?: AbortSignal | null,
    * }} args
    */
-  constructor({ ledger, viewBuilder, parserAdapter, repoRoot, defaultBranch = "main", config, scipMode, scipDir, onProgress = null, deferEmbeddings = false, signal = null }) {
+  constructor({ ledger, viewBuilder, parserAdapter, repoRoot, defaultBranch = "main", config, scipMode, scipDir, onProgress = null, deferEmbeddings = false, deferEmbeddingDrain = false, signal = null }) {
     if (!ledger) throw new TypeError("ParseEngine: ledger is required");
     if (!repoRoot) throw new TypeError("ParseEngine: repoRoot is required");
     this.#ledger = ledger;
@@ -280,6 +289,11 @@ export class ParseEngine {
     );
     this.#onProgress = typeof onProgress === "function" ? onProgress : null;
     this.#deferEmbeddings = deferEmbeddings === true;
+    // Also queue the streaming intake's drain for flushDeferredEmbeddings(),
+    // ahead of the reconcile pass that reopens the same index, so a main warm
+    // returns as soon as its ledger/view work is durable. Only for an owner
+    // that always flushes this engine after handleWarmJob (the boot worker).
+    this.#deferEmbeddingDrain = this.#deferEmbeddings && deferEmbeddingDrain === true;
     this.#signal = signal && typeof signal === "object" ? signal : null;
     // Default-branch ledger init is deferred until the first job/mount
     // entry point so a transient ledger fault surfaces through the
@@ -1118,6 +1132,15 @@ export class ParseEngine {
       duration_ms: 0,
       skipped: [],
     };
+    // The caller could not take the repository's embedding store (another
+    // pass is writing it): do the ledger/view work, write no vectors.
+    const skipEmbeddingWrites = typeof payload?.skip_embedding_writes === "string"
+      ? payload.skip_embedding_writes.trim()
+      : "";
+    if (skipEmbeddingWrites) {
+      this.#embeddingWritesSkipped.set(base, skipEmbeddingWrites);
+      base.embeddings_skipped_reason = skipEmbeddingWrites;
+    }
     try {
       await this.#emitStage("initializing", `warming ${purpose}`);
       await this.#ensureDefaultBranch();
@@ -3578,6 +3601,7 @@ export class ParseEngine {
    */
   #startDocumentEmbeddingIntake(base) {
     if (!this.#viewLayerMerge || !this.#parser) return null;
+    if (this.#embeddingWritesSkipped.has(base)) return null;
     const resources = openEmbeddingResources({
       repoRoot: this.#repoRoot,
       config: this.#runtimeConfig,
@@ -3676,17 +3700,41 @@ export class ParseEngine {
     }));
     base.embeddings_streaming = true;
     /** @type {any} */ (base).embeddings_document_window = documentWindow;
-    return { documents, resources, runner, closed: false };
+    return { documents, resources, runner, closed: false, drainDeferred: false };
   }
 
   /**
-   * @param {{ documents: LanguageLaneDocumentIntake, resources: any, runner: any, closed: boolean } | null} intake
+   * Close the streaming intake's producers and drain its encode backlog.
+   * Under deferEmbeddingDrain the drain is queued for flushDeferredEmbeddings()
+   * instead: once both producers are finished, what remains only encodes and
+   * writes the embedding index.
+   *
+   * @param {{ documents: LanguageLaneDocumentIntake, resources: any, runner: any, closed: boolean, drainDeferred?: boolean } | null} intake
    * @param {AtlasWarmJobResult} base
    */
   async #finishDocumentEmbeddingIntake(intake, base) {
-    if (!intake || intake.closed) return;
+    if (!intake || intake.closed || intake.drainDeferred) return;
     intake.documents.finishTreeSitter();
     intake.documents.finishScip();
+    if (this.#deferEmbeddingDrain) {
+      intake.drainDeferred = true;
+      base.embeddings_deferred = true;
+      this.#pendingEmbeddingIngests.push({
+        viewPath: "",
+        base,
+        run: () => this.#drainDocumentEmbeddingIntake(intake, base),
+      });
+      return;
+    }
+    await this.#drainDocumentEmbeddingIntake(intake, base);
+  }
+
+  /**
+   * @param {{ documents: LanguageLaneDocumentIntake, resources: any, runner: any, closed: boolean }} intake
+   * @param {AtlasWarmJobResult} base
+   */
+  async #drainDocumentEmbeddingIntake(intake, base) {
+    if (intake.closed) return;
     try {
       const report = await intake.runner.done;
       await intake.documents.done;
@@ -3723,13 +3771,12 @@ export class ParseEngine {
    * @returns {Promise<void>}
    */
   async #maybeIngestEmbeddings({ viewPath, base, purpose, embeddingScope = null }) {
-    const rawMode = String(
-      /** @type {any} */ (this.#runtimeConfig)?.wiEmbeddings
-        || /** @type {any} */ (this.#runtimeConfig)?.atlasWiEmbeddings
-        || /** @type {any} */ (this.#runtimeConfig)?.atlas_wi_embeddings
-        || "on_demand",
-    ).trim().toLowerCase();
-    const mode = rawMode === "off" || rawMode === "on" || rawMode === "on_demand" ? rawMode : "on_demand";
+    const skippedReason = this.#embeddingWritesSkipped.get(base);
+    if (skippedReason) {
+      base.embeddings_skipped_reason = skippedReason;
+      return;
+    }
+    const mode = resolveWiEmbeddingsMode(/** @type {any} */ (this.#runtimeConfig));
     const isMainPurpose = ATLAS_MAIN_GENERATION_PURPOSES.includes(purpose);
 
     if (isMainPurpose || (purpose === "wi" && mode === "on")) {

@@ -26,9 +26,7 @@ import { unfinishedSiblingDirtOwners } from "./worktree-dirty-classification.js"
 import { EVENT_TYPES, EVENT_ACTORS } from "../../../../catalog/event.js";
 import { ONESHOT_DEMOTED_TO_PLAN_CODE } from "../../../../catalog/research-routing.js";
 import { resolvePendingWholeTaskOneshotScope } from "../../../research/functions/intake-routing.js";
-import { PLANNER_CLARIFICATION_REVIEW_TYPE } from "../../../../catalog/tools/planner-clarification.js";
-import { ENVIRONMENT_SETUP_REVIEW_TYPE } from "../../../../catalog/tools/environment-setup.js";
-import { planCompileIncompleteInAttempt } from "../../../planning/functions/plan-compiler.js";
+import { durablePlanChildren, planCompileIncompleteInAttempt } from "../../../planning/functions/plan-compiler.js";
 import { processVerdict } from "./process-verdict.js";
 import { linkSiblingDirtyRecoverySnapshot } from "./sibling-dirty-recovery.js";
 import { snapshotAndResetSharedWorktreeAsync } from "./shared-worktree-reset.js";
@@ -522,14 +520,7 @@ export async function handleExecuteAttemptError(worker, {
   // success. A plan job with no stamp for this attempt keeps the child rule.
   if (["plan", "research", "preflight"].includes(job.job_type) && attempt?.started_at
     && !(job.job_type === "plan" && planCompileIncompleteInAttempt(currentJob || job, attempt))
-    && listJobsByWorkItem(job.work_item_id).some((candidate) => (
-    Number(candidate.parent_job_id) === Number(job.id)
-    && ["plan", "research", "dev", "artificer", "promote", "human_input"].includes(candidate.job_type)
-    && String(candidate.created_at || "") >= String(attempt.started_at)
-    && candidate.status !== "canceled"
-    && !(candidate.job_type === "human_input"
-      && [PLANNER_CLARIFICATION_REVIEW_TYPE, ENVIRONMENT_SETUP_REVIEW_TYPE].includes(parseJobPayload(candidate).review_type))
-  ))) {
+    && durablePlanChildren(job, attempt.started_at).length > 0) {
     completeAttempt(attempt.id, {
       status: "succeeded",
       duration_ms: Date.now() - startTime,
