@@ -12,11 +12,13 @@ export const SESSION_RULE = "For this turn you also have file tools on a prepare
 
 // A model's tool call checked against its schema, with what it overran fitted to its caps instead of
 // refused (fitToolArguments): a refusal costs the role another turn. A fitted call is counted on `record`
-// (fitted_calls in status). `ok` false: the call is refused with `message`.
+// with the latest FITS_KEPT fits spelled out (fitted_calls in status). `ok` false: the call is refused with `message`.
+const FITS_KEPT = 5;
 export function fitCall(record, tool, args) {
   const fit = fitToolArguments(tool, args ?? {}, { amounts: EXPERIMENT_SOFT_AMOUNTS });
   if (fit.ok && fit.fitted.length) {
-    record.fitted_calls = { count: (record.fitted_calls?.count || 0) + 1, last: `${tool.name}: ${fit.fitted.join("; ")}`.slice(0, 400) };
+    const recent = [...(record.fitted_calls?.recent || []), `${tool.name}: ${fit.fitted.join("; ")}`.slice(0, 400)].slice(-FITS_KEPT);
+    record.fitted_calls = { count: (record.fitted_calls?.count || 0) + 1, recent };
   }
   return fit;
 }

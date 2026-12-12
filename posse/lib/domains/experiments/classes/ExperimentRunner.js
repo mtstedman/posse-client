@@ -59,6 +59,8 @@ const drafted = record => record.idea_queue?.proposals?.find(proposal => proposa
 // build-ahead never drafts it: a diagnosis follows that measurement.
 const nextIdea = (queue, { strict = false } = {}) => queue?.proposals?.find(proposal => !proposal.held) || (strict ? undefined : queue?.proposals?.[0]);
 const releaseHeld = record => { for (const proposal of record.idea_queue?.proposals || []) delete proposal.held; };
+// Queue slots no idea holds yet: the iterations left, up to the queue's size, less the ideas queued for them.
+const freeSlots = (record, c) => Math.max(0, Math.min(c.plan.max_iterations - iterationsUsed(c), DIAGNOSIS.queue) - (record.idea_queue?.proposals?.length || 0));
 const buildAheadStatus = r => {
   const ready = drafted(r);
   return { building: !!r.building_ahead && r.state === R.RUNNING, ready: ready ? { id: ready.id, reviewed: !!ready.built.review } : null, built: r.prebuilds || 0 };
@@ -474,8 +476,11 @@ export class ExperimentRunner {
       if (validation.ok) {
         // Values the harness set itself, validated by the fixed checks, need no
         // second model when the plan says so.
+        // A review made ahead (buildAhead) saw no check results: it stands when no check other than the
+        // plan's own build applies, which is when buildAhead reviews at all, and that build has now passed.
+        const reviewedAhead = attempt === 0 && builtReview && (validation.skipped || trustReview || !selectedCandidateChecks(record.setup, accepted.files, draft.files).length);
         const review = draft.direct && c.plan.direct_edits.review === false ? DIRECT_REVIEW
-          : attempt === 0 && builtReview && (validation.skipped || trustReview) ? builtReview : await this.reviewCandidate(record, c, accepted.files, draft, validation, signal);
+          : reviewedAhead ? builtReview : await this.reviewCandidate(record, c, accepted.files, draft, validation, signal);
         if (!review.approved) return { staged: false, reason: review.reason };
         this.check(record, signal);
         // Further values of a sweep wait at the head of the queue with their
@@ -667,10 +672,13 @@ export class ExperimentRunner {
     }
     const ideaTool = diagnosed ? diagnosedProposalsTool : proposalsTool, groups = diagnosed ? agentGroupScores(c) : null;
     const relics = this.relicAccess(c, visibleEvaluation(c.plan, this.service.evaluations[c.plan.evaluation.ref]));
+    // Under a diagnosis the idea role reads no source, but its skill, corpus and relic lookups still draw on
+    // the lookup allowance: it is shown whenever any of them is offered, as each lookup's result shows it.
+    const lookups = !diagnosed || skillTools.length > 0 || skills.length > 0 || !!relics;
     // Evidence the ideas must answer to: where the score is lost, what is
     // queued, and what measurement already disproved.
     const queued = record.idea_queue?.proposals?.length || 0;
-    const free = Math.max(0, Math.min(c.plan.max_iterations - iterationsUsed(c), DIAGNOSIS.queue) - queued);
+    const free = freeSlots(record, c);
     const evidence = diagnosed ? { ...(diagnosis ? { diagnosis: diagnosisSummary(diagnosis) } : {}), ...(groups ? { group_scores: groups } : {}),
       queue: queueTable(record.idea_queue?.proposals), graveyard: ideaGraveyard(c, record) } : {};
     // The idea role's state for one turn: `remaining` lookups left, the role's latest notes, the latest action.
@@ -691,7 +699,7 @@ export class ExperimentRunner {
         ...(record.no_effect?.length ? { identical_output: { candidates: record.no_effect, note: 'These candidates returned exactly the same output as the version they were built on, on every case. A fact about those builds, nothing more.' } } : {}), ...(record.idea_pressure ? { pressure: record.idea_pressure } : {}), ...sourceContext,
         // Preloaded files are given whole, outside the source budget that evicts older reads.
         ...(preloaded.length ? { preloaded_files: preloaded.map(({ path, content }) => ({ path, content })) } : {}),
-        ...packet, ...(held ? { source_held: held } : {}), ...(diagnosed ? {} : { lookup_rule: lookupRule }), source_lookups_remaining: diagnosed ? 0 : remaining, notes,
+        ...packet, ...(held ? { source_held: held } : {}), ...(diagnosed ? {} : { lookup_rule: lookupRule }), source_lookups_remaining: lookups ? remaining : 0, notes,
         next: `${diagnosed ? "You hold no source tools: the diagnosis, the measured evidence and the source overview here are what you work from, and the editor reads the code. Name a file target only where the overview already gives its lines. An idea may be a local fix or the redesign of a whole step where the present approach is what loses score; where several findings share one cause, propose the change that removes the cause instead of one fix per finding." : remaining ? "Use prefetched anchors first. Search/read only unresolved details." : "Source lookup allowance is exhausted. Delegate deeper source discovery to the editor."} ${diagnosed
           ? `${!queued && free >= 2 ? `The queue is empty and has ${free} free slots: answer with ONE test.propose_batch holding ${Math.min(free, 4)} ranked, independent briefs (at least 2), each a different way to recover score. A single brief per session wastes the session: queued briefs are drafted ahead while a candidate is measured, and the next diagnosis re-ranks them, so more good briefs now cost nothing later. Use test.prepare only when exactly one supportable idea exists. ` : ""}Prefer test.propose_batch with ranked, independent briefs aimed at the diagnosed failures${diagnosis ? ", each naming the finding ids it addresses; prefer findings marked reachable yes and never aim a brief at one marked no (an edit cannot fix it)" : ""}. ${free ? `The queue has ${free} free slot${free === 1 ? "" : "s"}` : "The queue is full"}; each brief beyond the free slots displaces the lowest-ranked queued idea. Never repeat or vary a queued brief or a graveyard entry: queued briefs run on their own, in order, without being proposed or prepared again${queued ? `. ${queued} idea${queued === 1 ? " is" : "s are"} already queued; you are asked only for ideas that differ from them, and an empty test.propose_batch lets the queue continue` : ""}. Each brief has a concise general hypothesis, expected metric tradeoff and digest-checked file targets. test.prepare runs a single new supported idea next, ahead of the queue.${c.plan.sweep ? ` Sweeps: when a brief changes one numeric threshold or one setting with a few alternatives, give sweep_values with 2 to ${c.plan.sweep.max_values} values, the most promising first. Every value is measured as its own candidate for the cost of one iteration, so prefer a sweep over guessing a single value.` : ""}`
           : "Prefer test.propose_batch with 3–5 ranked, independent briefs (at most the remaining iterations), each with a concise general hypothesis, expected metric tradeoff, and optional digest-checked file targets. test.prepare remains available for a single supported idea."} ${c.plan.direct_edits ? "Direct edits: when an idea's whole change is new values for keys of an editable JSON file, give set with the file, each key and its value. The harness then applies exactly that with no writer, so the brief needs no source research beyond knowing the key and its allowed values. With sweep_values, set names the one key and the sweep gives its values. " : ""}Do not write code or a diff. The deterministic harness dispatches editing, review and measurement.` };
@@ -1061,11 +1069,14 @@ export class ExperimentRunner {
         let call, revise;
         try {
           // A diagnosis that found a failure no queued idea addresses asks for one
-          // refill before the queue continues.
+          // refill before the queue continues. Not when every iteration left is held by an idea whose code
+          // is already drafted: the diagnosis has just kept it, and a new brief could only displace that
+          // paid draft, or add nothing.
           // A candidate that was measured and not kept goes back to the writer with its result while the plan
           // allows the idea another round, before any other idea is taken up.
           revise = sweeping(record) ? null : this.revision(record, c);
-          const refill = !revise && diagnosing(record) && record.needs_ideas && !sweeping(record);
+          const waiting = record.idea_queue?.proposals || [], allDrafted = waiting.length > 0 && waiting.every(proposal => proposal.built) && !freeSlots(record, c);
+          const refill = !revise && diagnosing(record) && record.needs_ideas && !sweeping(record) && !allDrafted;
           if (refill) { record.needs_ideas = false; this.save(record); }
           call = revise ? { name: "test.prepare", arguments: { instructions: revise.instructions, targets: [] } }
             : (refill ? null : this.queuedIdea(record, c)) || await this.ideaBrief(record, c, previous, signal, remember);

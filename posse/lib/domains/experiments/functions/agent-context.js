@@ -374,7 +374,9 @@ export function carryUnchanged(history, carried, plan, files) {
     if (entry.truncated || spent + size > L.preloadBytes) continue;
     spent += size; preloaded.push(entry);
   }
-  return carrySource(history, [...preloaded, ...valid]);
+  // A preloaded file is whole: an earlier read of it, its own earlier preload included, would be a second copy.
+  const whole = new Set(preloaded.map(entry => entry.path));
+  return carrySource(history, [...preloaded, ...valid.filter(entry => !whole.has(entry.path))]);
 }
 
 // What the role already holds, so it can tell at a glance what not to ask for.
