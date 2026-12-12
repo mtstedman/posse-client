@@ -72,10 +72,18 @@ export class ExperimentSessionDecisions {
     // The final tools are declared in the form they are checked in. A diagnosis with shown images cites them;
     // a writer's decline names the failed operation or null, as a single request asks once an inspection
     // failed: in a session the tools are fixed, so that form is the one it always has.
-    const finals = finalTools.map(tool => role === DIAGNOSTIC && inspected.length && tool.name === diagnosisTool.name ? diagnosisWithViews(inspected.length)
-      : role === "writer" && tool.name === declineTool.name ? declineWithInspection(declineTool) : tool);
     // The single request's allowance in lookup turns, counted here in rounds: the lookups one reply makes together.
     const allowed = lookupTurns, overtime = Math.ceil(allowed * OVERTIME), rounds = lookupRounds(() => this.clock());
+    // A diagnosis also cites the relics it views during the turn (each gets the next evidence_view_id), but its
+    // tools are declared once: view_id is declared up to every view the turn could add, one per runner tool
+    // call, and the final call is held to the views actually seen (viewsSeen).
+    const views = role === DIAGNOSTIC && (inspected.length || extra.some(item => item.image));
+    const finals = finalTools.map(tool => views && tool.name === diagnosisTool.name ? diagnosisWithViews(inspected.length + sessionCallCeiling(allowed + overtime))
+      : role === "writer" && tool.name === declineTool.name ? declineWithInspection(declineTool) : tool);
+    const viewsSeen = call => {
+      const index = (call.arguments.findings || []).findIndex(item => item.view_id > inspected.length);
+      if (index >= 0) throw new Error(`Invalid runner tool request: arguments.findings[${index}].view_id must be <= ${inspected.length}`);
+    };
     let inspectionError = null, memory = null;
     const state = () => roleSourceState({ role, context, skillContext, packet: sourcePacket(reads, {}, EXPERIMENT_SOURCE_LIMITS.workingSetBytes),
       held: sessionHeldSource(reads), lookupRule: selfRead ? SESSION_ROUTE_FILE_LOOKUP_RULE : SESSION_ROUTE_LOOKUP_RULE, remaining: allowed - rounds.counted,
@@ -127,7 +135,7 @@ export class ExperimentSessionDecisions {
       return { deliver, abandon: place.abandon };
     };
     try {
-      return await this.decide(record, role, { route, workspace, finals, lookupTools, lookup, allowance: allowed + overtime, shown,
+      return await this.decide(record, role, { route, workspace, finals, ...(views ? { accept: viewsSeen } : {}), lookupTools, lookup, allowance: allowed + overtime, shown,
         opening: thread => sessionOpening(memory = thread, state()),
         update: (thread, changed) => sessionUpdate(memory = thread, state(), { always: ["source_lookups_remaining"], changed }) }, signal);
     } finally { skillSession?.clear(); }
