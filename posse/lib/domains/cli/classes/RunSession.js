@@ -1,3 +1,4 @@
+import { testRunner } from "../../testing/classes/TestRunnerClient.js";
 import { ThreadManager } from "../../../shared/concurrency/classes/ThreadManager.js";
 import { startThemeSong } from "../../ui/functions/display/april-fools.js";
 import { formatNativeDownloadMiB, summarizeNativeArtifactResults } from "../functions/native-artifact-summary.js";
@@ -943,6 +944,8 @@ export class RunSession {
       // venv is keyed on it) so frozen test runs inheriting process.env see it.
       try {
         refreshRuntimeEnvForRun?.(PROJECT_DIR);
+        if (!DRY_RUN) void testRunner.call("refresh", PROJECT_DIR).catch(error =>
+          log?.warn?.("run", "Background test refresh unavailable", { error: firstLine(error.message) }));
       } catch (err) {
         log?.warn?.("run", "Runtime env refresh after dependency sync failed", { error: firstLine(err?.message || err) });
       }

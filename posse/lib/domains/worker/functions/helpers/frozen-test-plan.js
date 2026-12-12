@@ -1,3 +1,4 @@
+import { testRunner } from "../../../testing/classes/TestRunnerClient.js";
 import { scopeJobTestPlan } from "./job-test-plan.js";
 import { resolveInterpreterTestCommand } from "../../../verification/functions/interpreter-test-runner.js";
 import { TEST_EXECUTION_RECEIPT_SCHEMA_VERSION as RECEIPT_SCHEMA_VERSION } from "../../../../catalog/verification.js";
@@ -238,21 +239,34 @@ export function resolveFrozenTestPlan(job = {}, payload = {}, options = {}) {
 function resolveTestPlan(job = {}, payload = {}, { cwd = null } = {}) {
   if (!DEV_ROLE_JOB_TYPES.has(String(job?.job_type || ""))) return null;
   if (String(payload?.task_mode || "code") !== "code") return null;
-  const declaredCommand = typeof payload?.test_command === "string"
+  const indexed = !!(cwd && testRunner.sync("status", cwd));
+  const explicit = payload._task_ab_test_command || payload._operator_approved_command;
+  const declaredCommand = (!indexed || explicit) && typeof payload?.test_command === "string"
     ? payload.test_command.trim()
     : "";
   const needsRootTests = !Array.isArray(payload?.tests_to_run);
   const rootPayload = needsRootTests || (cwd && !payload?._repository_verification_plan_snapshot)
     ? rootJobPayload(job, payload) : null;
-  const testsToRun = lineageTestsToRun(payload, rootPayload);
+  const testsToRun = indexed ? [] : lineageTestsToRun(payload, rootPayload);
   const selectedPaths = Array.isArray(testsToRun)
     ? [...new Set(testsToRun.map((value) => String(value || "").trim().replace(/\\/g, "/")).filter(Boolean))]
     : [];
-  const repositoryPlan = cwd ? reconcilePlannedRepositoryPlan(resolveRepositoryVerificationPlan({
+  let repositoryPlan = cwd ? reconcilePlannedRepositoryPlan(resolveRepositoryVerificationPlan({
     projectDir: cwd,
     selectedCheckIds: payload?.verification_check_ids,
     validateCommand: (candidate) => validatePlannerTestCommandForRepository(candidate, cwd),
   }), payload?._repository_verification_plan_snapshot || rootPayload?._repository_verification_plan_snapshot || null) : null;
+  if (indexed) {
+    const ids = new Set((Array.isArray(payload.verification_check_ids) ? payload.verification_check_ids : [])
+      .map(id => String(id).trim().toLowerCase()));
+    if (!ids.size || repositoryPlan?.source !== "repository_config") repositoryPlan = null;
+    else if (repositoryPlan.status === "ready") {
+      const checks = repositoryPlan.checks.filter(check => ids.has(check.id) && check.intent !== "test");
+      repositoryPlan = checks.length ? { ...repositoryPlan, checks,
+        plan_id: sha256(JSON.stringify(checks)) } : null;
+    }
+    if (!repositoryPlan && !declaredCommand) return null;
+  }
   // A committed registry is an obligation for every job. Package scripts are
   // consulted only by a job that selected nothing at all: an explicit, even
   // empty, planner list is not permission to substitute a repository gate.

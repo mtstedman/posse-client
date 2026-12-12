@@ -1,3 +1,4 @@
+import { testRunner } from "../../testing/classes/TestRunnerClient.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -198,11 +199,12 @@ export function prepareSubRepositorySquashes({ git, entries, branch, jobs, wiId,
         if (blocked.length) throw new Error(`Candidate tracks reserved paths: ${blocked.join(", ")}`);
         const tree = git(["write-tree"], checkout);
         const repositoryJobs = jobs.filter(job => parseJobPayload(job).repository === entry.path);
-        const registered = mergeCandidateRegisteredTests({ cwd: entry.primary, workItemId: wiId, scopeFiles: files, repository: entry.path });
+        const indexed = !!testRunner.sync("status", entry.primary);
+        const registered = indexed ? { tests: [] } : mergeCandidateRegisteredTests({ cwd: entry.primary, workItemId: wiId, scopeFiles: files, repository: entry.path });
         const checks = withTemporaryMergeCandidateCheckout({
           cwd: checkout, git, dependencySources: [entry.primary, entry.mount],
         }, candidate => {
-          const options = { cwd: entry.primary, jobs: repositoryJobs, git, candidate, scopeFiles: files, deadlineMs, run };
+          const options = { cwd: entry.primary, jobs: repositoryJobs, git, candidate, indexed, scopeFiles: files, deadlineMs, run };
           if (!registered.tests.length) return runDeclaredMergeCandidateChecks(options);
           const results = runRegisteredTestsForMergeCandidate({
             cwd: candidate.checkout, workItemId: wiId, scopeFiles: files, selection: registered,

@@ -29,7 +29,7 @@ import { reconcileWiSource } from "../../atlas/functions/v2/wi-source-proof.js";
 import { resolveTargetBranchAsync } from "../../git/functions/target-branch.js";
 import { gitCurrentHashAsync, gitExec, gitExecAsync } from "../../git/functions/utils.js";
 import { withWorktreeLockAsync } from "../../git/functions/worktree-locks.js";
-import { branchViewPath, ledgerBranchForWi, mainViewPath } from "../../atlas/functions/v2/runtime-paths.js";
+import { atlasDatabaseDir, branchViewPath, ledgerBranchForWi, mainViewPath } from "../../atlas/functions/v2/runtime-paths.js";
 import { sha256Hex } from "../../atlas/functions/v2/hash.js";
 import { describeScipStagingState, ensureScipStaged } from "../../atlas/functions/v2/scip/stager.js";
 import { readScipBatchCoverage } from "../../atlas/functions/v2/scip/batch-coverage.js";
@@ -416,7 +416,7 @@ function isAtlasIndexMaintenanceEnabled(config = {}) {
 function repoStorageFor({ cwd = null, config = getAtlasIntegrationConfig() } = {}) {
   const repo = resolveAtlasRepoTarget({ cwd, config });
   const repoRoot = repo.repoPath || cwd || process.cwd();
-  const atlasRoot = path.join(repoRoot, ".posse", "atlas");
+  const atlasRoot = atlasDatabaseDir(repoRoot);
   return {
     repo,
     repoRoot,
@@ -480,7 +480,7 @@ function atlasWarmRuntimeExists(storage = {}) {
 async function repoStorageForAsync({ cwd = null, config = getAtlasIntegrationConfig(), signal = null } = {}) {
   const repo = await resolveAtlasRepoTargetAsync({ cwd, config, signal });
   const repoRoot = repo.repoPath || cwd || process.cwd();
-  const atlasRoot = path.join(repoRoot, ".posse", "atlas");
+  const atlasRoot = atlasDatabaseDir(repoRoot);
   return {
     repo,
     repoRoot,

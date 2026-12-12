@@ -1,3 +1,4 @@
+import { testRunner } from "../../testing/classes/TestRunnerClient.js";
 import { assertSubRepositoryPathsPreserved, inspectSubRepositoryMerge, landSubRepositorySquashes, mountSubRepositoryCandidates,
   prepareSubRepositorySquashes, stageSubRepositoryPointers, subRepositoryMergeHeads, subRepositoryMergeHeadsUnchanged } from "./sub-repository-merge.js";
 import { isSubRepositoryStatePorcelainLine } from "./sub-repositories.js";
@@ -1586,10 +1587,12 @@ export function createMergeWorkflowHelpers(context, {
           + mergeGateDeferredExtraMs({ jobs: mainMergeJobs, projectDir: cwd }), budgetEndMs);
         // Select checks before paying for a candidate checkout: registered
         // tests the changed files select, else the jobs' declared commands.
-        const registered = mergeCandidateRegisteredTests({ cwd, workItemId: wiId, scopeFiles: stagedFiles });
+        const indexed = !!testRunner.sync("status", cwd);
+        const registered = indexed ? { tests: [], scopeFiles: stagedFiles }
+          : mergeCandidateRegisteredTests({ cwd, workItemId: wiId, scopeFiles: stagedFiles });
         const declaredCommands = wiId == null || registered.tests.length > 0
           ? [] : declaredMergeCandidateCommands(mainMergeJobs);
-        let candidateTests = registered.tests.length === 0 && declaredCommands.length === 0 && implicitTypechecks(cwd, stagedFiles).length === 0
+        let candidateTests = !indexed && registered.tests.length === 0 && declaredCommands.length === 0 && implicitTypechecks(cwd, stagedFiles).length === 0
           ? { ok: true, matched: 0, passed: 0, failed: 0, results: [],
             summary: registered.scopeFiles.length === 0 ? "merge candidate has no changed files"
               : "no active registered tests match the merge candidate" }
@@ -1609,7 +1612,7 @@ export function createMergeWorkflowHelpers(context, {
                   workItemId: wiId,
                 },
               })
-              : runDeclaredMergeCandidateChecks({ cwd, jobs: mainMergeJobs, git: gitMergeExec, candidate,
+              : runDeclaredMergeCandidateChecks({ cwd, jobs: mainMergeJobs, git: gitMergeExec, candidate, indexed,
                 deadlineMs: gateDeadlineMs, scopeFiles: stagedFiles });
             if (registered.tests.length > 0) tests = appendRequiredMergeTypechecks(tests, {
               cwd, candidate, git: gitMergeExec, scopeFiles: stagedFiles, deadlineMs: gateDeadlineMs, jobs: mainMergeJobs,
@@ -1645,7 +1648,7 @@ export function createMergeWorkflowHelpers(context, {
               tests = {
                 ...tests,
                 results: tests.results.map((result) => {
-                  if (result.ok) return result;
+                  if (result.ok || result.source === "indexed_test") return result;
                   const debt = result.status === "unavailable"
                     ? classifyUnavailableMergeCheck({
                       candidateResult: result,

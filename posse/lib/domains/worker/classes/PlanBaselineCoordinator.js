@@ -1,3 +1,4 @@
+import { testRunner } from "../../testing/classes/TestRunnerClient.js";
 import { requireProjectSubRepositoryAsync } from "../../git/functions/sub-repositories.js";
 import { baselineRuntimeClock } from "./BaselineRuntimeClock.js";
 import { getJob, listJobsByWorkItem } from "../../queue/functions/index.js";
@@ -20,6 +21,7 @@ export class PlanBaselineCoordinator {
   async #ensure({ job, cwd, projectDir = cwd, signal = null, repairDependencies = null, onProgress = () => {} }) {
     const planId = job.job_type === "plan" ? job.id : parseJobPayload(job)._plan_baseline_job_id;
     if (!planId || !cwd) return;
+    if (await testRunner.call("status", cwd, { signal })) return;
     const parent = getJob(planId);
     const manifest = parseJobPayload(parent)._development_baseline;
     if (!parent || !manifest?.groups?.length) return;

@@ -1,0 +1,73 @@
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import { TEST_METHODS, TEST_NATIVE_PROTOCOL, TEST_NATIVE_ROUTE } from "../../../catalog/binary.js";
+import { nativeBinaries } from "../../../shared/tools/classes/BinaryManager.js";
+import { managedInstallStateRoot, managedToolRoot } from "../../../shared/platform/functions/managed-install-state.js";
+import { resolveManagedPythonRuntimeForProject } from "../../runtime/functions/python-runtime.js";
+
+function request(operation, cwd, { posseRoot, signal, timeoutMs = 120_000, ...params }) {
+  const method = TEST_METHODS[operation];
+  const payload = { cwd: path.resolve(cwd), ...params };
+  if (["run", "baseline", "refresh"].includes(operation)) {
+    const python = resolveManagedPythonRuntimeForProject({ projectDir: payload.cwd, posseRoot });
+    payload.state = managedInstallStateRoot(posseRoot);
+    payload.tools = managedToolRoot(posseRoot);
+    if (python?.ready) payload.project_python = python.python;
+    payload.timeout_ms = timeoutMs;
+  }
+  return [method, [], {
+    input: JSON.stringify({ protocol: TEST_NATIVE_PROTOCOL, method, payload }) + "\n",
+    json: true, signal, requiredRoute: TEST_NATIVE_ROUTE, worker: true,
+    timeoutMs: timeoutMs * (operation === "baseline" ? 2 * params.paths.length : 1) + 10_000,
+    workerFallback: false, idempotent: !["run", "baseline"].includes(operation),
+  }];
+}
+
+function data(result) {
+  return result?.ok && result.json?.ok ? result.json.data : null;
+}
+
+// A missing product or route leaves legacy callers usable during rollout.
+// Never replay an execution whose worker disappeared after accepting it.
+export class TestRunnerClient {
+  constructor(manager = nativeBinaries) {
+    this.manager = manager;
+  }
+
+  binary() {
+    return process.env.POSSE_DISABLE_NATIVE_TESTS !== "1" && this.manager.shouldUse("test")
+      ? this.manager.binary("test") : null;
+  }
+
+  sync(operation, cwd, options = {}) {
+    try {
+      return data(this.binary()?.runSync(...request(operation, cwd, options)));
+    } catch { return null; }
+  }
+
+  async call(operation, cwd, options = {}) {
+    const { signal } = options;
+    signal?.throwIfAborted();
+    const binary = this.binary();
+    if (!binary) return null;
+    const key = signal && ["run", "baseline"].includes(operation) ? randomUUID() : null;
+    const cancel = () => {
+      void binary.run(...request("cancel", cwd, { request_key: key, timeoutMs: 1000 })).catch(() => {});
+    };
+    if (key) signal.addEventListener("abort", cancel, { once: true });
+    let result;
+    try {
+      result = await binary.run(...request(operation, cwd, key ? { ...options, request_key: key } : options));
+    } finally {
+      if (key) signal.removeEventListener("abort", cancel);
+    }
+    signal?.throwIfAborted();
+    if (!result.ok && ["run", "baseline"].includes(operation)
+      && (result.signal || result.error?.code === "POSSE_NATIVE_WORKER_UNAVAILABLE" || result.error?.code === "ETIMEDOUT")) {
+      throw result.error || new Error(result.stderr || "test worker interrupted");
+    }
+    return data(result);
+  }
+}
+
+export const testRunner = new TestRunnerClient();

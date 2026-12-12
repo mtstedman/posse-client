@@ -14,7 +14,7 @@ import { C } from "../../../shared/format/functions/colors.js";
 // --cold-index: wipe the ATLAS/SCIP index artifacts before boot so the next
 // run rebuilds from scratch (handy for watching a cold boot / reproducing
 // indexing issues). Clears the per-repo ledger, embeddings, SCIP staged output
-// and hidden staging temps, slices, and views under <repo>/.posse/atlas/, but
+// and hidden staging temps, slices, and views in the Atlas runtime and DB directories, but
 // NOT memory.db / account.db / settings / the ONNX model cache (models/ is
 // preserved so we don't re-download the encoder).
 export function clearColdIndex(projectDir = process.cwd()) {

@@ -16,6 +16,7 @@
 //
 // ParseEngine consumes queued `atlas_warm` jobs through AtlasWarmRole.
 
+import { atlasDatabaseDir } from "../../../atlas/functions/v2/runtime-paths.js";
 import fs from "fs";
 import path from "path";
 import { getDb } from "../../../../shared/storage/functions/index.js";
@@ -105,7 +106,7 @@ function formatDuration(ms) {
 }
 
 function repoAtlasPaths(projectDir) {
-  const atlasRoot = path.join(projectDir, ".posse", "atlas");
+  const atlasRoot = atlasDatabaseDir(projectDir);
   return {
     atlasRoot,
     ledgerDb: path.join(atlasRoot, "ledger.db"),

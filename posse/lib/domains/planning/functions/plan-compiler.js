@@ -1,3 +1,4 @@
+import { testRunner } from "../../testing/classes/TestRunnerClient.js";
 import { readSubRepositoryDevBrief, storeSubRepositoryDevBriefEvidence } from "./sub-repository-dev-brief.js";
 import { registerPlanBaseline } from "./plan-baseline.js";
 import { PLANNER_EXISTING_JOB_PREFIX } from "../../../catalog/planning.js";
@@ -2256,7 +2257,8 @@ function compileJobsFromPlan(worker, planJob, tasks, {
         let plannerTestCommandValid = null;
         let operationalCommandApproval = null;
         let rejectedPlannerTestCommand = null;
-        const declaredTestCommand = typeof t.test_command === "string" ? t.test_command.trim() : "";
+        const indexed = !!testRunner.sync("status", taskRoot);
+        const declaredTestCommand = !indexed && typeof t.test_command === "string" ? t.test_command.trim() : "";
         const requestedTestsToRun = Array.isArray(t.tests_to_run) ? repositoryRelativeTests(t.repository, t.tests_to_run, subRepositories) : [];
         const unitTestCapability = requestedTestsToRun.length > 0
           ? discoverUnitTestCapability({ projectDir: taskRoot })
@@ -2321,7 +2323,7 @@ function compileJobsFromPlan(worker, planJob, tasks, {
           }
         }
         const compiledTestCommand = pinnedTestCommand
-          || (rejectedPlannerTestCommand ? null : (t.test_command || null));
+          || (rejectedPlannerTestCommand || indexed ? null : (t.test_command || null));
         // The registry the planner read, not the main checkout: a replan or
         // follow-up plan reads the work item's own tree.
         const repositoryVerificationSnapshot = shouldApplyExecutionPolicy
@@ -2435,6 +2437,7 @@ function compileJobsFromPlan(worker, planJob, tasks, {
               success_criteria: Array.isArray(t.success_criteria) ? t.success_criteria : t.success_criteria ? [t.success_criteria] : [],
               test_command: compiledTestCommand,
               tests_to_run: compiledTestsToRun,
+              ...(indexed ? { _indexed_tests: true, verification_check_ids: Array.isArray(t.verification_check_ids) ? t.verification_check_ids : [] } : {}),
               ...(repositoryVerificationSnapshot ? { _repository_verification_plan_snapshot: repositoryVerificationSnapshot } : {}),
               write_tests: writeTests,
               ...(pinnedTestCommand ? { _task_ab_test_command: true } : {}),
@@ -2728,6 +2731,7 @@ function compileJobsFromPlan(worker, planJob, tasks, {
               success_criteria: Array.isArray(t.success_criteria) ? t.success_criteria : t.success_criteria ? [t.success_criteria] : [],
               test_command: compiledTestCommand,
               tests_to_run: compiledTestsToRun,
+              ...(indexed ? { _indexed_tests: true, verification_check_ids: Array.isArray(t.verification_check_ids) ? t.verification_check_ids : [] } : {}),
               ...(repositoryVerificationSnapshot ? { _repository_verification_plan_snapshot: repositoryVerificationSnapshot } : {}),
               write_tests: writeTests,
               ...(pinnedTestCommand ? { _task_ab_test_command: true } : {}),

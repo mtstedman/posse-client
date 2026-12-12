@@ -9,7 +9,7 @@ export function registerPlanBaseline(planJob, jobIds) {
   for (const id of jobIds) {
     const job = getJob(id);
     const payload = parseJobPayload(job);
-    if (!job || !DEV_ROLE_JOB_TYPES.has(job.job_type) || TERMINAL_JOB_STATUSES.includes(job.status)
+    if (!job || payload._indexed_tests || !DEV_ROLE_JOB_TYPES.has(job.job_type) || TERMINAL_JOB_STATUSES.includes(job.status)
       || (payload.task_mode || "code") !== "code" || !/^[a-f0-9]{40}$/i.test(payload._plan_base_commit || "")) continue;
     const commit = payload._plan_base_commit;
     const repository = payload.repository || "";

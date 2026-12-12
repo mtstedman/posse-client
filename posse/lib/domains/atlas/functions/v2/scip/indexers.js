@@ -13,7 +13,7 @@ import { ATLAS_SOURCE_LANGUAGE_ORDER } from "../../../../../catalog/atlas.js";
 import { gitExecBuffer } from "../../../../git/functions/utils.js";
 import { languageForPath } from "../parse/language-buckets.js";
 import { normalizeScipLanguages } from "./languages.js";
-import { getPythonToolchainSearchDirs } from "../../../../runtime/functions/python-runtime.js";
+import { getPythonToolchainSearchDirs, resolveManagedPythonRuntimeForProject, resolveManagedPythonTestToolchain } from "../../../../runtime/functions/python-runtime.js";
 import { atlasWarmWalkEntryDisposition } from "../warm-walk.js";
 import { managedToolRoot } from "../../../../../shared/platform/functions/managed-install-state.js";
 import { resolvePhpScipRuntime } from "../../../../environments/functions/php-scip-tracks.js";
@@ -39,6 +39,7 @@ const DEFAULT_POSSE_ROOT = path.resolve(THIS_DIR, "..", "..", "..", "..", "..", 
  *   sourceExtensions: string[],
  *   markers: string[],
  *   indexerIdentity?: string | null,
+ *   pythonRuntime?: { runtimeDir: string, binDir: string },
  * }} ScipStagePlan
  *
  * @typedef {{
@@ -216,7 +217,8 @@ export function resolveScipStagePlans(input) {
       commandSource: resolution?.source || null,
     });
     if (!resolution?.path) continue;
-    const indexerIdentity = posseIndexerIdentity(candidate.id, resolution.source, { posseRoot, toolRoot });
+    const pythonRuntime = candidate.id === "python" ? pythonEnvironment(repoRoot, posseRoot) : null;
+    const indexerIdentity = pythonRuntime?.identity || posseIndexerIdentity(candidate.id, resolution.source, { posseRoot, toolRoot });
     plans.push({
       command: resolution.path,
       args: expandArgs(candidate.args, { outputPath, repoRoot, scipDir }),
@@ -231,6 +233,7 @@ export function resolveScipStagePlans(input) {
       sourceLanguages: candidate.sourceLanguages || [],
       sourceExtensions: candidate.sourceExtensions || [],
       markers: candidate.markers || [],
+      ...(pythonRuntime ? { pythonRuntime } : {}),
       ...(indexerIdentity ? { indexerIdentity } : {}),
     });
   }
@@ -241,6 +244,22 @@ export function resolveScipStagePlans(input) {
     projectKinds: Array.from(projectKinds),
     configuredCommand,
   };
+}
+
+// Resolve at plan time so switching from the shared interpreter to a
+// project environment also invalidates the indexer's reuse identity.
+function pythonEnvironment(projectDir, posseRoot) {
+  const project = resolveManagedPythonRuntimeForProject({ projectDir, posseRoot });
+  const runtime = project?.ready ? project : resolveManagedPythonTestToolchain(posseRoot);
+  try {
+    const stamp = fs.readFileSync(runtime.stampPath);
+    if (!stamp.length) return null;
+    const python = fs.statSync(runtime.python);
+    if (!python.isFile()) return null;
+    const identity = createHash("sha256").update(project?.ready ? "project" : "shared")
+      .update(stamp).update(String(python.mtimeMs)).update(String(fs.statSync(runtime.stampPath).mtimeMs)).digest("hex");
+    return { runtimeDir: runtime.runtimeDir, binDir: runtime.binDir, identity: `python:${identity}` };
+  } catch { return null; }
 }
 
 /**

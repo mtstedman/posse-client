@@ -787,6 +787,7 @@ function _extractOriginalPayloadContext(job) {
     origTaskMode, origOutputRoot, origNeedsImageGen, origPlannerSetFiles,
     origOneshotOrigin, originalTestCommand: inheritableTestCommand, origTaskAbTestCommand,
     originalDevBrief, originalHashRefPacket,
+    originalCheckIds: origPayload.verification_check_ids,
     originalTestsToRun: Array.isArray(origPayload.tests_to_run) ? origPayload.tests_to_run : null,
     originalWriteTests: origPayload.write_tests === true,
     verificationPlanInvalid: origPayload._verification_plan_invalid && typeof origPayload._verification_plan_invalid === "object"
@@ -912,7 +913,7 @@ function _spawnRecoveryJobsForVerdict({
     originalSuccessCriteria, originalTaskSpec,
     origTaskMode, origOutputRoot, origNeedsImageGen, origPlannerSetFiles,
     origOneshotOrigin, originalTestCommand, origTaskAbTestCommand,
-    originalDevBrief, originalHashRefPacket, verificationPlanInvalid, originalTestsToRun, originalWriteTests,
+    originalDevBrief, originalHashRefPacket, verificationPlanInvalid, originalTestsToRun, originalCheckIds, originalWriteTests,
   } = origCtx;
   // One-shot lineage marker survives every recovery spawn so later fixes and
   // file-request follow-ups keep the tightened one-shot policies.
@@ -1173,6 +1174,7 @@ function _spawnRecoveryJobsForVerdict({
       needs_image_generation: origNeedsImageGen,
       success_criteria: originalSuccessCriteria,
       ...(originalTestCommand ? { test_command: originalTestCommand } : {}),
+      ...(Array.isArray(originalCheckIds) ? { verification_check_ids: originalCheckIds } : {}),
       ...(originalTestsToRun ? { tests_to_run: originalTestsToRun } : {}),
       ...(originalWriteTests ? { write_tests: true } : {}),
       ...(origTaskAbTestCommand ? { _task_ab_test_command: true } : {}),

@@ -1,5 +1,7 @@
 // @ts-check
 
+import { runnerArchiveBinary } from "../../functions/runner-archive.js";
+
 import fs from "fs";
 import path from "path";
 import { ScipLanguageEnvironmentInstaller } from "../ScipLanguageEnvironmentInstaller.js";
@@ -77,7 +79,7 @@ export class PhpScipEnvironmentInstaller extends ScipLanguageEnvironmentInstalle
   async install() {
     const phpVersion = await this.detectPhpVersion();
     const scip = await this.installScip(phpVersion);
-    if (!scip?.ok || !selectPhpUnitRelease(phpVersion)) return scip;
+    if (!scip?.ok || runnerArchiveBinary(this.posseRoot) || !selectPhpUnitRelease(phpVersion)) return scip;
     const phpunit = await this.installPhpUnit(phpVersion);
     if (!phpunit.ok) return this.failed(`${scip.message}; ${phpunit.message}`);
     return this.ok(phpunit.status === "installed" ? "installed" : scip.status, `${scip.message}; ${phpunit.message}`);
@@ -212,7 +214,7 @@ export class PhpScipEnvironmentInstaller extends ScipLanguageEnvironmentInstalle
     if (!runtime) return this.failed(`missing ${this.expectedCommandPath(this.commandSegments, "scip-php")}`);
     const current = phpScipEnvInputHash(this.sourceTrackDir(runtime.track));
     if (!runtime.stamp || runtime.stamp.input_hash !== current
-      || !managedPhpUnitInstalled(this.installRoot, selectPhpUnitRelease(runtime.stamp.php_version))) {
+      || (!runnerArchiveBinary(this.posseRoot) && !managedPhpUnitInstalled(this.installRoot, selectPhpUnitRelease(runtime.stamp.php_version)))) {
       return {
         language: this.language,
         ok: false,

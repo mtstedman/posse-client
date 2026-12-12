@@ -1,3 +1,4 @@
+import { testRunner } from "../../../testing/classes/TestRunnerClient.js";
 import { baselineRuntimeClock } from "../../classes/BaselineRuntimeClock.js";
 // Pre-development typecheck briefing. After a dev or fix job holds the write
 // locks for its scope and its worktree is ready, run the repository's
@@ -130,7 +131,7 @@ async function collectPreDevTypecheck({
 } = {}) {
   if (!wtPath || !job || !PRE_DEV_TYPECHECK_JOB_TYPES.has(job.job_type)) return null;
   if ((payload?.task_mode || "code") !== "code") return null;
-  if (!isEnabled(worker?.projectDir || wtPath)) return null;
+  if (!isEnabled(worker?.projectDir || wtPath) || testRunner.sync("status", wtPath)) return null;
   const files = preDevTypecheckScopeFiles(payload, wtPath);
   if (files.length === 0) return null;
   const label = `WI#${job.work_item_id} job #${job.id}`;

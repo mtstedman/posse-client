@@ -31,7 +31,7 @@
 //    used in `worktree-lifecycle.js`. Producers normalize at the boundary;
 //    consumers may assume the form.
 //
-// 5. Storage layout: one ledger DB per repo at `<repo>/.posse/atlas/ledger.db`.
+// 5. Storage layout: one ledger DB per repo at `<repo>/.posse/db/atlas/ledger.db`.
 //    One view DB per consumer (worktree or warmed slot). Views are
 //    rebuildable caches, never authoritative.
 //

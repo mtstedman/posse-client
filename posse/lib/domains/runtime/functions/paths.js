@@ -22,14 +22,14 @@ function pathKey(env) {
   return Object.keys(env || {}).find((key) => key.toLowerCase() === "path") || "PATH";
 }
 
-function prependPathDir(env, dir) {
-  if (!dir) return env;
+// Shared by test and SCIP subprocesses after filtering their inherited env.
+// A project venv must precede a shared environment already on PATH.
+export function applyPythonVenvEnv(env, { runtimeDir, binDir }) {
   const key = pathKey(env);
-  const current = String(env[key] || "");
-  const entries = current.split(path.delimiter).filter(Boolean);
-  const normalized = path.resolve(dir);
-  const hasEntry = entries.some((entry) => path.resolve(entry) === normalized);
-  env[key] = hasEntry ? current : [normalized, ...entries].join(path.delimiter);
+  const entries = String(env[key] || "").split(path.delimiter).filter(Boolean);
+  const normalized = path.resolve(binDir);
+  env[key] = [normalized, ...entries.filter(entry => path.resolve(entry) !== normalized)].join(path.delimiter);
+  env.VIRTUAL_ENV = runtimeDir;
   return env;
 }
 
@@ -38,8 +38,7 @@ export function applyManagedPythonRuntimeEnv(env, pythonRuntime) {
   if (!env || !pythonRuntime?.runtimeDir || !pythonRuntime?.binDir) return env;
   env.POSSE_PYTHON_RUNTIME = pythonRuntime.runtimeDir;
   env.POSSE_PROJECT_PYTHON = pythonRuntime.python;
-  env.VIRTUAL_ENV = pythonRuntime.runtimeDir;
-  return prependPathDir(env, pythonRuntime.binDir);
+  return applyPythonVenvEnv(env, pythonRuntime);
 }
 
 export function envPathIncludesDir(env, dir) {

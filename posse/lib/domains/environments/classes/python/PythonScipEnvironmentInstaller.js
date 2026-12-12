@@ -1,5 +1,7 @@
 // @ts-check
 
+import { runnerArchiveBinary } from "../../functions/runner-archive.js";
+
 import { NodeScipEnvironmentInstaller } from "../NodeScipEnvironmentInstaller.js";
 import {
   ensureManagedPythonTestToolchain,
@@ -16,6 +18,7 @@ export class PythonScipEnvironmentInstaller extends NodeScipEnvironmentInstaller
   }
 
   installPlan() {
+    if (runnerArchiveBinary(this.posseRoot)) return super.installPlan();
     return [
       ...super.installPlan(),
       "ensure shared Python + pytest test toolchain",
@@ -24,6 +27,7 @@ export class PythonScipEnvironmentInstaller extends NodeScipEnvironmentInstaller
 
   async install() {
     const indexer = await super.install();
+    if (runnerArchiveBinary(this.posseRoot)) return indexer;
     const testToolchain = await this.runStep(5, "ensure shared Python + pytest test toolchain", async () => (
       ensureManagedPythonTestToolchain({
         posseRoot: this.posseRoot,
@@ -44,7 +48,7 @@ export class PythonScipEnvironmentInstaller extends NodeScipEnvironmentInstaller
 
   status() {
     const indexer = super.status();
-    if (!indexer.ok) return indexer;
+    if (!indexer.ok || runnerArchiveBinary(this.posseRoot)) return indexer;
     const testToolchain = inspectManagedPythonTestToolchain(this.posseRoot);
     return testToolchain.ready
       ? this.ok("ok", `${this.commandName} and shared Python + pytest test toolchain installed`)

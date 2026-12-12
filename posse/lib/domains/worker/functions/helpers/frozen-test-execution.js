@@ -97,7 +97,7 @@ export async function runVerificationCheck(check, { cwd, policy, phase = null, s
         projectDir: cwd,
         paths: check.unit_test_paths,
         capability: discoverUnitTestCapability({ projectDir: cwd }),
-        timeoutMs: policy.wall_timeout_ms,
+        timeoutMs: policy.wall_timeout_ms, idleTimeoutMs: policy.idle_timeout_ms,
         signal, slotKey, onSlotWait,
       }).then((aggregate) => unitTestCommandResult(aggregate, { cwd, baselineCommit, filesToCreate: phase === "baseline" ? [] : filesToCreate }))
     : await runCommand(executionCommand, {
@@ -286,7 +286,7 @@ export async function runFrozenTestPlanOnce(plan, { cwd, timeoutMs = null, signa
         projectDir: cwd,
         paths: plan.unit_test_paths,
         capability: discoverUnitTestCapability({ projectDir: cwd }),
-        timeoutMs: policy.wall_timeout_ms,
+        timeoutMs: policy.wall_timeout_ms, idleTimeoutMs: policy.idle_timeout_ms,
         signal, slotKey, onSlotWait,
       }).then((aggregate) => unitTestCommandResult(aggregate, { finalReview: true, filesToCreate: plan.files_to_create || [], cwd, baselineCommit: plan.capability_base_commit || "HEAD" }))
     : await runCommand(plan.execution_command || plan.command, {

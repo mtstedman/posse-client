@@ -66,7 +66,7 @@
  * @property {boolean} [resume_repository_recheck] Internal marker requiring a repository freshness scan before the intake may close complete.
  * @property {boolean} [resume_paths_truncated] Internal marker that the durable retry path set overflowed and requires a repository freshness scan.
  * @property {number} [from_seq]              For "main-incremental": only consider deltas after this ledger seq.
- * @property {string} [out_view_path]         Absolute filesystem path where the resulting view file should be written. Required for "wi" purpose; optional for main-* (defaults to <repo>/.posse/atlas/views/main.view.db).
+ * @property {string} [out_view_path]         Absolute filesystem path where the resulting view file should be written. Required for "wi" purpose; optional for main-* (defaults to <repo>/.posse/db/atlas/views/main.view.db).
  * @property {string} [trigger_event]         Originating event name (one of ATLAS_EVENTS values).
  * @property {string} [worktree_path]         Source checkout for a post-commit WI refresh.
  * @property {string} [commit_sha]            Exact committed source revision for a WI refresh.

@@ -1,6 +1,6 @@
 -- ATLAS v2 ledger schema.
 --
--- One file per repo: <repo>/.posse/atlas/ledger.db
+-- One file per repo: <repo>/.posse/db/atlas/ledger.db
 --
 -- This is the single source of truth for ATLAS v2. Worktree views are
 -- materialized projections built by replaying ledger ranges; they may be

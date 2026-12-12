@@ -67,7 +67,7 @@ function sqliteFamilyExists(targetPath) {
  * schema marker remains in place so the next cold boot retries the reset.
  *
  * Preserved by construction: memory.db, SCIP staging, model caches, settings,
- * and every path outside <repo>/.posse/atlas.
+ * and all non-Atlas databases.
  *
  * @param {{ repoRoot: string }} args
  * @returns {Promise<{ atlasRoot: string, removed: string[] }>}
@@ -81,8 +81,10 @@ export async function resetAtlasRebuildableData({ repoRoot }) {
   const slicePath = path.resolve(slicesDbPath(resolvedRepoRoot));
   const viewRoot = path.resolve(viewsDir(resolvedRepoRoot));
   const embeddingRoot = path.resolve(embeddingsRoot(resolvedRepoRoot));
+  const dbRoot = path.dirname(ledgerPath);
+  const allowedRoot = (targetPath) => targetPath === embeddingRoot ? atlasRoot : dbRoot;
   for (const targetPath of [ledgerPath, slicePath, viewRoot, embeddingRoot]) {
-    assertAtlasChild(atlasRoot, targetPath);
+    assertAtlasChild(allowedRoot(targetPath), targetPath);
   }
 
   const viewPaths = listViewDatabases(viewRoot);
@@ -92,14 +94,14 @@ export async function resetAtlasRebuildableData({ repoRoot }) {
 
   const removed = [];
   const removeDirectory = (targetPath) => {
-    assertAtlasChild(atlasRoot, targetPath);
+    assertAtlasChild(allowedRoot(targetPath), targetPath);
     if (!fs.existsSync(targetPath)) return;
     fs.rmSync(targetPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     if (fs.existsSync(targetPath)) throw new Error(`ATLAS reset path still exists: ${targetPath}`);
     removed.push(targetPath);
   };
   const removeSqlite = (targetPath) => {
-    assertAtlasChild(atlasRoot, targetPath);
+    assertAtlasChild(allowedRoot(targetPath), targetPath);
     const existed = sqliteFamilyExists(targetPath);
     removeSqliteFile(targetPath);
     const remaining = SQLITE_SUFFIXES.find((suffix) => fs.existsSync(`${targetPath}${suffix}`));

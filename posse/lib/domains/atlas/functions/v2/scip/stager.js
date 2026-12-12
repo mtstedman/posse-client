@@ -12,6 +12,7 @@ import { spawn, spawnSync } from "child_process";
 import { VALID_ATLAS_SCIP_RESTAGE_POLICIES, ATLAS_SCIP_MAX_AGE_HOURS_DEFAULT } from "../../../../../catalog/atlas.js";
 import { KeyedAsyncGate } from "../../../../../shared/concurrency/classes/AsyncGate.js";
 import { getCurrentGitHeadAsync } from "../../../../integrations/functions/atlas/shared.js";
+import { applyPythonVenvEnv } from "../../../../runtime/functions/paths.js";
 import { listScipFiles } from "./ingester.js";
 import { computeScipPlanFilesetHash, countSourceFilesByExtensions, describeScipIndexerLookup, resolveScipStagePlans } from "./indexers.js";
 import { normalizeAtlasScipMode, shouldRunScipPhase } from "../../../../integrations/functions/atlas-v2-mode.js";
@@ -132,6 +133,7 @@ const SCIP_INDEXER_SENSITIVE_ENV_KEY_RE = /api[_-]?key|token|secret|credential|p
  *   commandArgsHashTimeoutMs?: number,
  *   runtimeColdTimeout?: boolean,
  *   indexerIdentity?: string | null,
+ *   pythonRuntime?: { runtimeDir: string, binDir: string },
  * }} ScipStagePlan
  */
 
@@ -2170,7 +2172,9 @@ async function stagePlanThroughGate(plan, { cwd, policy, currentHead, maxAgeHour
       cold: Boolean(plan.runtimeColdTimeout),
     });
     const stageStartedAt = Date.now();
-    const run = await runScipIndexerAtomic(plan, { cwd, onProgress });
+    // A whole checkout can also lack HEAD (a new repo or exported source).
+    const launch = planWithProjectVersion({ replaced: false, plan }, currentHead);
+    const run = await runScipIndexerAtomic(launch.plan, { cwd, onProgress });
     const stageDurationMs = Date.now() - stageStartedAt;
     if (!run.ok) {
       const message = run.error || `exit ${run.status ?? "unknown"}`;
@@ -2826,7 +2830,7 @@ function runScipIndexer(plan, { cwd, onProgress = null }) {
       const spawnSpec = spawnSpecForPlan(plan);
       child = spawn(spawnSpec.command, spawnSpec.args, {
         cwd,
-        env: scipIndexerEnv(process.env),
+        env: scipIndexerEnv(process.env, plan.pythonRuntime),
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
         detached: process.platform !== "win32",
@@ -2975,9 +2979,10 @@ function killProcessTree(child, { force = false } = {}) {
 
 /**
  * @param {NodeJS.ProcessEnv} [baseEnv]
+ * @param {{binDir: string, runtimeDir: string} | null} [pythonRuntime]
  * @returns {NodeJS.ProcessEnv}
  */
-function scipIndexerEnv(baseEnv = process.env) {
+function scipIndexerEnv(baseEnv = process.env, pythonRuntime = null) {
   /** @type {NodeJS.ProcessEnv} */
   const env = {};
   for (const [key, value] of Object.entries(baseEnv || {})) {
@@ -2989,6 +2994,7 @@ function scipIndexerEnv(baseEnv = process.env) {
     if (!allowed) continue;
     env[key] = String(value);
   }
+  if (pythonRuntime) applyPythonVenvEnv(env, pythonRuntime);
   return env;
 }
 

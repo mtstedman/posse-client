@@ -1,8 +1,8 @@
 -- ATLAS v2 view schema.
 --
 -- One file per worktree: <worktree>/.posse/atlas/view.db
--- Also used for the always-warm main view: <repo>/.posse/atlas/views/main.view.db
--- And for warmed-but-not-yet-mounted WI views: <repo>/.posse/atlas/views/warmed/wi-{id}.view.db
+-- Also used for the always-warm main view: <repo>/.posse/db/atlas/views/main.view.db
+-- And for warmed-but-not-yet-mounted WI views: <repo>/.posse/db/atlas/views/warmed/wi-{id}.view.db
 --
 -- A view is a *materialized projection* of the ledger at a specific
 -- (branch, ledger_seq). It is denormalized for read speed — every symbol

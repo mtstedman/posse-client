@@ -6,7 +6,7 @@
 //
 // Layout (under a given repo root):
 //
-//   <repoRoot>/.posse/atlas/
+//   <repoRoot>/.posse/db/atlas/
 //     ledger.db                                  -- single source of truth
 //     usage.db                                   -- best-effort Atlas usage telemetry
 //     memory.db                                  -- durable ATLAS memories
@@ -19,6 +19,7 @@
 //   <worktreePath>/.posse/atlas/
 //     view.db                                    -- the view the worker mounts
 
+import fs from "node:fs";
 import path from "path";
 import crypto from "node:crypto";
 
@@ -32,12 +33,23 @@ export function atlasDir(repoRoot) {
   return path.join(repoRoot, ATLAS_DIR);
 }
 
+// Main-checkout SQLite stores share a database parent. Leave existing
+// installations together in their original directory, including WAL files.
+// Never move an open database or split a ledger from its durable memories.
+export function atlasDatabaseDir(repoRoot) {
+  const current = path.join(repoRoot, ".posse", "db", "atlas");
+  const legacy = atlasDir(repoRoot);
+  const hasStore = dir => ["ledger.db", "memory.db", "usage.db", "slices.db", "views"]
+    .some(name => fs.existsSync(path.join(dir, name)));
+  return hasStore(legacy) && !hasStore(current) ? legacy : current;
+}
+
 /**
  * @param {string} repoRoot
  * @returns {string}
  */
 export function ledgerDbPath(repoRoot) {
-  return path.join(atlasDir(repoRoot), "ledger.db");
+  return path.join(atlasDatabaseDir(repoRoot), "ledger.db");
 }
 
 /**
@@ -58,7 +70,7 @@ export function usageDbPathFor(ledgerPath) {
  * @returns {string}
  */
 export function memoryDbPath(repoRoot) {
-  return path.join(atlasDir(repoRoot), "memory.db");
+  return path.join(atlasDatabaseDir(repoRoot), "memory.db");
 }
 
 /**
@@ -74,7 +86,7 @@ export function memoryDbPathForLedgerDb(ledgerPath) {
  * @returns {string}
  */
 export function slicesDbPath(repoRoot) {
-  return path.join(atlasDir(repoRoot), "slices.db");
+  return path.join(atlasDatabaseDir(repoRoot), "slices.db");
 }
 
 /**
@@ -82,7 +94,7 @@ export function slicesDbPath(repoRoot) {
  * @returns {string}
  */
 export function viewsDir(repoRoot) {
-  return path.join(atlasDir(repoRoot), "views");
+  return path.join(atlasDatabaseDir(repoRoot), "views");
 }
 
 /**

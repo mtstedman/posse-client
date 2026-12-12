@@ -474,11 +474,16 @@ const AGENT_HANDOFF_PLANNER_REPORT_FIELDS = {
       "Set true only on a db task that is the plan's only task, whose statements you already executed successfully yourself in this attempt and then confirmed with a read; Posse then records the task as complete without dispatching it.",
   },
   test_command: { type: "string", minLength: 1, maxLength: 1000 },
+  verification_check_ids: {
+    type: "array",
+    items: { type: "string", minLength: 1, maxLength: 80 },
+    description: "IDs of explicit non-test checks from the committed posse.verification.json for this task.",
+  },
   tests_to_run: {
     type: "array",
     maxItems: 24,
     items: { type: "string", minLength: 1, maxLength: 500 },
-    description: "Narrow repo-relative unit-test files under test* directories for the harness to run before and after DEV.",
+    description: "Focused repository-relative unit-test files available to DEV. The indexed runner checks added and modified tests.",
   },
   write_tests: {
     type: "boolean",

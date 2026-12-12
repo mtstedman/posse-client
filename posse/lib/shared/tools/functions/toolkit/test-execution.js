@@ -48,7 +48,7 @@ export function createTestExecutionExecutors() {
         const guidance = failureGuidance.forResult(result, options.agentCallId);
         return JSON.stringify({
           ...(guidance ? { failure_guidance: guidance } : {}),
-          ...result, executed_commit_hash: executedCommitHash,
+          executed_commit_hash: executedCommitHash, ...result,
         }, null, 2);
       } catch (err) {
         return `Error: run_unit_test failed - ${err?.message || String(err)}`;

@@ -33,6 +33,7 @@ export const AGENT_HANDOFF_PLANNER_REPORT_METADATA_KEYS = Object.freeze([
   "executed_by_planner",
   "test_command",
   "tests_to_run",
+  "verification_check_ids",
   "write_tests",
 ]);
 

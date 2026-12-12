@@ -1,3 +1,6 @@
+import { testRunner } from "../../../../domains/testing/classes/TestRunnerClient.js";
+import { applyPythonVenvEnv } from "../../../../domains/runtime/functions/paths.js";
+import { resolveArchivedTest, runnerArchiveBinary } from "../../../../domains/environments/functions/runner-archive.js";
 import { nodeToolEnvironment } from "../../../../domains/environments/functions/node-package-manager-runtime.js";
 import { JEST_RUNNER_ERROR_REASON, SKIP_DIRS, TEST_HELPER_DIRS, MAX_OUTPUT_CHARS, MAX_SOURCE_SNIFF_BYTES, DEFAULT_TIMEOUT_MS, PHPUNIT_CONFIG_NAMES, OUTCOME_STATUS } from "../../../../catalog/unit-test-runner.js";
 import { browserLaunchFailuresExplainTestOutput, missingDeclaredNodeDependency, missingJestTransformDependency } from "./node-test-failure.js";
@@ -356,6 +359,8 @@ export function discoverUnitTestCapability({ projectDir, scipAvailable = true } 
   if (!root || !fs.existsSync(root) || !scipAvailable) {
     return Object.freeze({ available: false, reason: !scipAvailable ? "scip_unavailable" : "project_unavailable", files: [], languages: [] });
   }
+  const native = testRunner.sync("capability", root);
+  if (Array.isArray(native?.files)) return Object.freeze(native);
   const files = [];
   let registry;
   walkTestFiles(root, root, isTestDirectoryName(path.basename(root)), files,
@@ -414,11 +419,32 @@ export function resolveUnitTestInvocation(projectDir, requestedPath, capability 
   const adapter = ADAPTERS[path.extname(normalized).toLowerCase()];
   if (!adapter) return null;
   const registry = readRepositoryVerificationConfig(root);
-  const resolved = repositoryTestRunner(root, normalized, registry) || (["javascript", "typescript"].includes(adapter.language)
+  let resolved = repositoryTestRunner(root, normalized, registry) || (["javascript", "typescript"].includes(adapter.language)
     ? javascriptTestRunner(root, normalized, readSourceHead(real))
     : adapter.resolve
     ? adapter.resolve(root, normalized, readSourceHead(real), { ...options, registry })
     : { runner: adapter.runner, executable: adapter.executable(), args: adapter.argv(normalized) });
+  // An absolute PHPUnit path is the managed PHAR. Recheck its pinned
+  // checksum before launch, even if it was replaced after setup.
+  if (resolved.runner === "phpunit" && path.isAbsolute(resolved.args[0]) && runnerArchiveBinary(options.posseRoot)) {
+    const verified = resolveArchivedTest(root, normalized, options.posseRoot);
+    if (verified?.runner !== "phpunit" || verified.args[0] !== resolved.args[0]) {
+      resolved = { reason: "phpunit_unavailable" };
+    }
+  } else if (["test_dependency_unavailable", "typescript_test_loader_unavailable", "phpunit_unavailable"].includes(resolved.reason)
+    || resolved.reason === "project_test_runner_requires_declared_command"
+    || ["pytest", "unittest", "python_script"].includes(resolved.runner)
+    || (resolved.runner === "repository_script" && resolved.args[0]?.endsWith(".py"))) {
+    const archived = resolveArchivedTest(root, normalized, options.posseRoot);
+    if (resolved.runner) {
+      // Keep the approved file, cwd and arguments for declared Python tests.
+      if (archived?.runner === resolved.runner && path.isAbsolute(archived.executable)) {
+        resolved = { ...resolved, executable: archived.executable };
+      }
+    } else if (archived && (resolved.reason !== "project_test_runner_requires_declared_command" || archived.runner === "bun")) {
+      resolved = archived;
+    }
+  }
   if (!resolved.runner) {
     return Object.freeze({ path: normalized, language: adapter.language, runner: null, reason: resolved.reason });
   }
@@ -540,7 +566,7 @@ function unitTestResult(outcome, fields = {}) {
   };
 }
 
-export async function runUnitTestFile({ projectDir, path: requestedPath, capability = null, timeoutMs = DEFAULT_TIMEOUT_MS, signal: abortSignal = null, posseRoot = undefined, declaredScope = {}, scipAvailable = true } = {}) {
+export async function runUnitTestFile({ projectDir, path: requestedPath, capability = null, timeoutMs = DEFAULT_TIMEOUT_MS, signal: abortSignal = null, posseRoot = undefined, recordedBy = "dev", idleTimeoutMs = null, declaredScope = {}, scipAvailable = true } = {}) {
   abortSignal?.throwIfAborted();
   const invocation = resolveUnitTestInvocation(projectDir, requestedPath, capability, { posseRoot, declaredScope, scipAvailable });
   if (!invocation) {
@@ -550,6 +576,11 @@ export async function runUnitTestFile({ projectDir, path: requestedPath, capabil
     return unitTestResult("unavailable", { reason: invocation.reason, path: invocation.path, language: invocation.language });
   }
   const root = path.resolve(projectDir);
+  const native = await testRunner.call("run", root, {
+    paths: [invocation.path], timeoutMs, signal: abortSignal, posseRoot, recorded_by: recordedBy, idle_timeout_ms: idleTimeoutMs,
+  });
+  const row = native?.results?.[0];
+  if (row && (row.runner || row.outcome !== "unavailable")) return row;
   const command = [path.basename(invocation.executable), ...invocation.args].join(" ");
   const startedAt = Date.now();
   const result = await new Promise((resolve) => {
@@ -603,14 +634,20 @@ export async function runUnitTestFile({ projectDir, path: requestedPath, capabil
     };
     try {
       const args = evidence ? evidence.args(invocation.args) : invocation.args;
+      const env = nodeToolEnvironment({ ...filterProcessEnv(process.env, { allowedKeys: TEST_SUBPROCESS_ENV_KEYS }),
+        ...evidence?.env() }, { posseRoot });
+      if (path.isAbsolute(invocation.executable) && /^python(?:3)?(?:\.exe)?$/iu.test(path.basename(invocation.executable))) {
+        const binDir = path.dirname(invocation.executable);
+        const runtimeDir = path.dirname(binDir);
+        if (fs.existsSync(path.join(runtimeDir, "pyvenv.cfg"))) applyPythonVenvEnv(env, { runtimeDir, binDir });
+      }
       child = spawn(invocation.executable, args, {
         cwd: invocation.cwd || root,
         detached: process.platform !== "win32",
         shell: false,
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
-        env: nodeToolEnvironment({ ...filterProcessEnv(process.env, { allowedKeys: TEST_SUBPROCESS_ENV_KEYS }),
-          ...evidence?.env() }, { posseRoot }),
+        env,
       });
     } catch (error) {
       evidence?.close();
@@ -663,7 +700,7 @@ export async function runUnitTestFile({ projectDir, path: requestedPath, capabil
   return result;
 }
 
-export async function runUnitTestFiles({ projectDir, paths = [], capability = null, timeoutMs = DEFAULT_TIMEOUT_MS, signal: abortSignal = null } = {}) {
+export async function runUnitTestFiles({ projectDir, paths = [], capability = null, timeoutMs = DEFAULT_TIMEOUT_MS, idleTimeoutMs = null, signal: abortSignal = null } = {}) {
   abortSignal?.throwIfAborted();
   const deadline = Date.now() + Math.max(1, Number(timeoutMs) || DEFAULT_TIMEOUT_MS);
   const discovered = capability || discoverUnitTestCapability({ projectDir });
@@ -679,7 +716,7 @@ export async function runUnitTestFiles({ projectDir, paths = [], capability = nu
       || (Date.now() >= deadline
         ? unitTestResult("unavailable", { path: testPath, reason: "verification_plan_wall_budget_exhausted", duration_ms: 0 })
         : await runUnitTestFile({ projectDir, path: testPath, capability: discovered,
-          timeoutMs: Math.max(1, deadline - Date.now()), signal: abortSignal }));
+          timeoutMs: Math.max(1, deadline - Date.now()), idleTimeoutMs, recordedBy: "assessor", signal: abortSignal }));
     // A later file received only the remaining plan budget. Cutting it short
     // does not establish that it would time out with its own full wall.
     if (!reused && results.length > 0 && result.status === "timed_out") {

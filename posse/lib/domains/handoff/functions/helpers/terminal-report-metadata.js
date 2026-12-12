@@ -225,6 +225,7 @@ export function normalizePlannerReportMetadata(report, label, profile) {
   // The task's own verification command: never shortened, and not dropped
   // either, since the task would then run without the check it named.
   if (report.test_command != null) out.test_command = boundedString(report.test_command, `${label}.test_command`, 1000, { exact: true });
+  if (report.verification_check_ids != null) out.verification_check_ids = stringArray(report.verification_check_ids, `${label}.verification_check_ids`, 128, 80, { exact: true });
   if (report.tests_to_run != null) out.tests_to_run = stringArray(report.tests_to_run, `${label}.tests_to_run`, 24, 500, { exact: true });
   if (report.write_tests != null) {
     if (typeof report.write_tests !== "boolean") fail("AGENT_HANDOFF_SCHEMA_INVALID", `${label}.write_tests must be a boolean`);

@@ -1,3 +1,4 @@
+import { testRunner } from "../../../testing/classes/TestRunnerClient.js";
 import { baselineChecksHaveNewEvidence } from "../../../verification/functions/baseline-check-evidence.js";
 import { PlanBaselineChecks } from "../../classes/PlanBaselineChecks.js";
 import { baselineRuntimeClock } from "../../classes/BaselineRuntimeClock.js";
@@ -442,7 +443,7 @@ async function restoreAfterTest({
 // to this result and never to the plan's receipt. The result sits beside the
 // plan's and is never folded into it, so the baseline comparison stays like
 // for like.
-async function runChangedUnitTests(paths, policy, cleanupOptions, { base = null, scopePaths = [], signal = null, slotKey = null } = {}) {
+async function runChangedUnitTests(paths, policy, cleanupOptions, { base = null, scopePaths = [], registered = null, signal = null, slotKey = null } = {}) {
   const { cwd } = cleanupOptions;
   const [before, actualCommit, originalHeadRef] = await Promise.all([
     porcelain(cwd),
@@ -469,7 +470,7 @@ async function runChangedUnitTests(paths, policy, cleanupOptions, { base = null,
   const cleanupFailed = cleanupStatus === "failed" || cleanupStatus === "unavailable";
   const attribution = cleanupFailed
     ? null
-    : await attributeChangedTestFailures(run.file_results, { base, scopePaths, policy, cleanupOptions, signal, slotKey });
+    : await attributeChangedTestFailures(run.file_results, { base, scopePaths, registered, policy, cleanupOptions, signal, slotKey });
   return {
     paths,
     status: cleanupFailed ? "infrastructure_error" : String(run.status || "unknown"),
@@ -514,7 +515,7 @@ function changedTestsCoveredByPlanResult(cwd) {
 // plan's own baseline makes. A file the change created, or one that passed or
 // failed differently at the base, is the change's failure. Without a usable
 // base run every failure counts.
-async function attributeChangedTestFailures(fileResults, { base = null, scopePaths = [], policy, cleanupOptions, signal = null, slotKey = null }) {
+async function attributeChangedTestFailures(fileResults, { base = null, scopePaths = [], registered = null, policy, cleanupOptions, signal = null, slotKey = null }) {
   const failing = (Array.isArray(fileResults) ? fileResults : [])
     .filter((result) => ["failed", "timed_out"].includes(result?.status) && result.path);
   if (failing.length === 0 || !base) return null;
@@ -531,7 +532,11 @@ async function attributeChangedTestFailures(fileResults, { base = null, scopePat
   }
   const baseResults = new Map();
   let error = null;
-  if (edited.length > 0) {
+  const native = registered || (edited.length ? (await testRunner.call("baseline", cwd,
+    { base, paths: edited, timeoutMs: policy.wall_timeout_ms, signal }))?.results : null);
+  if (native) {
+    for (const result of native) baseResults.set(result.path, result);
+  } else if (edited.length > 0) {
     const [before, actualCommit, originalHeadRef] = await Promise.all([
       porcelain(cwd),
       currentCommit(cwd),
@@ -715,7 +720,7 @@ export async function executeReceipt({
     ? plan.changed_unit_test_paths
     : [];
   const changedTestsBase = phase === "post_change"
-    ? { base: plan.changed_tests_base || null, scopePaths: plan.changed_tests_scope || [] }
+    ? { base: plan.changed_tests_base || null, scopePaths: plan.changed_tests_scope || [], registered: plan.registered_results }
     : {};
   if (plan.validation_error) {
     // A rejected declared plan does not run, but the change's own test files
@@ -1241,6 +1246,16 @@ export async function lineageChangedTestPaths({
     || String(payload?.task_mode || "code") !== "code") return none;
   const base = lineageBaseCommit(job, payload) || String(fallbackBase || "").trim();
   if (!base) return none;
+  const native = await testRunner.call("changed", cwd, { base, head });
+  if (native) {
+    const inScope = declaredScopeIncludes(payload);
+    const foreign = unfinishedTestOwners(job, payload);
+    const allowed = file => inScope(file) && !foreign.has(file);
+    const runnable = file => allowed(file) && !exclude.includes(file);
+    return { base: native.base, scopePaths: native.paths.filter(allowed),
+      paths: [...native.added, ...native.modified].filter(runnable).sort(),
+      addedPaths: native.added.filter(runnable), indexed: true };
+  }
   let changed;
   try {
     const range = head ? [`${base}..${head}`] : [base];
@@ -1284,7 +1299,7 @@ function nameStatusChanges(output) {
 
 /**
  * The plan for changed test files nothing declared: the discovered unit test
- * files among `paths` (at most 24) and nothing else. Repository checks belong
+ * files among `paths` and nothing else. Repository checks belong
  * to the declared plan and never join this one, so their debt is never
  * charged to the change's own tests. Null when no path resolves. `base` and
  * `scopePaths` let a failing file be compared with the lineage base tree.
@@ -1294,8 +1309,7 @@ export function changedUnitTestPlan(paths, { cwd, capability = null, base = null
   const discovered = new Set((capability || discoverUnitTestCapability({ projectDir: cwd })).files);
   const unitTestPaths = [...new Set((Array.isArray(paths) ? paths : [])
     .map((value) => String(value || "").trim().replace(/\\/g, "/"))
-    .filter((value) => discovered.has(value)))]
-    .slice(0, 24);
+    .filter((value) => discovered.has(value)))];
   if (unitTestPaths.length === 0) return null;
   const command = unitTestPaths.join(", ");
   return {
@@ -1333,7 +1347,8 @@ export async function ensurePostChangeTestReceipt({
   if (!cwd) return null;
   payload = pruneJobTests(job, payload, cwd);
   const effectivePolicy = effectiveVerificationPolicy({ cwd, policy, timeoutMs, idleTimeoutMs });
-  const baseline = findFrozenTestBaseline(job?.id, { policy: effectivePolicy, projectDir: cwd });
+  const indexed = !!(await testRunner.call("status", cwd, { signal }));
+  const baseline = indexed ? null : findFrozenTestBaseline(job?.id, { policy: effectivePolicy, projectDir: cwd });
   const assessedCommit = commitHash || await currentCommit(cwd);
   let plan = baseline
     ? frozenTestPlanFromReceipt(baseline)
@@ -1343,7 +1358,7 @@ export async function ensurePostChangeTestReceipt({
   // An in-flight job may already have failed receipts for the discarded
   // selection. Record its current unavailable result rather than leaving a
   // historical failure as the latest evidence for this same candidate.
-  if (!plan && payload._pruned_tests?.length) {
+  if (!indexed && !plan && payload._pruned_tests?.length) {
     plan = prunedTestPlan(payload);
   }
   if (plan && payload._test_capability_base_commit) plan = { ...plan, capability_base_commit: payload._test_capability_base_commit };
@@ -1366,7 +1381,12 @@ export async function ensurePostChangeTestReceipt({
   const changedPaths = changed.paths;
   // A failing changed test file is compared with the base tree before it
   // counts against the change.
-  const changedAttribution = { changed_tests_base: changed.base, changed_tests_scope: changed.scopePaths };
+  const modified = changedPaths.filter(file => !changed.addedPaths.includes(file));
+  const registration = changed.indexed && modified.length
+    ? await testRunner.call("baseline", cwd, { base: changed.base, paths: modified,
+      timeoutMs: effectivePolicy.wall_timeout_ms, signal }) : null;
+  const changedAttribution = { changed_tests_base: changed.base, changed_tests_scope: changed.scopePaths,
+    registered_results: registration?.results };
   if (changedPaths.length > 0 && plan) {
     // They join the declared plan rather than replace it.
     plan = { ...plan, changed_unit_test_paths: changedPaths, ...changedAttribution };
@@ -1420,7 +1440,7 @@ export async function ensurePostChangeTestReceipt({
     && !(Array.isArray(receipt.check_runs) ? receipt.check_runs : [])
       .some((check) => check?.intent === "test" && unestablished(check.coverage_status))
   );
-  const existing = findPostChangeReceipt(job.id, plan.plan_id, assessedCommit, {
+  const existing = indexed ? null : findPostChangeReceipt(job.id, plan.plan_id, assessedCommit, {
     policy: effectivePolicy,
     projectDir: cwd,
     treeFingerprint: reusableTreeFingerprint,
@@ -1535,6 +1555,7 @@ export function __testParseCommandArguments(command) {
   return parseCommandArguments(command);
 }
 
-export function ensurePreDevelopmentTestBaseline(options = {}) {
+export async function ensurePreDevelopmentTestBaseline(options = {}) {
+  if (options.cwd && await testRunner.call("status", options.cwd, { signal: options.signal })) return null;
   return baselineRuntimeClock.run(options.job, options.signal, (signal) => collectPreDevelopmentTestBaseline({ ...options, signal }));
 }

@@ -30,6 +30,7 @@ import { normalizeScipLanguages } from "../../atlas/functions/v2/scip/languages.
 import { DEFAULT_JINA_MODEL_OPERATION_TIMEOUT_MS, inspectJinaModel as inspectJinaModelDefault, pullJinaModel as pullJinaModelDefault } from "../../atlas/functions/v2/embeddings/jina-model.js";
 import { DEFAULT_POSSE_ROOT, getPythonToolchainExecutable, listPythonProjectManifests, resolveManagedPythonRuntimeForProject } from "../../runtime/functions/python-runtime.js";
 import { ensureManagedPythonToolchain } from "../../environments/functions/python-toolchain-install.js";
+import { runnerArchiveBinary, syncRunnerArchive } from "../../environments/functions/runner-archive.js";
 import { ensureManagedPythonTestToolchain, inspectManagedPythonTestToolchain } from "../../environments/functions/python-test-toolchain.js";
 import { ensureComposer } from "../../environments/functions/composer-bootstrap.js";
 import { commandSpawnSpec, findCommandOnPath } from "../../../shared/platform/functions/command-launch.js";
@@ -999,12 +1000,11 @@ async function ensurePythonProject(entry, opts) {
   const inspectOpts = { ...opts };
   const before = inspectPythonProject(entry.root, inspectOpts);
   if (!before.present) return before;
-  // The project repo's runtime must carry the approved test runner even when
-  // it was provisioned before doctor learned to install pytest (the manifest
-  // stamp stays valid, so the full install path below never re-runs for it).
-  const needsPytest = samePath(entry.root, opts.projectDir || entry.root);
+  // Older installs provision pytest here. With the archive, test discovery
+  // decides whether the managed project environment needs it.
+  const needsPytest = !runnerArchiveBinary(opts.posseRoot);
   if (before.status === "ok") {
-    if (needsPytest && !probeCommandOk(before.python, ["-m", "pytest", "--version"])) {
+    if (needsPytest && samePath(entry.root, opts.projectDir || entry.root) && !probeCommandOk(before.python, ["-m", "pytest", "--version"])) {
       if (opts.dryRun) {
         return { ...before, label: entry.label, ok: true, status: "dry-run", action: "install", message: "would install pytest into the existing managed Python runtime" };
       }
@@ -1032,7 +1032,7 @@ async function ensurePythonProject(entry, opts) {
       basePython ? "" : "download managed CPython",
       "create Posse-managed Python runtime",
       dependencyInstall?.detail || "",
-      "ensure pytest",
+      needsPytest ? "ensure pytest" : "",
     ].filter(Boolean).join(", ");
     return { ...before, label: entry.label, ok: true, status: "dry-run", action: "install", message: `would ${steps}` };
   }
@@ -1072,27 +1072,27 @@ async function ensurePythonProject(entry, opts) {
       return { ...before, label: entry.label, ok: false, status: "failed", action: "install", message: `${dependencyInstall.detail} failed: ${firstLine(pip.message)}` };
     }
   }
-  // The approved Python test runner is pytest (`python -m pytest`); make sure
-  // the managed runtime can run it even when the repo's manifests omit it.
-  const pytestProbe = await runCommand(before.python, ["-m", "pytest", "--version"], {
-    cwd: entry.root,
-    timeoutMs: opts.timeoutMs,
-  });
-  if (!pytestProbe.ok) {
-    opts.onProgress?.(`${entry.label}: installing pytest test runner`);
-    const pytestInstall = await runCommand(before.python, ["-m", "pip", "install", "pytest"], {
+  if (needsPytest) {
+    const pytestProbe = await runCommand(before.python, ["-m", "pytest", "--version"], {
       cwd: entry.root,
       timeoutMs: opts.timeoutMs,
-      onProgress: (line) => opts.onProgress?.(`${entry.label}: ${line}`),
     });
-    if (!pytestInstall.ok) {
-      return { ...before, label: entry.label, ok: false, status: "failed", action: "install", message: `pip install pytest failed: ${firstLine(pytestInstall.message)}` };
+    if (!pytestProbe.ok) {
+      opts.onProgress?.(`${entry.label}: installing pytest test runner`);
+      const pytestInstall = await runCommand(before.python, ["-m", "pip", "install", "pytest"], {
+        cwd: entry.root,
+        timeoutMs: opts.timeoutMs,
+        onProgress: (line) => opts.onProgress?.(`${entry.label}: ${line}`),
+      });
+      if (!pytestInstall.ok) {
+        return { ...before, label: entry.label, ok: false, status: "failed", action: "install", message: `pip install pytest failed: ${firstLine(pytestInstall.message)}` };
+      }
     }
   }
   fs.mkdirSync(path.dirname(before.stamp_path), { recursive: true });
   fs.writeFileSync(before.stamp_path, `${before.requirements_hash}\n`, "utf8");
   const after = inspectPythonProject(entry.root, inspectOpts);
-  return { ...after, label: entry.label, ok: after.status === "ok", status: after.status === "ok" ? "installed" : "failed", action: "install", message: `python environment installed (${dependencyInstall ? `${dependencyInstall.detail} + ` : ""}pytest)` };
+  return { ...after, label: entry.label, ok: after.status === "ok", status: after.status === "ok" ? "installed" : "failed", action: "install", message: ["python environment installed", dependencyInstall?.detail, needsPytest && "pytest"].filter(Boolean).join(" + ") };
 }
 
 function inspectComposerProject(root) {
@@ -1380,6 +1380,24 @@ function languageTestToolchainEntries(selectedLanguages) {
   return out;
 }
 
+// Preserve the doctor report shape without re-probing a different interpreter
+// or running pip from Node after the native command has verified the archive.
+function archiveTestTools(entries) {
+  const pytest = entries.find(entry => entry.runner === "pytest") || null;
+  const python = pytest || entries.find(entry => entry.runner === "python");
+  const node = entries.find(entry => entry.runner === "node");
+  return {
+    ok: entries.every(entry => entry.ok),
+    archive: entries.filter(entry => !["pytest", "node"].includes(entry.runner)),
+    javascript: { ok: node?.ok ?? Boolean(process.execPath), command: process.execPath, message: node?.message },
+    python: {
+      ok: python?.ok ?? true, required: Boolean(pytest),
+      command: python?.path || null, args: [], pytest, install: pytest,
+    },
+    languages: [],
+  };
+}
+
 function testToolRuntime(projectRoot, posseRoot, {
   selectedLanguages = null,
   pythonTestToolInstall = null,
@@ -1392,9 +1410,7 @@ function testToolRuntime(projectRoot, posseRoot, {
     : (managedPython?.present && managedPython.ok
       ? { command: managedPython.python, args: [] }
       : (sharedPython?.ready ? { command: sharedPython.python, args: [] } : null));
-  // The selected-language install owns the shared runner. Project manifests
-  // may add a project venv, which retains pytest so it can execute against its
-  // isolated dependencies.
+  // Project environments take priority over the shared interpreter.
   const pendingPythonRepair = pythonTestToolInstall?.status === "dry-run";
   let pytest = null;
   if (pythonSelected) {
@@ -1428,12 +1444,13 @@ function testToolRuntime(projectRoot, posseRoot, {
 function testToolEntries(test_tools) {
   if (!test_tools || test_tools.skipped) return [];
   return [
+    ...(test_tools.archive || []).map(entry => ({ ...entry, present: true, label: `test ${entry.runner}` })),
     ...(test_tools.javascript ? [{
       present: true,
       label: "test javascript",
       ok: test_tools.javascript.ok,
       status: test_tools.javascript.ok ? "ok" : "failed",
-      message: test_tools.javascript.command || "node unavailable",
+      message: test_tools.javascript.message || test_tools.javascript.command || "node unavailable",
     }] : []),
     ...(test_tools.python?.required ? [{
       present: true,
@@ -1607,8 +1624,8 @@ export async function ensureBootDependencies(input = {}) {
   // verdict: the caller only cares whether the TARGET project became runnable.
   const includePosseRoot = input.includePosseRoot !== false;
 
-  // Selection owns installation-level indexers and test runners. Repository
-  // source detection only identifies which project toolchains are needed.
+  // SCIP selection controls indexers. Native runner setup discovers its own
+  // requirements from the repository, including when SCIP is disabled.
   const scipEnabled = scipModeEnabled(input.scipMode);
   const selectedLanguages = normalizeScipLanguages(input.scipLanguages);
   const neededLanguages = scipEnabled && (includeScip || includePython)
@@ -1714,8 +1731,9 @@ export async function ensureBootDependencies(input = {}) {
     }
   }
 
+  const archive = includeTestTools ? await syncRunnerArchive(opts) : null;
   let pythonTestToolInstall = null;
-  if (includeTestTools && selectedLanguages.includes("python")) {
+  if (includeTestTools && !archive && selectedLanguages.includes("python")) {
     pythonTestToolInstall = await withDependencyInstallLock(posseRoot, () => ensureManagedPythonTestToolchain({
       posseRoot,
       dryRun,
@@ -1728,12 +1746,10 @@ export async function ensureBootDependencies(input = {}) {
     });
   }
 
-  const test_tools = includeTestTools
-    ? testToolRuntime(projectDir, posseRoot, {
-      selectedLanguages,
-      pythonTestToolInstall,
-    })
-    : { ok: true, skipped: "disabled" };
+  const test_tools = !includeTestTools
+    ? { ok: true, skipped: "disabled" }
+    : archive ? archiveTestTools(archive)
+      : testToolRuntime(projectDir, posseRoot, { selectedLanguages, pythonTestToolInstall });
   const allResults = [
     ...node,
     ...python,
