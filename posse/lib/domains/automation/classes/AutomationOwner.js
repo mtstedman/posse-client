@@ -180,6 +180,10 @@ export class AutomationOwner {
     const service = this.service.health();
     return { ...service, active_runs: service.active_runs + this.registered.active.size + this.agentSchedules.active.size + (this.experiments?.activeCount() || 0), build: this.build, launch: this.launch };
   }
+  // Configured work this owner exists to serve while nothing runs: enabled
+  // tool and agent schedules (fired by the tick) and enabled registered
+  // clients (served on the registered socket). Such an owner never idles out.
+  hasStandingWork() { return this.store.hasStandingWork(); }
   dispatchAgent(request) {
     const claims = verifyMcpOAuthToken(request.token);
     const config = bootConfigFromMcpOAuthClaims(claims);

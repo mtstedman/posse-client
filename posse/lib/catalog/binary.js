@@ -15,6 +15,10 @@ import { readonlySet } from "./readonly-collections.js";
 // exported here.
 
 export const REQUIRED_ATLAS_BINARY_NAMES = Object.freeze(["atlas", "vector"]);
+// Clients that ensure the automation owner (agent commands, Bossy, tools)
+// start a detached refresh of the issued native binaries when neither such a
+// refresh nor a `posse run` boot refresh ran within this interval.
+export const NATIVE_BACKGROUND_REFRESH_INTERVAL_MS = 60 * 60 * 1000;
 export const NATIVE_DAEMON_PROTOCOL = "posse.daemon.v1";
 // Must match posse_worker::DEFAULT_MAX_WORKER_LINE_BYTES. Persistent native
 // workers reject a larger JSONL request before it can recover the request id.

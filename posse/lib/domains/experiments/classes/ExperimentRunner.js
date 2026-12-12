@@ -39,7 +39,7 @@ import { EXPERIMENT_RELICS_TOOL as relicsTool, EXPERIMENT_RELIC_TOOL as relicToo
 import { experimentPromptLog } from '../functions/prompt-log.js';
 import { FATAL as fatal, SESSION_RULE, usageKnown, recordSessionTools, recordLookupTurn } from '../functions/runner-calls.js';
 import { cacheOrderedContext } from '../functions/context-order.js';
-import { roleSourceState, diagnosisWithViews, declineWithInspection } from '../functions/role-sessions.js';
+import { roleSourceState, diagnosisWithViews, declineWithInspection, sessionHeldSource } from '../functions/role-sessions.js';
 import { ExperimentRoleSessions } from './ExperimentRoleSessions.js';
 import { ExperimentSessionDecisions } from './ExperimentSessionDecisions.js';
 import { selectedCandidateChecks } from '../functions/candidate-checks.js';
@@ -675,7 +675,8 @@ export class ExperimentRunner {
     const evidence = diagnosed ? { ...(diagnosis ? { diagnosis: diagnosisSummary(diagnosis) } : {}), ...(groups ? { group_scores: groups } : {}),
       queue: queueTable(record.idea_queue?.proposals), graveyard: ideaGraveyard(c, record) } : {};
     // The idea role's state for one turn: `remaining` lookups left, the role's latest notes, the latest action.
-    const state = ({ remaining, notes, previous, lookupRule = LOOKUP_RULE }) => {
+    // `session`: the session route's rule on source already held.
+    const state = ({ remaining, notes, previous, lookupRule = LOOKUP_RULE, session = false }) => {
       const sourceContext = coordinatorActions(previous && { ...previous, result: undefined }, [], inventory, overview);
       const sourceBudget = EXPERIMENT_SOURCE_LIMITS.contextBytes - Buffer.byteLength(JSON.stringify(sourceContext)) - 32;
       const preloaded = reads.entries.filter(entry => entry.preloaded && typeof entry.content === "string");
@@ -683,6 +684,7 @@ export class ExperimentRunner {
       // Built first: it evicts older reads, and the held list must match what is shown.
       const packet = sourcePacket(looked, {}, sourceBudget);
       reads.entries = [...preloaded, ...looked.entries]; reads.omitted = looked.omitted; reads.fresh = looked.fresh;
+      const held = (session ? sessionHeldSource : heldSource)(reads);
       const context = { ...(skills.length ? { skills } : {}), objective: c.plan.objective, acceptance: c.plan.acceptance || { mode: "human" },
         corpus: this.service.evaluations[c.plan.evaluation.ref]?.schema === EXPERIMENT_CORPUS_EVALUATION_SCHEMA
           ? { id: this.service.evaluations[c.plan.evaluation.ref].corpus_id, revision: this.service.evaluations[c.plan.evaluation.ref].corpus_revision, requirements: this.service.evaluations[c.plan.evaluation.ref].contract.interface?.requirements || [] } : undefined,
@@ -690,7 +692,7 @@ export class ExperimentRunner {
         ...(record.no_effect?.length ? { identical_output: { candidates: record.no_effect, note: 'These candidates returned exactly the same output as the version they were built on, on every case. A fact about those builds, nothing more.' } } : {}), ...(record.idea_pressure ? { pressure: record.idea_pressure } : {}), ...sourceContext,
         // Preloaded files are given whole, outside the source budget that evicts older reads.
         ...(preloaded.length ? { preloaded_files: preloaded.map(({ path, content }) => ({ path, content })) } : {}),
-        ...packet, ...(heldSource(reads) ? { source_held: heldSource(reads) } : {}), ...(diagnosed ? {} : { lookup_rule: lookupRule }), source_lookups_remaining: diagnosed ? 0 : remaining, notes,
+        ...packet, ...(held ? { source_held: held } : {}), ...(diagnosed ? {} : { lookup_rule: lookupRule }), source_lookups_remaining: diagnosed ? 0 : remaining, notes,
         next: `${diagnosed ? "You hold no source tools: the diagnosis, the measured evidence and the source overview here are what you work from, and the editor reads the code. Name a file target only where the overview already gives its lines. An idea may be a local fix or the redesign of a whole step where the present approach is what loses score; where several findings share one cause, propose the change that removes the cause instead of one fix per finding." : remaining ? "Use prefetched anchors first. Search/read only unresolved details." : "Source lookup allowance is exhausted. Delegate deeper source discovery to the editor."} ${diagnosed
           ? `${!queued && free >= 2 ? `The queue is empty and has ${free} free slots: answer with ONE test.propose_batch holding ${Math.min(free, 4)} ranked, independent briefs (at least 2), each a different way to recover score. A single brief per session wastes the session: queued briefs are drafted ahead while a candidate is measured, and the next diagnosis re-ranks them, so more good briefs now cost nothing later. Use test.prepare only when exactly one supportable idea exists. ` : ""}Prefer test.propose_batch with ranked, independent briefs aimed at the diagnosed failures${diagnosis ? ", each naming the finding ids it addresses; prefer findings marked reachable yes and never aim a brief at one marked no (an edit cannot fix it)" : ""}. ${free ? `The queue has ${free} free slot${free === 1 ? "" : "s"}` : "The queue is full"}; each brief beyond the free slots displaces the lowest-ranked queued idea. Never repeat or vary a queued brief or a graveyard entry: queued briefs run on their own, in order, without being proposed or prepared again${queued ? `. ${queued} idea${queued === 1 ? " is" : "s are"} already queued; you are asked only for ideas that differ from them, and an empty test.propose_batch lets the queue continue` : ""}. Each brief has a concise general hypothesis, expected metric tradeoff and digest-checked file targets. test.prepare runs a single new supported idea next, ahead of the queue.${c.plan.sweep ? ` Sweeps: when a brief changes one numeric threshold or one setting with a few alternatives, give sweep_values with 2 to ${c.plan.sweep.max_values} values, the most promising first. Every value is measured as its own candidate for the cost of one iteration, so prefer a sweep over guessing a single value.` : ""}`
           : "Prefer test.propose_batch with 3–5 ranked, independent briefs (at most the remaining iterations), each with a concise general hypothesis, expected metric tradeoff, and optional digest-checked file targets. test.prepare remains available for a single supported idea."} ${c.plan.direct_edits ? "Direct edits: when an idea's whole change is new values for keys of an editable JSON file, give set with the file, each key and its value. The harness then applies exactly that with no writer, so the brief needs no source research beyond knowing the key and its allowed values. With sweep_values, set names the one key and the sweep gives its values. " : ""}Do not write code or a diff. The deterministic harness dispatches editing, review and measurement.` };

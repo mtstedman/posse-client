@@ -49,49 +49,49 @@ Atlas: `atlas.code.lens`, `atlas.code.skeleton`, `atlas.code.structure`, `atlas.
 
 ### `experiment-assessor`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.read`, `tools.search`.
+Deterministic: `tools.inspect_file`, `tools.read`, `tools.search`.
 
 Atlas: none.
 
 ### `experiment-corpus-prep`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.read`, `tools.search`.
+Deterministic: `tools.inspect_file`, `tools.read`, `tools.search`.
 
 Atlas: none.
 
 ### `experiment-diagnostic`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.read`, `tools.search`.
+Deterministic: `tools.inspect_file`, `tools.read`, `tools.search`.
 
 Atlas: none.
 
 ### `experiment-idea`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.read`, `tools.search`.
+Deterministic: `tools.inspect_file`, `tools.read`, `tools.search`.
 
 Atlas: none.
 
 ### `experiment-integration`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.read`, `tools.search`.
+Deterministic: `tools.git_history`, `tools.inspect_file`, `tools.read`, `tools.search`.
 
 Atlas: none.
 
 ### `experiment-proctor`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.read`, `tools.search`.
+Deterministic: `tools.inspect_file`, `tools.read`, `tools.search`.
 
 Atlas: none.
 
 ### `experiment-setup`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.read`, `tools.search`.
+Deterministic: `tools.inspect_file`, `tools.read`, `tools.search`.
 
 Atlas: none.
 
 ### `experiment-writer`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.git_history`, `tools.inspect_file`, `tools.read`, `tools.search`.
+Deterministic: `tools.inspect_file`, `tools.read`, `tools.search`.
 
 Atlas: none.
 
@@ -117,7 +117,7 @@ Atlas: none.
 
 ### `tools.ack_operator_feedback`
 
-Remote roles: `artificer`, `assessor`, `dev`, `experiment-assessor`, `experiment-corpus-prep`, `experiment-diagnostic`, `experiment-idea`, `experiment-integration`, `experiment-proctor`, `experiment-setup`, `experiment-writer`, `planner`, `researcher`.
+Remote roles: `artificer`, `assessor`, `dev`, `planner`, `researcher`.
 
 | Contract field | Value |
 |---|---|
@@ -616,7 +616,7 @@ This definition has no public parameters.
 
 ### `tools.git_history`
 
-Remote roles: `artificer`, `assessor`, `dev`, `experiment-assessor`, `experiment-corpus-prep`, `experiment-diagnostic`, `experiment-idea`, `experiment-integration`, `experiment-proctor`, `experiment-setup`, `experiment-writer`, `planner`, `researcher`.
+Remote roles: `artificer`, `assessor`, `dev`, `experiment-integration`, `planner`, `researcher`.
 
 | Contract field | Value |
 |---|---|

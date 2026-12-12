@@ -5,9 +5,8 @@
 import { AGENT_DISPATCH_PROTOCOL, AGENT_INPUT_IMAGES } from "../../../catalog/agent.js";
 import { EXPERIMENT_CORPUS_CASES_TOOL } from '../../../catalog/experiment-inspection.js';
 import { EXPERIMENT_DIAGNOSTIC_ROLE as DIAGNOSTIC } from "../../../catalog/experiments.js";
-import { EXPERIMENT_READ_TOOL as readTool, EXPERIMENT_SEARCH_TOOL as searchTool, EXPERIMENT_LOOKUP_BATCH_TOOL as batchTool, EXPERIMENT_DIAGNOSIS_TOOL as diagnosisTool, EXPERIMENT_DECLINE_TOOL as declineTool,
-  EXPERIMENT_IDEA_LIMITS, EXPERIMENT_SOURCE_LIMITS, EXPERIMENT_LOOKUP_OVERTIME as OVERTIME,
-  experimentLookupBatchTool } from "../../../catalog/experiment-runner.js";
+import { EXPERIMENT_READ_TOOL as readTool, EXPERIMENT_SEARCH_TOOL as searchTool, EXPERIMENT_DIAGNOSIS_TOOL as diagnosisTool, EXPERIMENT_DECLINE_TOOL as declineTool,
+  EXPERIMENT_IDEA_LIMITS, EXPERIMENT_SOURCE_LIMITS, EXPERIMENT_LOOKUP_OVERTIME as OVERTIME } from "../../../catalog/experiment-runner.js";
 import { EXPERIMENT_RELICS_TOOL as relicsTool, EXPERIMENT_RELIC_TOOL as relicTool } from '../../../catalog/experiment-relics.js';
 import { validateToolArguments } from "../../../shared/tools/functions/schema-validation.js";
 import { mcpContentResult } from "../../../shared/tools/functions/mcp-content-result.js";
@@ -17,14 +16,20 @@ import { corpusInspectionCases } from '../functions/corpus-inspection.js';
 import { visibleEvaluation } from '../functions/holdout.js';
 import { listRelics } from '../functions/relic-view.js';
 import { EXPERIMENT_CORPUS_EVALUATION_SCHEMA } from '../../../catalog/experiment-corpus.js';
-import { actionSummary, recordContextUsage, rememberSourceRead, sourcePacket, lookupDiagnostic, heldSource } from "../functions/agent-context.js";
+import { actionSummary, recordContextUsage, rememberSourceRead, sourcePacket, lookupDiagnostic } from "../functions/agent-context.js";
 import { recordExperimentPrompt } from '../functions/prompt-log.js';
 import { inlineImageAccepted } from '../functions/visual-evidence.js';
-import { roleSourceState, lookupStanding, diagnosisWithViews, declineWithInspection, sessionOpening, sessionUpdate, rememberThreadSource, SESSION_TURN_SECONDS, SESSION_SPARE_CALLS, SESSION_CALLS_EXHAUSTED, SESSION_HELD_CALLS, SESSION_ROUTE_LOOKUP_RULE, SESSION_ROUTE_FILE_LOOKUP_RULE, sessionSystemPrompt } from '../functions/role-sessions.js';
-import { FATAL, SESSION_RULE, usageKnown, recordSessionTools, recordLookupTurn, pricedStats } from '../functions/runner-calls.js';
+import { roleSourceState, lookupStanding, diagnosisWithViews, declineWithInspection, sessionOpening, sessionUpdate, rememberThreadSource, SESSION_TURN_SECONDS, SESSION_CALLS_EXHAUSTED, SESSION_HELD_CALLS, SESSION_ROUTE_LOOKUP_RULE, SESSION_ROUTE_FILE_LOOKUP_RULE, SESSION_READ_TOOL, sessionSystemPrompt,
+  sessionHeldSource, lookupRounds, sessionCallCeiling } from '../functions/role-sessions.js';
+import { FATAL, SESSION_RULE, usageKnown, recordSessionTools, recordLookupRound, pricedStats } from '../functions/runner-calls.js';
 
 const only = tools => [...new Map(tools.map(tool => [tool.name, tool])).values()];
-const declared = (tools, terminal = false) => tools.map(({ name, description, parameters }) => ({ name, description, parameters, ...(terminal ? { terminal: true } : {}) }));
+// Lookups only read, so they are declared read-only, which lets Claude Code run a reply's lookups side by
+// side. image.transform keeps the image artifacts later transforms start from, and the final tools end the
+// turn: neither is marked.
+const KEEPS_STATE = new Set(["image.transform"]);
+const declared = (tools, terminal = false) => tools.map(({ name, description, parameters }) => ({ name, description, parameters,
+  ...(terminal ? { terminal: true } : KEEPS_STATE.has(name) ? {} : { readOnly: true }) }));
 // A picture travels inside the lookup result that produced it.
 const withImages = (value, images) => images?.length
   ? mcpContentResult(JSON.stringify(value), images.map(image => ({ type: "image", data: image.data, mimeType: image.mimeType }))) : value;
@@ -42,7 +47,8 @@ const reported = (route, progress) => {
 };
 
 export class ExperimentSessionDecisions {
-  constructor(runner) { this.runner = runner; }
+  // `clock`: milliseconds, for telling the lookups of one reply from the next (lookupRounds).
+  constructor(runner, { clock = () => performance.now() } = {}) { this.runner = runner; this.clock = clock; }
   // Pictures the harness attaches to a decision ride on the provider's own input; a provider that takes
   // none decides that one as a single request.
   carries(route, images = []) { return !images?.length || (AGENT_INPUT_IMAGES.providers.includes(route.provider) && images.every(inlineImageAccepted)); }
@@ -57,60 +63,46 @@ export class ExperimentSessionDecisions {
     const skillTools = experimentSkillTools(record.setup.skills, role), skillSession = experimentSkillSession(record.setup.skills, evaluation, role);
     const skillContext = experimentSkillContext(record.setup.skills, role);
     const workspace = runner.sessionReads(record, role) ? runner.sessionWorkspace(record, role, record.setup.models[role]) : null, selfRead = !!workspace;
-    const batchable = [...extra.filter(item => !item.image), ...(resourceTools.length ? [{ tool: EXPERIMENT_CORPUS_CASES_TOOL, run: args => corpusInspectionCases(evaluation, args) }] : [])];
-    const roleBatch = extra.length ? experimentLookupBatchTool(batchable.map(item => item.tool)) : batchTool;
-    const sourceTools = selfRead ? (batchable.length ? [experimentLookupBatchTool(batchable.map(item => item.tool), { source: false })] : []) : [readTool, searchTool, roleBatch];
-    const lookupTools = only([...sourceTools, ...resourceTools, ...skillTools, ...extra.map(item => item.tool)]);
+    // Every lookup is a tool of its own: calls made side by side in one reply are the batch. A role with a
+    // workspace reads source only with its granted file tools; one without reads with test.read and test.search.
+    const lookupTools = only([...(selfRead ? [] : [SESSION_READ_TOOL, searchTool]), ...resourceTools, ...skillTools, ...extra.map(item => item.tool)]);
     // The final tools are declared in the form they are checked in. A diagnosis with shown images cites them;
     // a writer's decline names the failed operation or null, as a single request asks once an inspection
     // failed: in a session the tools are fixed, so that form is the one it always has.
     const finals = finalTools.map(tool => role === DIAGNOSTIC && inspected.length && tool.name === diagnosisTool.name ? diagnosisWithViews(inspected.length)
       : role === "writer" && tool.name === declineTool.name ? declineWithInspection(declineTool) : tool);
-    const overtime = Math.ceil(lookupTurns * OVERTIME);
-    let lookups = 0, singles = 0, inspectionError = null, memory = null;
-    const state = () => {
-      const held = heldSource(reads);
-      return roleSourceState({ role, context, skillContext, packet: sourcePacket(reads, {}, EXPERIMENT_SOURCE_LIMITS.workingSetBytes),
-        held, lookupRule: selfRead ? SESSION_ROUTE_FILE_LOOKUP_RULE : SESSION_ROUTE_LOOKUP_RULE, remaining: lookupTurns - lookups, singles, open: lookupTurns - lookups > -overtime, skillState: skillSession?.context(), overtime });
-    };
+    // The single request's allowance in lookup turns, counted here in rounds: the lookups one reply makes together.
+    const allowed = lookupTurns, overtime = Math.ceil(allowed * OVERTIME), rounds = lookupRounds(() => this.clock());
+    let inspectionError = null, memory = null;
+    const state = () => roleSourceState({ role, context, skillContext, packet: sourcePacket(reads, {}, EXPERIMENT_SOURCE_LIMITS.workingSetBytes),
+      held: sessionHeldSource(reads), lookupRule: selfRead ? SESSION_ROUTE_FILE_LOOKUP_RULE : SESSION_ROUTE_LOOKUP_RULE, remaining: allowed - rounds.counted,
+      open: allowed - rounds.counted > -overtime, skillState: skillSession?.context(), overtime, session: true });
     // A lookup runs, then is counted and recorded only once its result is delivered (`deliver`): a call the
-    // provider stopped waiting for is neither counted nor remembered. Runs not yet delivered hold a place in
-    // the allowance, so calls made side by side cannot pass it together.
-    let reserved = 0;
-    const lookup = async (name, args) => {
-      const open = lookupTurns - lookups - reserved;
-      if (open <= -overtime) throw new Error(lookupStanding(role, { remaining: open, singles, overtime }).source_limit);
-      runner.check(record, signal);
+    // provider stopped waiting for is neither counted nor remembered. A round not yet delivered holds a place
+    // in the allowance, so rounds started side by side cannot pass it together; a lookup joining a round
+    // takes no further place.
+    const lookup = async (name, args, waiting) => {
+      const place = rounds.start(taken => {
+        if (allowed - taken <= -overtime) throw new Error(lookupStanding(role, { remaining: allowed - taken, overtime }).source_limit);
+      }, waiting);
+      try { runner.check(record, signal); } catch (error) { place.abandon(); throw error; }
       const call = { name, arguments: args }, extraTool = extra.find(item => item.tool.name === name);
-      reserved++;
-      let result, view = null, batch = null, failedView = null;
+      let result, view = null, failedView = null;
       try {
         if (skillTools.some(tool => tool.name === name)) view = await skillSession.execute(call, signal);
-        else if (name === batchTool.name) batch = await runner.lookupBatch(record, args, accepted, candidate, signal, reads, extra.length || selfRead ? batchable : []);
         else if (extraTool?.image) view = await extraTool.run(args);
         else if (extraTool) result = await extraTool.run(args);
         else if ([readTool.name, searchTool.name].includes(name)) result = await runner.lookup(record, call, accepted, candidate, signal, reads);
         else if (name === EXPERIMENT_CORPUS_CASES_TOOL.name) result = corpusInspectionCases(evaluation, args);
         else view = await corpus.find(item => item.tool.name === name).run(args);
       } catch (error) {
-        if (signal.aborted || FATAL.includes(error.code)) { reserved--; throw error; }
+        if (signal.aborted || FATAL.includes(error.code)) { place.abandon(); throw error; }
         result = { error: error.message };
         if (extraTool?.image || args.format === 'image' || name === 'image.transform') failedView = { operation: name, detail: String(error.message).slice(0, 300), last: String(error.message).slice(0, 200) };
       }
-      runner.check(record, signal);
-      let settled = false;
-      const release = () => { if (settled) return false; settled = true; reserved--; return true; };
+      try { runner.check(record, signal); } catch (error) { place.abandon(); throw error; }
       const deliver = () => {
-        release(); lookups++;
-        singles = [readTool.name, searchTool.name].includes(name) ? singles + 1 : 0;
-        recordLookupTurn(record, role, call, batchTool.name);
-        if (batch) {
-          record.last_lookup = lookupDiagnostic(role, lookups, lookupTurns, call, batch); runner.save(record);
-          for (const item of batch.items) rememberSourceRead(reads, { tool: item.action, request: item.request, batch_index: item.index,
-            ...(item.request_omitted ? { request_omitted: true } : {}), ...(item.error ? { error: item.error } : item.result) });
-          rememberThreadSource(memory, reads.entries);
-          return { ...batch, ...lookupStanding(role, { remaining: lookupTurns - lookups, singles, overtime }) };
-        }
+        recordLookupRound(record, role, place.deliver());
         let images = [];
         if (view) {
           result = view.result;
@@ -124,15 +116,15 @@ export class ExperimentSessionDecisions {
           record.view_errors = { count: (record.view_errors?.count || 0) + 1, last: failedView.last };
         }
         if (name === readTool.name && typeof result.content === "string") result = actionSummary({ action: readTool.name, result: { tool: name, request: args, ...result } }, EXPERIMENT_SOURCE_LIMITS.contextBytes).result;
-        record.last_lookup = lookupDiagnostic(role, lookups, lookupTurns, call, result); runner.save(record);
+        record.last_lookup = lookupDiagnostic(role, rounds.counted, allowed, call, result); runner.save(record);
         rememberSourceRead(reads, { tool: name, request: args, ...result });
         rememberThreadSource(memory, reads.entries);
-        return withImages({ ...result, ...(inspectionError ? { inspection_error: inspectionError } : {}), ...lookupStanding(role, { remaining: lookupTurns - lookups, singles, overtime }) }, images);
+        return withImages({ ...result, ...(inspectionError ? { inspection_error: inspectionError } : {}), ...lookupStanding(role, { remaining: allowed - rounds.counted, overtime }) }, images);
       };
-      return { deliver, abandon: release };
+      return { deliver, abandon: place.abandon };
     };
     try {
-      return await this.decide(record, role, { route, workspace, finals, lookupTools, lookup, allowance: lookupTurns + overtime, shown,
+      return await this.decide(record, role, { route, workspace, finals, lookupTools, lookup, allowance: allowed + overtime, shown,
         opening: thread => sessionOpening(memory = thread, state()),
         update: (thread, changed) => sessionUpdate(memory = thread, state(), { always: ["source_lookups_remaining"], changed }) }, signal);
     } finally { skillSession?.clear(); }
@@ -142,15 +134,19 @@ export class ExperimentSessionDecisions {
   async idea(record, c, { route, state, take, files, reads, ideaTool, prepareTool, skillTools, skillSession, skills, relics, diagnosed, previous, remember }, signal) {
     const runner = this.runner;
     const workspace = runner.sessionReads(record, "idea") ? runner.sessionWorkspace(record, "idea", record.setup.models.coordinator) : null;
-    const lookupTools = [...(diagnosed ? [] : [readTool, searchTool, batchTool]), ...skillTools, ...(skills.length ? [EXPERIMENT_CORPUS_CASES_TOOL] : []), ...(relics ? [relicsTool, relicTool] : [])];
-    let lookups = 0, reserved = 0, memory = null;
+    // As for source decisions: no batch tool, and source through the granted file tools when there is a workspace.
+    const lookupTools = [...(diagnosed || workspace ? [] : [SESSION_READ_TOOL, searchTool]), ...skillTools, ...(skills.length ? [EXPERIMENT_CORPUS_CASES_TOOL] : []), ...(relics ? [relicsTool, relicTool] : [])];
+    // As for source lookups: the single request's allowance, counted in rounds.
+    const allowed = EXPERIMENT_IDEA_LIMITS.lookups, rounds = lookupRounds(() => this.clock());
+    let memory = null;
     // As for source lookups: run, then count and record only once the result is delivered.
-    const lookup = async (name, args) => {
-      if (lookups + reserved >= EXPERIMENT_IDEA_LIMITS.lookups) throw new Error("Source lookup allowance is exhausted. Delegate deeper source discovery to the editor.");
-      runner.check(record, signal);
+    const lookup = async (name, args, waiting) => {
+      const place = rounds.start(taken => {
+        if (taken >= allowed) throw new Error("Source lookup allowance is exhausted. Delegate deeper source discovery to the editor.");
+      }, waiting);
+      try { runner.check(record, signal); } catch (failure) { place.abandon(); throw failure; }
       const call = { name, arguments: args };
-      reserved++;
-      let result, images = [], items = null, error = null;
+      let result, images = [], error = null;
       try {
         if (skillTools.some(tool => tool.name === name)) {
           const viewed = await skillSession.execute(call, signal); result = viewed.result;
@@ -165,32 +161,28 @@ export class ExperimentSessionDecisions {
           const evaluation = visibleEvaluation(c.plan, runner.service.evaluations[c.plan.evaluation.ref]);
           if (evaluation?.schema !== EXPERIMENT_CORPUS_EVALUATION_SCHEMA) throw Error('This experiment has no corpus resources.');
           result = corpusInspectionCases(evaluation, args);
-        } else if (name === batchTool.name) { result = await runner.lookupBatch(record, args, files, null, signal, reads); items = result.items; }
-        else result = await runner.lookup(record, call, files, null, signal, reads);
+        } else result = await runner.lookup(record, call, files, null, signal, reads);
       }
       catch (failure) {
-        if (signal.aborted || FATAL.includes(failure.code)) { reserved--; throw failure; }
+        if (signal.aborted || FATAL.includes(failure.code)) { place.abandon(); throw failure; }
         error = String(failure.message).slice(0, 1000);
       }
-      let settled = false;
-      const release = () => { if (settled) return false; settled = true; reserved--; return true; };
       const deliver = () => {
-        release(); lookups++;
+        place.deliver();
         if (error) previous = { action: name, arguments: args, error };
         else {
-          if (items) for (const item of items) rememberSourceRead(reads, { tool: item.action, request: item.request, ...(item.error ? { error: item.error } : item.result) });
-          else rememberSourceRead(reads, { tool: name, request: args, ...result });
+          rememberSourceRead(reads, { tool: name, request: args, ...result });
           previous = { action: name, arguments: args, result };
         }
         remember(previous);
         rememberThreadSource(memory, reads.entries);
-        return withImages({ ...(error ? { error } : result), source_lookups_remaining: diagnosed ? 0 : EXPERIMENT_IDEA_LIMITS.lookups - lookups }, images);
+        return withImages({ ...(error ? { error } : result), source_lookups_remaining: diagnosed ? 0 : allowed - rounds.counted }, images);
       };
-      return { deliver, abandon: release };
+      return { deliver, abandon: place.abandon };
     };
-    const full = () => state({ remaining: EXPERIMENT_IDEA_LIMITS.lookups - lookups, notes: "", previous, lookupRule: SESSION_ROUTE_LOOKUP_RULE });
+    const full = () => state({ remaining: allowed - rounds.counted, notes: "", previous, lookupRule: workspace ? SESSION_ROUTE_FILE_LOOKUP_RULE : SESSION_ROUTE_LOOKUP_RULE, session: true });
     try {
-      const final = await this.decide(record, "idea", { route, workspace, finals: [ideaTool, prepareTool], allowance: EXPERIMENT_IDEA_LIMITS.lookups,
+      const final = await this.decide(record, "idea", { route, workspace, finals: [ideaTool, prepareTool], allowance: allowed,
         accept: call => take(call, { check: true }), lookupTools, lookup,
         opening: thread => sessionOpening(memory = thread, full()),
         update: (thread, changed) => sessionUpdate(memory = thread, full(), { always: ["source_lookups_remaining"], changed }) }, signal);
@@ -223,7 +215,7 @@ export class ExperimentSessionDecisions {
       else {
         // A new run starts another provider request; a held one already ran.
         budget();
-        entry = { fingerprint, outcome: lookup(name, args).then(value => ({ value }), error => ({ error })) };
+        entry = { fingerprint, outcome: lookup(name, args, waiting).then(value => ({ value }), error => ({ error })) };
       }
       entry.keys = [fingerprint, ...(callKey ? [callKey] : [])];
       const outcome = await new Promise(resolve => {
@@ -255,8 +247,9 @@ export class ExperimentSessionDecisions {
       return { accepted: true };
     };
     const callerTools = [...declared(finals, true), ...declared(lookupTools.filter(tool => !isFinal(tool.name)))];
-    // A turn's runner tool calls, refused and invalid ones included, are bounded: its lookups and a few more.
-    const turn = { route, workspace, callerTools, handler, isFinal, ended: () => !!final, ceiling: allowance + SESSION_SPARE_CALLS, opening };
+    // A turn's runner tool calls, refused and invalid ones included, are bounded: what its lookup rounds may
+    // carry, and a few more.
+    const turn = { route, workspace, callerTools, handler, isFinal, ended: () => !!final, ceiling: sessionCallCeiling(allowance), opening };
     const correction = `Your response did not request a valid tool: Expected one runner tool request. Return exactly one request using one of: ${finals.map(tool => tool.name).join(", ")}. Match its declared argument schema. Do not claim execution or give a final answer.`;
     await this.turn(record, role, { ...turn, update, images: shown }, signal);
     if (final) return final;

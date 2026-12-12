@@ -5,6 +5,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 
+import { BINARY_NAMES } from "../../../catalog/binary.js";
 import {
   defaultNativeBinRoot,
   nativeArtifactVersionRoot,
@@ -52,6 +53,25 @@ export function readNativeArtifactSelectionSync({
       try { fs.closeSync(descriptor); } catch { /* best effort */ }
     }
   }
+}
+
+/**
+ * The issued version each binary's marker selects, for the binaries that have
+ * one, in catalog order.
+ * @param {{ binRoot?: string, names?: readonly string[] }} [args]
+ * @returns {Record<string, string>}
+ */
+export function nativeArtifactSelectionsSync({
+  binRoot = process.env.POSSE_NATIVE_BIN_ROOT || defaultNativeBinRoot(),
+  names = BINARY_NAMES,
+} = {}) {
+  /** @type {Record<string, string>} */
+  const selections = {};
+  for (const name of names) {
+    const selection = readNativeArtifactSelectionSync({ binRoot, name });
+    if (selection) selections[name] = selection.version;
+  }
+  return selections;
 }
 
 /**

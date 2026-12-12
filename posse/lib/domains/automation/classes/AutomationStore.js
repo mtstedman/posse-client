@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { demand } from "../functions/policy.js";
+import { AUTOMATION_STANDING_WORK_KINDS } from "../../../catalog/custom-tools.js";
 
 // One private store belongs to the headless owner, never to a repository queue.
 export class AutomationStore {
@@ -32,6 +33,13 @@ export class AutomationStore {
   list(kind) { return this.db.prepare("SELECT value FROM automation_objects WHERE kind=? ORDER BY id").all(kind).map(row => JSON.parse(row.value)); }
   put(kind, id, value) { this.db.prepare("INSERT INTO automation_objects VALUES(?,?,?) ON CONFLICT(kind,id) DO UPDATE SET value=excluded.value").run(kind, id, JSON.stringify(value)); return value; }
   remove(kind, id) { this.db.prepare("DELETE FROM automation_objects WHERE kind=? AND id=?").run(kind, id); }
+  // Whether any enabled schedule, agent schedule or registered client exists.
+  // One indexed probe, cheap enough for an idle poll.
+  hasStandingWork() {
+    const kinds = AUTOMATION_STANDING_WORK_KINDS.map(() => "?").join(",");
+    return Boolean(this.db.prepare(`SELECT 1 FROM automation_objects WHERE kind IN (${kinds}) AND json_extract(value,'$.enabled')=1 LIMIT 1`)
+      .get(...AUTOMATION_STANDING_WORK_KINDS));
+  }
   registeredReceipt(key) { const row = this.db.prepare("SELECT value FROM registered_agent_receipts WHERE key=?").get(key); return row ? JSON.parse(row.value) : null; }
   putRegisteredReceipt(key, receipt) {
     this.db.prepare("INSERT INTO registered_agent_receipts(key,session_id,value) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,session_id=excluded.session_id")

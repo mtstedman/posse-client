@@ -11,7 +11,22 @@ export const AUTOMATION_SUPERVISOR_ENTRY = fileURLToPath(new URL("./automation-s
 export function automationDataDir() {
   const configured = String(process.env.POSSE_AUTOMATION_DATA_DIR || "").trim();
   if (configured) return path.resolve(configured);
+  return defaultAutomationDataDir();
+}
+
+// The user's own data directory, beside the account settings; any other one
+// (POSSE_AUTOMATION_DATA_DIR) is private to whoever pointed there.
+export function defaultAutomationDataDir() {
   return path.dirname(getAccountSettingsPathForDisplay());
+}
+
+export function isDefaultAutomationDataDir(directory) {
+  const canonical = value => {
+    let resolved = path.resolve(value);
+    try { resolved = fs.realpathSync(resolved); } catch {}
+    return process.platform === "win32" || process.platform === "darwin" ? resolved.toLowerCase() : resolved;
+  };
+  return canonical(directory) === canonical(defaultAutomationDataDir());
 }
 
 export function automationDbPath() {

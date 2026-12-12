@@ -1,9 +1,24 @@
 import { AutomationOwner } from "../classes/AutomationOwner.js";
-import { AutomationOwnerClient, ensureAutomationOwner } from "../classes/AutomationOwnerClient.js";
+import { AutomationOwnerClient, ensureAutomationOwner, stopAutomationOwner } from "../classes/AutomationOwnerClient.js";
 import { AutomationServiceManager } from "../classes/AutomationServiceManager.js";
-import { AUTOMATION_RUN_RECONCILE_RESOLUTIONS } from "../../../catalog/custom-tools.js";
+import { AUTOMATION_OWNER_LAUNCH, AUTOMATION_RUN_RECONCILE_RESOLUTIONS } from "../../../catalog/custom-tools.js";
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
+// An owner told to stop interrupts its runs and releases the dispatcher lease
+// before it exits.
+const STOP_TIMEOUT_MS = 15_000;
+
+export const AUTOMATION_STOP_USAGE = `Usage:
+  posse automation stop [--force]
+      Stop the automation owner serving this environment's data directory
+      (POSSE_AUTOMATION_DATA_DIR, else the per-user default) together with
+      its supervisor, so it is not started again. Never starts an owner.
+      Exits 0 once the owner has stopped, or when none is running; a later
+      automation command starts a fresh owner, which recovers its state.
+      Refuses, exiting non-zero, while the owner has runs in progress or
+      when it was started by the automation service (stop that with
+      \`posse automation service remove\` or the service manager).
+      --force  stop it anyway, interrupting runs in progress.`;
 
 // Help for `posse automation run`; the definitions match
 // AutomationService.reconcileRun.
@@ -36,6 +51,40 @@ export function parseRunCommand(args) {
   return { operation: "run.reconcile", args: { id: ids[0], resolution: resolutions[0] } };
 }
 
+// `posse automation stop …` arguments.
+export function parseStopCommand(args) {
+  const flags = args.map(String);
+  if (flags.some(flag => ["help", "--help"].includes(flag))) return { help: true };
+  if (flags.some(flag => flag !== "--force")) throw Object.assign(new Error(AUTOMATION_STOP_USAGE), { code: "invalid_request" });
+  return { force: flags.length > 0 };
+}
+
+// Stops the owner that answers on this environment's socket, identified by
+// its health response; stopAutomationOwner signals the supervisor first.
+export async function stopRunningAutomationOwner({ force = false } = {}, {
+  client = new AutomationOwnerClient({ timeoutMs: 1000 }), stop = stopAutomationOwner, timeoutMs = STOP_TIMEOUT_MS,
+} = {}) {
+  const socket = client.socketPath;
+  let health;
+  try {
+    health = await client.health();
+  } catch (error) {
+    if (["ENOENT", "ECONNREFUSED"].includes(error?.code)) return { stopped: false, running: false, socket };
+    throw Object.assign(new Error(`The automation owner on ${socket} did not answer a health request (${error?.code || error?.message || error}), so it cannot be identified to stop`), { code: "owner_unavailable" });
+  }
+  const owner = { pid: health?.pid ?? null, supervisor_pid: health?.supervisor_pid ?? null, launch: health?.launch ?? null, active_runs: Number(health?.active_runs) || 0 };
+  if (!force && owner.active_runs > 0) {
+    throw Object.assign(new Error(`The automation owner (pid ${owner.pid}) has ${owner.active_runs} run(s) in progress; let them finish, or rerun with --force to interrupt them`), { code: "owner_busy" });
+  }
+  if (!force && owner.launch === AUTOMATION_OWNER_LAUNCH.SERVICE) {
+    throw Object.assign(new Error(`The automation owner (pid ${owner.pid}) was started by the automation service; stop the service with \`posse automation service remove\` or its service manager, or rerun with --force`), { code: "service_managed" });
+  }
+  if (!await stop(health, { timeoutMs })) {
+    throw Object.assign(new Error(`The automation owner (pid ${owner.pid}, supervisor ${owner.supervisor_pid ?? "none"}) did not stop within ${Math.round(timeoutMs / 1000)}s`), { code: "owner_stop_failed" });
+  }
+  return { stopped: true, running: false, socket, ...owner };
+}
+
 export async function runAutomationCli(argv = process.argv.slice(3)) {
   const command = String(argv[0] || "health").trim().toLowerCase();
   if (command === "owner") return runOwnerForeground();
@@ -48,6 +97,11 @@ export async function runAutomationCli(argv = process.argv.slice(3)) {
     throw Object.assign(new Error(`Unknown automation service action: ${action}`), { code: "invalid_request" });
   }
   if (command === "ensure") return printJson(await ensureAutomationOwner());
+  if (command === "stop") {
+    const parsed = parseStopCommand(argv.slice(1));
+    if (parsed.help) { process.stdout.write(`${AUTOMATION_STOP_USAGE}\n`); return null; }
+    return printJson(await stopRunningAutomationOwner(parsed));
+  }
   if (command === "run") {
     const parsed = parseRunCommand(argv.slice(1));
     if (parsed.help) { process.stdout.write(`${AUTOMATION_RUN_USAGE}\n`); return null; }

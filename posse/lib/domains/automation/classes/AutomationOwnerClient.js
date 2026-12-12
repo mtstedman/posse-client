@@ -1,10 +1,12 @@
 import fs from "node:fs";
 import net from "node:net";
 import { spawn } from "node:child_process";
-import { AUTOMATION_SUPERVISOR_ENTRY, automationDataDir, automationSocketPath, ensureAutomationOperatorToken } from "../functions/paths.js";
+import { AUTOMATION_SUPERVISOR_ENTRY, automationDataDir, automationSocketPath, ensureAutomationOperatorToken, isDefaultAutomationDataDir } from "../functions/paths.js";
 import { automationBuildIdentity, automationOwnerDecision, automationOwnerEnv } from "../functions/owner-identity.js";
 
-import { AUTOMATION_MAX_RESPONSE_BYTES, AUTOMATION_OWNER_LAUNCH, AUTOMATION_SUPERVISOR_AD_HOC_ARG } from "../../../catalog/custom-tools.js";
+import {
+  AUTOMATION_MAX_RESPONSE_BYTES, AUTOMATION_OWNER_LAUNCH, AUTOMATION_PRIVATE_OWNER_IDLE_EXIT_SECONDS, AUTOMATION_SUPERVISOR_AD_HOC_ARG,
+} from "../../../catalog/custom-tools.js";
 
 const DEFAULT_TIMEOUT_MS = 5000;
 const OWNER_STOP_TIMEOUT_MS = 3000;
@@ -60,7 +62,14 @@ export function ensureAutomationOwner(options = {}) {
   return pendingEnsure;
 }
 
-async function ensureOwner({ timeoutMs = 3000, health: observed = undefined, warn = defaultWarn } = {}) {
+async function ensureOwner({ timeoutMs = 3000, health: observed = undefined, warn = defaultWarn, refreshNative = startNativeRefresh } = {}) {
+  // Agent commands, Bossy and tools pass through here and never boot `posse
+  // run`, whose start refreshes the issued native binaries. Start the same
+  // refresh in the background when one is due; it never delays this call.
+  // Once it has updated the installation's selection, the build identity
+  // below differs from an owner started earlier, which is then replaced
+  // when idle like an owner of other code.
+  try { await refreshNative({ warn }); } catch { /* the installed binaries keep serving */ }
   const client = new AutomationOwnerClient({ timeoutMs: 300 });
   let health = observed;
   if (health === undefined) { try { health = await client.health(); } catch { health = null; } }
@@ -92,6 +101,12 @@ async function ensureOwner({ timeoutMs = 3000, health: observed = undefined, war
   throw Object.assign(new Error("Automation owner did not become ready"), { code: "owner_unavailable" });
 }
 
+// Imported lazily: the supervisor loads this module and never refreshes.
+async function startNativeRefresh({ warn }) {
+  const { startNativeRefreshIfDue } = await import("../../../shared/native/functions/background-refresh.js");
+  return startNativeRefreshIfDue({ warn });
+}
+
 // Whether a Posse startup service definition is installed for this user
 // (AutomationServiceManager's notion of "installed"). Imported lazily: the
 // manager depends on this module.
@@ -104,16 +119,20 @@ async function automationServiceInstalled() {
   }
 }
 
+// The supervisor runs detached, beyond the caller's process group, so it
+// outlives the client that started it. An owner for a private data directory
+// therefore idles out on its own (see startIdleExit).
 function spawnAdHocSupervisor() {
   const dataDir = automationDataDir();
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const testOwned = Boolean(process.env.NODE_TEST_CONTEXT);
+  const idleExitSeconds = isDefaultAutomationDataDir(dataDir) ? null : AUTOMATION_PRIVATE_OWNER_IDLE_EXIT_SECONDS;
   const child = spawn(process.execPath, [AUTOMATION_SUPERVISOR_ENTRY, AUTOMATION_SUPERVISOR_AD_HOC_ARG], {
     cwd: dataDir,
     detached: !testOwned,
     stdio: "ignore",
     windowsHide: true,
-    env: automationOwnerEnv(process.env, { dataDir }),
+    env: automationOwnerEnv(process.env, { dataDir, idleExitSeconds }),
   });
   child.once("error", () => {});
   if (testOwned) {
@@ -171,7 +190,8 @@ function warnOnce(warn, reason, health, build) {
 }
 function describeBuild(build) {
   if (!build) return "unknown build";
-  return `version ${build.package_version || "unknown"}, commit ${String(build.commit || "unknown").slice(0, 12)}, entry ${build.entry || "unknown"}${build.source ? `, source edited ${new Date(build.source).toISOString()}` : ""}`;
+  const native = build.native && typeof build.native === "object" ? Object.entries(build.native).map(([name, version]) => `${name} ${version}`).join(", ") : "";
+  return `version ${build.package_version || "unknown"}, commit ${String(build.commit || "unknown").slice(0, 12)}, entry ${build.entry || "unknown"}${build.source ? `, source edited ${new Date(build.source).toISOString()}` : ""}${native ? `, native ${native}` : ""}`;
 }
 function defaultWarn(message) { console.warn(message); }
 

@@ -101,8 +101,10 @@ export function callerToolNamesProblem(names) {
 
 /**
  * Validate a caller's declarations once, at mint. Two names that normalize to
- * the same provider name are refused rather than silently merged.
- * @param {Array<{ name: string, description?: string, parameters?: Record<string, any>, terminal?: boolean }>} tools
+ * the same provider name are refused rather than silently merged. A tool
+ * declared `readOnly` is listed with MCP's readOnlyHint, which lets a client
+ * such as Claude Code run several of its calls side by side.
+ * @param {Array<{ name: string, description?: string, parameters?: Record<string, any>, terminal?: boolean, readOnly?: boolean }>} tools
  */
 export function prepareCallerTools(tools = []) {
   if (!Array.isArray(tools)) throw callerToolError("callerTools must be a list");
@@ -125,6 +127,7 @@ export function prepareCallerTools(tools = []) {
       id, name, description,
       inputSchema: JSON.parse(JSON.stringify(parameters)),
       terminal: tool?.terminal === true,
+      ...(tool?.readOnly === true ? { readOnly: true } : {}),
     }));
   }
   return [...prepared.values()];

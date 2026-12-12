@@ -56,6 +56,14 @@ export const AUTOMATION_OWNER_ENV_DROP_KEYS = Object.freeze([
   "POSSE_PROJECT_DIR", "POSSE_AUTOMATION_SUPERVISOR_PID", "POSSE_AUTOMATION_LAUNCH",
   "PWD", "OLDPWD", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX",
 ]);
+// An ad-hoc owner for a data directory other than the user's default serves
+// the one caller that pointed there (a harness, smoke run or agent probe), so
+// it stops after this long idle. A POSSE_AUTOMATION_IDLE_EXIT_SECONDS value
+// the caller sets wins; 0 keeps the owner up.
+export const AUTOMATION_PRIVATE_OWNER_IDLE_EXIT_SECONDS = 900;
+// Stored automation objects that, while enabled, are standing work: an owner
+// holding one must stay up to fire or serve it even with nothing running.
+export const AUTOMATION_STANDING_WORK_KINDS = Object.freeze(["schedules", "agent_schedules", "registered_clients"]);
 
 // Operator-authored script tools: a manifest plus an entry script in
 // <automation data dir>/tools/<name>/. The owner runs them with validated JSON

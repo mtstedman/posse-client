@@ -36,7 +36,7 @@ function gateError(code, message) {
  * @property {{ tools?: Iterable<string>, atlas?: Iterable<string> } | null} [operatorDisabledTools]
  * @property {any} [owner]
  * @property {Record<string, any>} [ownerSession]
- * @property {ReadonlyArray<{ id: string, name: string, description: string, inputSchema: Record<string, any>, terminal: boolean }>} [callerTools]
+ * @property {ReadonlyArray<{ id: string, name: string, description: string, inputSchema: Record<string, any>, terminal: boolean, readOnly?: boolean }>} [callerTools]
  * @property {number | null} [callerToolTimeoutMs]
  */
 
@@ -315,7 +315,8 @@ export class McpGate {
     const listed = new Set(tools.map((tool) => tool?.name));
     return { ...message, result: { ...message.result, tools: [...tools, ...[...callerTools.values()]
       .filter((tool) => !listed.has(tool.id))
-      .map((tool) => ({ name: tool.id, description: tool.description, inputSchema: JSON.parse(JSON.stringify(tool.inputSchema)) }))] } };
+      .map((tool) => ({ name: tool.id, description: tool.description, inputSchema: JSON.parse(JSON.stringify(tool.inputSchema)),
+        ...(tool.readOnly ? { annotations: { readOnlyHint: true } } : {}) }))] } };
   }
 
   /** @param {{ role?: string, providerName?: string | null, coordinationChild?: boolean | null }} [request] */

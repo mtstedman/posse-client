@@ -28,9 +28,12 @@ export const EXPERIMENT_RUNNER_AGENT_ROLES = Object.freeze({
   proctor: EXPERIMENT_AGENT_ROLES.PROCTOR,
 });
 
-// The local ceiling mirrors Remote's: Node may narrow this, never widen it.
+// The local ceiling mirrors Remote's: Node may narrow this, never widen it. No experiment role has an
+// operator live channel to acknowledge, and none reads git history: the roles Posse runs read a prepared
+// snapshot that is no repository. (Remote also grants git history to experiment-integration, which Posse
+// does not run as an agent.)
 export const EXPERIMENT_AGENT_READ_TOOLS = Object.freeze([
-  "ack_operator_feedback", "read", "search", "git_history", "inspect_file",
+  "read", "search", "inspect_file",
 ]);
 
 export function isExperimentAgentRole(value) {

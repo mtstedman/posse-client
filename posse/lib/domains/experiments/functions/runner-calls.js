@@ -22,6 +22,15 @@ export function recordLookupTurn(record, role, call, batchName) {
   const batch = call.name === batchName, operations = batch ? call.arguments?.requests?.length || 0 : 0;
   record.lookup_turns = { ...all, [role]: { turns: mine.turns + 1, batches: mine.batches + (batch ? 1 : 0), batched_operations: mine.batched_operations + operations, singles: mine.singles + (batch ? 0 : 1) } };
 }
+// A session lookup delivered as the `delivered`th of its round (the lookups one reply made together): the
+// round's first is a turn and a single, its second makes it a batch of two, and each later one adds to it.
+export function recordLookupRound(record, role, delivered) {
+  const all = record.lookup_turns || {}, mine = all[role] || { turns: 0, batches: 0, batched_operations: 0, singles: 0 };
+  const next = delivered === 1 ? { turns: mine.turns + 1, singles: mine.singles + 1 }
+    : delivered === 2 ? { singles: mine.singles - 1, batches: mine.batches + 1, batched_operations: mine.batched_operations + 2 }
+    : { batched_operations: mine.batched_operations + 1 };
+  record.lookup_turns = { ...all, [role]: { ...mine, ...next } };
+}
 
 // A session turn's usage priced the way the dispatch boundary prices a decision's.
 export function pricedStats(route, stats = {}) {

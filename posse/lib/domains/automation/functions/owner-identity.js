@@ -29,10 +29,24 @@ function sourceStamp(entry) {
 }
 
 // Build identity of the code this process runs (or would spawn) as the
-// per-user automation owner. Computed once per process: the owner reports the
-// identity it started with, a client compares it with its own. Provenance is
-// imported lazily so the supervisor's small module graph stays unchanged.
-export function automationBuildIdentity() {
+// per-user automation owner. The owner reports the identity it started with,
+// a client compares it with its own. The code part is computed once per
+// process; the native part is the issued binary versions the installation
+// currently selects, so a client that sees a newer selection (after a
+// refresh) replaces an idle owner still on the binaries it started with.
+// Provenance and selections are imported lazily so the supervisor's small
+// module graph stays unchanged.
+export async function automationBuildIdentity() {
+  const code = await automationCodeIdentity();
+  let native = null;
+  try {
+    const { nativeArtifactSelectionsSync } = await import("../../../shared/native/functions/artifact-selection.js");
+    native = nativeArtifactSelectionsSync();
+  } catch {}
+  return Object.freeze({ ...code, native });
+}
+
+function automationCodeIdentity() {
   processBuild ||= (async () => {
     let provenance = {};
     try {
@@ -53,9 +67,16 @@ export function automationBuildIdentity() {
 
 export function sameAutomationBuild(left, right) {
   if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
-  // Owners that predate the source stamp report none; they are compared on the older fields alone.
+  // Owners that predate the source stamp or the native selection report
+  // none; they are compared on the older fields alone.
   const fields = left.source != null && right.source != null ? ["package_version", "commit", "entry", "source"] : ["package_version", "commit", "entry"];
-  return fields.every(field => (left[field] ?? null) === (right[field] ?? null));
+  if (!fields.every(field => (left[field] ?? null) === (right[field] ?? null))) return false;
+  return left.native == null || right.native == null || nativeKey(left.native) === nativeKey(right.native);
+}
+
+function nativeKey(native) {
+  if (!native || typeof native !== "object") return "";
+  return Object.keys(native).sort().map(name => `${name}@${native[name]}`).join(",");
 }
 
 export function automationOwnerLaunch(env = process.env) {
@@ -95,8 +116,10 @@ export function automationOwnerDecision(health, build, { entryExists = true, liv
 
 // Environment for an ad-hoc supervisor/owner: the caller's environment minus
 // per-run/per-project state, with the automation data directory pinned so the
-// owner resolves the same socket and database as the caller.
-export function automationOwnerEnv(env = process.env, { dataDir, platform = process.platform } = {}) {
+// owner resolves the same socket and database as the caller. idleExitSeconds,
+// given for a private data directory, becomes the owner's idle exit unless
+// the caller set POSSE_AUTOMATION_IDLE_EXIT_SECONDS itself.
+export function automationOwnerEnv(env = process.env, { dataDir, platform = process.platform, idleExitSeconds = null } = {}) {
   const pinned = new Set(["POSSE_AUTOMATION_DATA_DIR", ...AUTOMATION_OWNER_ENV_DROP_KEYS]);
   const result = {};
   for (const [key, value] of Object.entries(env || {})) {
@@ -108,6 +131,13 @@ export function automationOwnerEnv(env = process.env, { dataDir, platform = proc
   if (dataDir) {
     result.POSSE_AUTOMATION_DATA_DIR = dataDir;
     if (platform !== "win32") result.PWD = dataDir;
+  }
+  if (idleExitSeconds) {
+    const keys = Object.keys(result).filter(key => (platform === "win32" ? key.toUpperCase() : key) === "POSSE_AUTOMATION_IDLE_EXIT_SECONDS");
+    if (!keys.some(key => String(result[key]).trim())) {
+      for (const key of keys) delete result[key];
+      result.POSSE_AUTOMATION_IDLE_EXIT_SECONDS = String(idleExitSeconds);
+    }
   }
   return result;
 }
