@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { buildDisabledAtlasAttachment, buildAtlasMcpServerConfig, getAtlasIntegrationConfig, resolveAtlasExecutionAttachment } from "../../../integrations/functions/atlas.js";
 import { buildDeterministicReadMcpServerConfigAsync, roleUsesDeterministicReadMcp, releaseDeterministicMcpServerSession } from "../../../integrations/functions/deterministic-mcp.js";
 import { prepareCodexNativeAttachment } from "./native-dispatch.js";
+import { EXPERIMENT_AGENT_ROLES } from "../../../../catalog/experiment-roles.js";
 
 export const CODEX_RESEARCH_BASE_INSTRUCTIONS_PATH = fileURLToPath(
   new URL("./research-base-instructions.md", import.meta.url),
@@ -11,12 +12,24 @@ export const CODEX_RESEARCH_BASE_INSTRUCTIONS_PATH = fileURLToPath(
 export const CODEX_DEV_BASE_INSTRUCTIONS_PATH = fileURLToPath(
   new URL("./dev-base-instructions.md", import.meta.url),
 );
+export const CODEX_EXPERIMENT_BASE_INSTRUCTIONS_PATH = fileURLToPath(
+  new URL("./experiment-base-instructions.md", import.meta.url),
+);
+export const CODEX_AGENT_BASE_INSTRUCTIONS_PATH = fileURLToPath(
+  new URL("./agent-base-instructions.md", import.meta.url),
+);
 
 // A role with a short Codex base-instruction file gets it in place of Codex's
 // default base instructions; every other role passes null and keeps the default.
 const CODEX_BASE_INSTRUCTIONS_PATH_BY_ROLE = Object.freeze({
   researcher: CODEX_RESEARCH_BASE_INSTRUCTIONS_PATH,
   dev: CODEX_DEV_BASE_INSTRUCTIONS_PATH,
+  // Role sessions: experiment roles (ExperimentRoleSessions) and Posse agents (AgentRuntime).
+  [EXPERIMENT_AGENT_ROLES.IDEA]: CODEX_EXPERIMENT_BASE_INSTRUCTIONS_PATH,
+  [EXPERIMENT_AGENT_ROLES.WRITER]: CODEX_EXPERIMENT_BASE_INSTRUCTIONS_PATH,
+  [EXPERIMENT_AGENT_ROLES.ASSESSOR]: CODEX_EXPERIMENT_BASE_INSTRUCTIONS_PATH,
+  [EXPERIMENT_AGENT_ROLES.DIAGNOSTIC]: CODEX_EXPERIMENT_BASE_INSTRUCTIONS_PATH,
+  agent: CODEX_AGENT_BASE_INSTRUCTIONS_PATH,
 });
 
 export function codexBaseInstructionsForRole(role) {

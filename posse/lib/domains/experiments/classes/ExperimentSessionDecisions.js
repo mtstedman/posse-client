@@ -2,7 +2,7 @@
 // the role's final tools are served on the role's gate and fixed for the session; the decision is one
 // provider turn, ended by a final tool. A lookup is counted, nudged or refused when it is called, and its
 // result is the new information: the role's state is not rebuilt and sent again.
-import { AGENT_DISPATCH_PROTOCOL } from "../../../catalog/agent.js";
+import { AGENT_DISPATCH_PROTOCOL, AGENT_INPUT_IMAGES } from "../../../catalog/agent.js";
 import { EXPERIMENT_CORPUS_CASES_TOOL } from '../../../catalog/experiment-inspection.js';
 import { EXPERIMENT_DIAGNOSTIC_ROLE as DIAGNOSTIC } from "../../../catalog/experiments.js";
 import { EXPERIMENT_READ_TOOL as readTool, EXPERIMENT_SEARCH_TOOL as searchTool, EXPERIMENT_DIAGNOSIS_TOOL as diagnosisTool, EXPERIMENT_DECLINE_TOOL as declineTool,
@@ -18,6 +18,7 @@ import { listRelics } from '../functions/relic-view.js';
 import { EXPERIMENT_CORPUS_EVALUATION_SCHEMA } from '../../../catalog/experiment-corpus.js';
 import { actionSummary, recordContextUsage, rememberSourceRead, sourcePacket, lookupDiagnostic } from "../functions/agent-context.js";
 import { recordExperimentPrompt } from '../functions/prompt-log.js';
+import { inlineImageAccepted } from '../functions/visual-evidence.js';
 import { roleSourceState, lookupStanding, diagnosisWithViews, declineWithInspection, sessionOpening, sessionUpdate, rememberThreadSource, SESSION_TURN_SECONDS, SESSION_CALLS_EXHAUSTED, SESSION_HELD_CALLS, SESSION_ROUTE_LOOKUP_RULE, SESSION_ROUTE_FILE_LOOKUP_RULE, SESSION_READ_TOOL, sessionSystemPrompt,
   sessionHeldSource, lookupRounds, sessionCallCeiling } from '../functions/role-sessions.js';
 import { FATAL, SESSION_RULE, usageKnown, recordSessionTools, recordLookupRound, pricedStats } from '../functions/runner-calls.js';
@@ -45,12 +46,15 @@ const reported = (route, progress) => {
   return used;
 };
 
+// What a posse-remote older than 0.1.81 answers to pictures on a role session.
+const PICTURES_REFUSED = /inline images require a fresh supported agent decision/;
+
 export class ExperimentSessionDecisions {
   // `clock`: milliseconds, for telling the lookups of one reply from the next (lookupRounds).
   constructor(runner, { clock = () => performance.now() } = {}) { this.runner = runner; this.clock = clock; }
-  // Remote's dispatcher takes attached pictures only on a fresh request that issues no runner tools. A
-  // session turn always issues them, so a decision with attached pictures goes out as a single request.
-  carries(images = []) { return !images?.length; }
+  // Pictures the harness attaches to a decision ride on the provider's own input (the Codex CLI takes them on
+  // a fresh or resumed thread); a provider that takes none decides that one as a single request.
+  carries(route, images = []) { return !images?.length || (AGENT_INPUT_IMAGES.providers.includes(route.provider) && images.every(inlineImageAccepted)); }
 
   /** A writer, assessor or diagnostic decision. Returns the final call, like sourceDecision. */
   async source(record, role, { route, context, finalTools, accepted, candidate, reads, lookupTurns = EXPERIMENT_SOURCE_LIMITS.lookupTurns, extra = [], shown = [], inspected = [] }, signal) {
@@ -167,7 +171,7 @@ export class ExperimentSessionDecisions {
         error = String(failure.message).slice(0, 1000);
       }
       const deliver = () => {
-        place.deliver();
+        recordLookupRound(record, "idea", place.deliver());
         if (error) previous = { action: name, arguments: args, error };
         else {
           rememberSourceRead(reads, { tool: name, request: args, ...result });
@@ -175,7 +179,7 @@ export class ExperimentSessionDecisions {
         }
         remember(previous);
         rememberThreadSource(memory, reads.entries);
-        return withImages({ ...(error ? { error } : result), source_lookups_remaining: diagnosed ? 0 : allowed - rounds.counted }, images);
+        return withImages({ ...(error ? { error } : result), source_lookups_remaining: allowed - rounds.counted }, images);
       };
       return { deliver, abandon: place.abandon };
     };
@@ -327,6 +331,11 @@ export class ExperimentSessionDecisions {
       slow();
       // Nothing was sent: the decision goes out as a single request instead, counted there.
       if (error.sessionUnavailable) { record.usage.model_calls--; runner.save(record); throw error; }
+      // A posse-remote older than 0.1.81 refuses pictures on a role session before anything is sent: this
+      // decision goes out as a single request, and the route stays on.
+      if (images.length && PICTURES_REFUSED.test(String(error?.message || ""))) {
+        record.usage.model_calls--; runner.save(record); throw Object.assign(error, { sessionUnavailable: true, picturesRefused: true });
+      }
       if (failure) {
         // The turn was ended here (a limit, a stop, too many calls): what it used is still charged.
         try { account(settled(error.stats)); } catch { /* The step's own failure is the one reported. */ }
