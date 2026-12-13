@@ -19,15 +19,42 @@ const STYLE_ASSET_ANCHOR_EXTS = new Set([".css", ".scss", ".sass", ".less"]);
 const PAGE_ASSET_ANCHOR_EXTS = new Set([".html", ".htm", ".php"]);
 const RELATIVE_WEB_ASSET_RE = /^(?:\.\.?\/|assets\/|img\/)/i;
 
+// A list item line: "- data.json", "* hero.png", "2. frame.webp".
+const LIST_ITEM_LINE_RE = /^[ \t]*(?:[-*\u2022]|\d+[.)])[ \t]+\S/;
+const LIST_CLAUSE_MAX_CHARS = 2000;
+
+// The list a clause introduces: "Download these files:" followed by item
+// lines. Returns the item lines' text, or "" when the clause does not end in
+// a colon or no list follows it.
+function introducedList(text, clauseEnd) {
+  if (!/:[ \t]*$/.test(text.slice(0, clauseEnd))) return "";
+  const lines = text.slice(clauseEnd, clauseEnd + LIST_CLAUSE_MAX_CHARS).split(/\r?\n/);
+  const items = [];
+  for (const line of lines.slice(1)) {
+    if (!line.trim()) {
+      if (items.length > 0) break;
+      continue;
+    }
+    if (!LIST_ITEM_LINE_RE.test(line)) break;
+    items.push(line);
+  }
+  return items.join("\n");
+}
+
 // True when a clause led by one of the verbs names an image. stopRe ends the
 // clause early, so "fetch the data and generate hero.png" does not read as
-// fetching the image.
-function hasVerbClauseNamingImage(text, verbRe, { stopRe = null } = {}) {
+// fetching the image. With withList, the clause also covers the list it
+// introduces, so "Download these files:" names the rasters on its item lines.
+function hasVerbClauseNamingImage(text, verbRe, { stopRe = null, withList = false } = {}) {
   const compact = String(text || "");
   for (const match of compact.matchAll(new RegExp(verbRe.source, "gi"))) {
     const tail = compact.slice(match.index, match.index + 160);
     const boundaryMatch = CLAUSE_BOUNDARY_RE.exec(tail);
     let localClause = boundaryMatch ? tail.slice(0, boundaryMatch.index) : tail;
+    if (withList && boundaryMatch) {
+      const list = introducedList(compact, match.index + boundaryMatch.index);
+      if (list) localClause = `${localClause}\n${list}`;
+    }
     const stopMatch = stopRe ? stopRe.exec(localClause) : null;
     if (stopMatch) localClause = localClause.slice(0, stopMatch.index);
     if (STRONG_IMAGE_OUTPUT_NOUN_RE.test(localClause) || REQUESTED_IMAGE_EXT_RE.test(localClause)) return true;
@@ -194,7 +221,7 @@ export function disclaimsImageGeneration(task = {}) {
   const text = taskImageText(task);
   if (!text.trim()) return false;
   return NEGATED_IMAGE_GENERATION_RE.test(text)
-    || hasVerbClauseNamingImage(text, IMAGE_ACQUISITION_VERB_RE, { stopRe: IMAGE_GENERATION_VERB_RE });
+    || hasVerbClauseNamingImage(text, IMAGE_ACQUISITION_VERB_RE, { stopRe: IMAGE_GENERATION_VERB_RE, withList: true });
 }
 
 export function hasRequestedImageGenerationOutput(task = {}, { pathOnlyIsIntent = true } = {}) {

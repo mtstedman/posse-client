@@ -37,6 +37,7 @@ import { recordObservation } from "../../observability/functions/observations.js
 import { AGENT_HANDOFF_OBSERVATION_TYPES, HANDOFF_TRAVERSAL_COMPLETION_CHECK_OBSERVATION_TYPE } from "../../../catalog/observation.js";
 import { finalReviewHandoffHold } from "../../assessment/functions/final-review-result.js";
 import { AGENT_CALL_CHILD_KINDS, runtimeRoleForAgentCallRole } from "../../../catalog/agent-call.js";
+import { DOWNLOAD_FILE_MEDIA_TYPES, DOWNLOAD_FILE_OBSERVATION_TYPE } from "../../../catalog/web-research.js";
 import { bindHandoffMetadata, expandResearchChildHandoff } from "./helpers/runtime-handoff-input.js";
 import { researchUsesReportProfile } from "../../research/functions/output-routing.js";
 import { mergeResearchReportDraftClaims } from "./research-report-claim-drafts.js";
@@ -4067,29 +4068,40 @@ function parseJsonObject(value) {
   }
 }
 
-function successfulImageGenerationObserved(context) {
-  const attemptId = positiveInt(context?.attemptId ?? context?.attempt_id);
-  const agentCallId = positiveInt(context?.agentCallId ?? context?.agent_call_id);
-  if (!attemptId || !agentCallId) return false;
-  let rows = [];
+function attemptObservationDetails(context, attemptId, observationType) {
   try {
-    rows = (context?.db || getDb()).prepare(`
+    return (context?.db || getDb()).prepare(`
       SELECT detail_json
       FROM job_observations
       WHERE attempt_id = ?
-        AND observation_type = 'tool.generate_image'
+        AND observation_type = ?
       ORDER BY id ASC
-    `).all(attemptId);
+    `).all(attemptId, observationType).map((row) => parseJsonObject(row?.detail_json));
   } catch {
-    return false;
+    return [];
   }
-  return rows.some((row) => {
-    const detail = parseJsonObject(row?.detail_json);
-    return Number(detail.agent_call_id) === agentCallId
+}
+
+// An image task is complete once the current agent call has produced a raster:
+// one generate_image made, or one download_file landed. download_file checks an
+// image's bytes against its media type before it reports the file, so a
+// sourced image needs no generation call on top of it.
+function successfulImageProductionObserved(context) {
+  const attemptId = positiveInt(context?.attemptId ?? context?.attempt_id);
+  const agentCallId = positiveInt(context?.agentCallId ?? context?.agent_call_id);
+  if (!attemptId || !agentCallId) return false;
+  const generated = attemptObservationDetails(context, attemptId, "tool.generate_image").some((detail) => (
+    Number(detail.agent_call_id) === agentCallId
       && detail.phase === "finish"
       && detail.ok !== false
-      && (!detail.outcome || detail.outcome === "succeeded");
-  });
+      && (!detail.outcome || detail.outcome === "succeeded")
+  ));
+  if (generated) return true;
+  return attemptObservationDetails(context, attemptId, DOWNLOAD_FILE_OBSERVATION_TYPE).some((detail) => (
+    Number(detail.agent_call_id) === agentCallId
+      && Array.isArray(detail.items)
+      && detail.items.some((item) => !item?.error && Boolean(DOWNLOAD_FILE_MEDIA_TYPES[item?.content_type]?.imageFormat))
+  ));
 }
 
 function enforceArtificerImageGeneration(packet, call, context) {
@@ -4099,10 +4111,10 @@ function enforceArtificerImageGeneration(packet, call, context) {
   if (role !== "artificer" || !complete) return;
   const payload = parseJsonObject(call?.payload_json);
   if (payload.task_mode !== "image" && payload.needs_image_generation !== true) return;
-  if (successfulImageGenerationObserved(context)) return;
+  if (successfulImageProductionObserved(context)) return;
   fail(
     "AGENT_HANDOFF_IMAGE_GENERATION_REQUIRED",
-    "Image artificer completion requires a successful generate_image tool call in the current agent call. Generate a raster image (.png, .jpg, .jpeg, or .webp), validate it, then retry agent_handoff; hand-authored SVG does not satisfy this task",
+    "Image artificer completion requires a raster image (.png, .jpg, .jpeg, or .webp) produced in the current agent call: generate it with generate_image, or download the image the task names with download_file. Validate it, then retry agent_handoff; hand-authored SVG does not satisfy this task",
   );
 }
 
