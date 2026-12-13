@@ -1211,27 +1211,26 @@ existing tests require explicit scope, and another unfinished job's tests
 cannot be claimed. `tests_to_run` grants execution permission only. Test
 creation grants do not create empty placeholder files.
 
-Per-job verification runs the job's selected or owned tests. Commands that
-discover the full suite remain integration obligations at the isolated merge
-gate. Post-change verification runs the assessed commit in a detached checkout,
-so concurrent edits and test cleanup cannot modify another agent's work.
+The Rust `posse-test` worker discovers and runs test files. Its signed
+`test:methods` heartbeat is required for execution. If the worker or grant is
+missing, verification reports the problem. Node keeps the job scope, tool
+permissions, failure guidance and receipts. It cannot retry a file through a
+different runner. Local archive setup can run before authentication.
 
-Submitting a development plan registers its starting commits for shared baseline
-verification. Before its developers begin, Posse collects each starting point in
-one detached checkout and shares identical checks across the plan's tasks.
-Each task retains its own frozen receipt, including existing failures. Completed
-receipts survive restarts. Checks use the actual runner invocation, so files mapped
-to the same repository section share one execution and report the broader scope.
-Baseline collection and waiting have their own bounded wall budget and do not
-consume the agent's runtime allowance; phase observations report both durations.
+Assessment and merge select added and modified tests. A modified test gets its
+baseline from the base commit on first use. A source-only change can invalidate
+a cached result without adding a test to that job. Eligible results live in
+`.posse/db/tests.db` under the main checkout, shared with its linked worktrees.
+Assessment uses a detached checkout to keep cleanup away from sibling edits.
+The planner can name non-test checks with `verification_check_ids`. Its old
+`test_command` field cannot schedule a suite. Explicitly pinned task A/B
+commands and operator-approved operations have their own authorization paths.
 
-Passing merge-candidate and post-change checks can supply a later baseline on the
-exact same Git tree, including a squash commit with a different commit hash.
-Evidence is bound to the project, invocation, policy, toolchain and environment;
-only missing or invalidated checks run again. Failed or waived merge checks never
-become passing baseline evidence, and ancestry alone cannot prove a new tree.
-In-flight tasks retain their original baseline. Post-change checks still verify
-each task's resulting code.
+To run the native integration fixtures, build `posse-test` with
+`cargo build --locked -p posse-test` in the sibling `posse-bin` checkout.
+Set `POSSE_TEST_DEBUG_BINARY` to the absolute debug executable path when
+using a separate task worktree. Fixtures sign short-lived pulses with an
+ephemeral development key and never require production credentials.
 
 Choosing **commit** at a preserved-work recovery gate commits the authorized files
 and resumes validation of that candidate. An interrupted developer's missing

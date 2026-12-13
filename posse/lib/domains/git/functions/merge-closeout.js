@@ -129,12 +129,14 @@ function jobPayload(job) {
   }
 }
 
-/** The work item's declared verification: its most frequent succeeded test_command. */
+/** Only a pinned A/B comparison may be repeated during closeout. */
 export function closeoutTestCommandFromJobs(jobs = []) {
   const counts = new Map();
   for (const job of Array.isArray(jobs) ? jobs : []) {
     if (job?.status !== "succeeded" || !DEV_ROLE_JOB_TYPES.has(job?.job_type)) continue;
-    const command = String(jobPayload(job).test_command || "").trim();
+    const payload = jobPayload(job);
+    if (payload._task_ab_test_command !== true) continue;
+    const command = String(payload.test_command || "").trim();
     if (command) counts.set(command, (counts.get(command) || 0) + 1);
   }
   let best = null;

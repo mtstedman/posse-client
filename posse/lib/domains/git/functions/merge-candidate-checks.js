@@ -1,11 +1,8 @@
 import { testRunner } from "../../testing/classes/TestRunnerClient.js";
 import { isBaselineTestFailure } from "../../worker/functions/helpers/test-failure-evidence.js";
 import { resolveRepositoryVerificationPlan } from "../../verification/functions/verification-plan.js";
-import { baselineCheckIdentity, baselineCheckStillMatches, readBaselineCheck, storeBaselineCheck } from "../../verification/functions/baseline-check-evidence.js";
-import { implicitTypechecks } from "../../verification/functions/implicit-typechecks.js";
-import { resolveUnitTestInvocation } from "../../../shared/tools/functions/toolkit/unit-test-runner.js";
 import { testExecutionCounts } from "../../../shared/tools/functions/toolkit/test-output-counts.js";
-import { MERGE_CANDIDATE_CHECKOUT_PREFIX, MERGE_CHECK_FAILURE_KINDS, MERGE_DECLARED_CHECK_TIMEOUT_MS, MERGE_DEFERRED_REGISTRY_RUNS } from "../../../catalog/verification.js";
+import { MERGE_CANDIDATE_CHECKOUT_PREFIX, MERGE_CHECK_FAILURE_KINDS, MERGE_DECLARED_CHECK_TIMEOUT_MS } from "../../../catalog/verification.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -15,8 +12,8 @@ import { classifyNestedRunnerInfrastructureFailure } from "../../verification/fu
 import { validatePlannerTestCommandForRepository } from "../../verification/functions/planner-test-command.js";
 import { runCloseoutTestCommandSync } from "./merge-closeout.js";
 import { DEV_ROLE_JOB_TYPES } from "../../../catalog/job.js";
-import { deferredRegistryChecksForJobs, passingCheckRunOnTree, recordMergeCandidateReuse } from "../../queue/functions/verification-receipts.js";
-import { describeToolchain, resolveVerificationPolicy, toolchainFingerprint } from "../../settings/functions/verification-policy.js";
+import { passingCheckRunOnTree, recordMergeCandidateReuse } from "../../queue/functions/verification-receipts.js";
+import { describeToolchain, toolchainFingerprint } from "../../settings/functions/verification-policy.js";
 import { environmentFilesFingerprint } from "../../verification/functions/receipt-fingerprint.js";
 
 /** Create one disposable checkout of the staged candidate for merge checks. */
@@ -86,86 +83,6 @@ function succeededDevJobs(jobs = []) {
   return (jobs || []).filter((job) => job.status === "succeeded" && DEV_ROLE_JOB_TYPES.has(job.job_type));
 }
 
-/**
- * Registry checks the jobs' post-change receipts deferred to integration
- * while sibling tasks were open. They are obligations of the merge
- * candidate whatever else the gate runs; a passing receipt stands for one
- * only under the reuse rule (the exact command run whole on this tree).
- */
-export function deferredRegistryMergeCommands(jobs = []) {
-  const ids = succeededDevJobs(jobs).map((job) => job.id).filter((id) => id != null);
-  if (ids.length === 0) return [];
-  try {
-    return [...new Set(deferredRegistryChecksForJobs(ids).map((check) => check.command))];
-  } catch {
-    return [];
-  }
-}
-
-/**
- * How long one run of a deferred registry suite may take at merge: the
- * repository's verification wall timeout, the limit it ran under in job
- * receipts, and never less than any declared merge check gets.
- */
-export function deferredRegistryRunTimeoutMs(projectDir, { resolvePolicy = resolveVerificationPolicy } = {}) {
-  let wall = 0;
-  try { wall = Number(resolvePolicy({ projectDir: projectDir || null })?.wall_timeout_ms) || 0; } catch { wall = 0; }
-  return Math.max(MERGE_DECLARED_CHECK_TIMEOUT_MS, wall);
-}
-
-/**
- * Time the merge gate (and the merge task around it) adds for the deferred
- * registry suites it has to run: every run each may need, at its own limit.
- * Zero when no suite was deferred, so every other gate keeps its budget.
- */
-export function mergeGateDeferredExtraMs({ jobs = [], projectDir = null, resolvePolicy = resolveVerificationPolicy } = {}) {
-  const deferred = deferredRegistryMergeCommands(jobs).length;
-  if (deferred === 0) return 0;
-  return deferred * MERGE_DEFERRED_REGISTRY_RUNS * deferredRegistryRunTimeoutMs(projectDir, { resolvePolicy });
-}
-
-export function declaredMergeCandidateCommands(jobs = []) {
-  return [...new Set([
-    ...succeededDevJobs(jobs).map((job) => String(parseJobPayload(job).test_command || "").trim()).filter(Boolean),
-    ...deferredRegistryMergeCommands(jobs),
-  ])];
-}
-
-function runSelectedTests(paths, checkout, run, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  const results = [];
-  const seen = new Set();
-  const quote = (arg) => `"${String(arg).replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
-  for (const file of paths) {
-    const invocation = resolveUnitTestInvocation(checkout, file);
-    if (!invocation?.runner) return { ok: false, status: null, error_code: "ENOENT", output: `Selected test unavailable: ${file}` };
-    const invocationKey = JSON.stringify([invocation.executable, invocation.args, invocation.cwd || checkout]);
-    if (seen.has(invocationKey)) continue;
-    seen.add(invocationKey);
-    const remaining = deadline - Date.now();
-    if (remaining < 1) return { ok: false, status: null, timed_out: true, error_code: "ETIMEDOUT", output: "Selected tests exceeded merge budget" };
-    const result = run([invocation.executable, ...invocation.args].map(quote).join(" "), {
-      cwd: invocation.cwd || checkout, timeoutMs: remaining,
-    });
-    const counts = testExecutionCounts(result.output);
-    results.push({ ...result, no_tests: result.ok && counts && (counts.total === 0 || counts.total === counts.skipped),
-      file_result: { path: file, selected_path: file, runner: invocation.runner,
-        execution_scope: invocation.runner === "repository_script" ? "repository_script" : "selected_file",
-        command: [invocation.executable, ...invocation.args].map(quote).join(" "),
-        execution_argv: [invocation.executable, ...invocation.args], execution_root: invocation.cwd || checkout,
-        status: result.ok ? "passed" : "failed", ok: result.ok, test_counts: counts,
-        stdout: result.stdout || result.output || "", stderr: result.stderr || "" },
-    });
-  }
-  const failure = results.find((result) => !result.ok);
-  return { ...(failure || results[0]), ok: !failure,
-    no_tests: results.some((result) => result.no_tests),
-    file_results: results.map(result => result.file_result),
-    stdout: results.map((result) => result.stdout || result.output || "").join("\n"),
-    stderr: results.map((result) => result.stderr || "").join("\n"),
-    output: results.map((result) => result.output || "").join("\n") };
-}
-
 // A declared command that already passed, on a clean commit with exactly the
 // candidate's tree and under the same toolchain and environment files, proved
 // what running it here would prove: the merge gate reuses that receipt
@@ -192,9 +109,24 @@ function treeReceiptReuse({ jobs, git, cwd, checkout, candidateCommit }) {
   };
 }
 
+function runSelectedTests(paths, checkout, timeoutMs) {
+  const end = Date.now() + timeoutMs;
+  const results = [];
+  for (const file of paths) {
+    const remaining = end - Date.now();
+    if (remaining <= 0) return { ok: false, timed_out: true, output: "Merge verification timed out" };
+    const row = testRunner.sync("run", checkout, { paths: [file], timeoutMs: remaining, recorded_by: "merge" })?.results?.[0];
+    if (row?.ok == null) return { ok: false, error_code: "ENOENT", output: row?.reason || "posse-test unavailable" };
+    results.push(row);
+  }
+  const failed = results.find(row => !row.ok);
+  return { ok: results.length > 0 && !failed, status: failed ? 1 : 0, timed_out: !!failed?.timed_out,
+    output: results.map(row => [row.stdout, row.stderr].join("\n")).join("\n"), file_results: results };
+}
+
 function namedChecks(jobs, checkout) {
   const payloads = succeededDevJobs(jobs).map(parseJobPayload);
-  const pinned = payloads.filter(p => p._task_ab_test_command || p._operator_approved_command)
+  const pinned = payloads.filter(p => p._task_ab_test_command === true)
     .map(p => p.test_command).filter(Boolean);
   const ids = new Set(payloads.flatMap(p => Array.isArray(p.verification_check_ids) ? p.verification_check_ids : [])
     .map(id => String(id).toLowerCase().trim()));
@@ -234,26 +166,13 @@ function indexedMergeResults({ checkout, reset, targetHead, candidateCommit, dea
 }
 
 /** Verify the staged tree without letting test side effects alter the merge. */
-export function runDeclaredMergeCandidateChecks({ cwd, jobs = [], git, run = runCloseoutTestCommandSync, candidate = null, indexed = false, deadlineMs = null, includeDeclared = true, scopeFiles = null, reuseReceipts = true, resolvePolicy = resolveVerificationPolicy }) {
-  // Registered tests replace the jobs' declared commands, never the registry
-  // checks a receipt left to integration.
-  const deferredRegistry = new Set(indexed ? [] : deferredRegistryMergeCommands(jobs));
-  const commands = !indexed && includeDeclared ? declaredMergeCandidateCommands(jobs) : [...deferredRegistry];
-  // A deferred registry suite runs under the repository's own verification
-  // limit, as it would have in a job receipt; every other check keeps the
-  // declared-check limit.
-  const deferredRunTimeoutMs = deferredRegistry.size ? deferredRegistryRunTimeoutMs(cwd, { resolvePolicy }) : null;
-  const checkLimitMs = (command) => deferredRegistry.has(command) ? deferredRunTimeoutMs : MERGE_DECLARED_CHECK_TIMEOUT_MS;
-  const files = scopeFiles || jobs.filter(job => job.status === "succeeded" && DEV_ROLE_JOB_TYPES.has(job.job_type))
-    .flatMap(job => { const payload = parseJobPayload(job); return [...(payload.files_to_modify || []), ...(payload.files_to_create || [])]; });
+export function runDeclaredMergeCandidateChecks({ cwd, jobs = [], git, run = runCloseoutTestCommandSync, candidate = null, namedCommand = null, deadlineMs = null, reuseReceipts = true }) {
   const runInCheckout = ({ checkout, reset, candidateCommit = null, targetHead }) => {
     reset();
-    const implicit = new Set(indexed ? [] : implicitTypechecks(checkout, files).map(check => check.declared_command));
-    const required = [...new Set(indexed ? namedChecks(jobs, checkout) : [...commands, ...implicit])];
-    if (!required.length && !indexed) return null;
+    const required = namedCommand ? [namedCommand] : [...new Set(namedChecks(jobs, checkout))];
     const reusable = reuseReceipts ? treeReceiptReuse({ jobs, git, cwd, checkout, candidateCommit }) : () => null;
     const results = required.map((command) => {
-      const remainingMs = deadlineMs == null ? checkLimitMs(command) : deadlineMs - Date.now();
+      const remainingMs = deadlineMs == null ? MERGE_DECLARED_CHECK_TIMEOUT_MS : deadlineMs - Date.now();
       if (remainingMs < 1000) return { ok: false, status: "failed", failure_kind: MERGE_CHECK_FAILURE_KINDS.TIMEOUT,
         test: { name: command }, failure: { message: "merge gate wall budget expired before this declared check" } };
       reset();
@@ -261,10 +180,9 @@ export function runDeclaredMergeCandidateChecks({ cwd, jobs = [], git, run = run
       if (!validation.ok) return { ok: false, status: "unavailable", failure_kind: MERGE_CHECK_FAILURE_KINDS.MISSING_RUNNER,
         test: { name: command }, note: validation.reason };
       const cwdRelative = validation.cwd_relative || null;
-      const timeoutMs = Math.min(checkLimitMs(command), remainingMs);
-      const staticCheck = indexed && !commands.includes(command) || implicit.has(command) || !!validation.check_intent;
-      const check = { ...validation, command, intent: implicit.has(command) ? "typecheck" : validation.check_intent || "test" };
-      const reused = !implicit.has(command) && !Array.isArray(validation.unit_test_paths)
+      const timeoutMs = Math.min(MERGE_DECLARED_CHECK_TIMEOUT_MS, remainingMs);
+      const staticCheck = !!validation.check_intent;
+      const reused = !Array.isArray(validation.unit_test_paths)
         ? reusable({ command, cwdRelative }) : null;
       if (reused) {
         return { ok: true, status: "passed", test: { name: command }, cwd_relative: cwdRelative, timeout_ms: timeoutMs,
@@ -272,10 +190,8 @@ export function runDeclaredMergeCandidateChecks({ cwd, jobs = [], git, run = run
           reuse_source_artifact_id: reused.artifact_id, reuse_source_job_id: reused.job_id,
           reuse_source_commit: reused.commit_hash };
       }
-      const baselineIdentity = baselineCheckIdentity(check, { cwd: checkout });
-      const startedAt = Date.now();
       const result = Array.isArray(validation.unit_test_paths)
-        ? runSelectedTests(validation.unit_test_paths, checkout, run, timeoutMs)
+        ? runSelectedTests(validation.unit_test_paths, checkout, timeoutMs)
         : run(validation.execution_command || command, {
         cwd: validation.cwd_relative ? path.resolve(checkout, validation.cwd_relative) : checkout,
         dependencySourceDir: validation.cwd_relative ? path.resolve(cwd, validation.cwd_relative) : cwd,
@@ -307,40 +223,15 @@ export function runDeclaredMergeCandidateChecks({ cwd, jobs = [], git, run = run
       const outcome = { ok: !unavailable && result.ok && !abnormal, status: unavailable ? "unavailable" : result.ok && !abnormal ? "passed" : "failed",
         ...(failureKind ? { failure_kind: failureKind } : {}),
         ...(classified.missing_runtime_capabilities ? { missing_runtime_capabilities: classified.missing_runtime_capabilities } : {}),
-        source: "job_test_command", implicit_typecheck: implicit.has(command),
+        source: "job_test_command",
         test: { name: command }, cwd_relative: cwdRelative, timeout_ms: timeoutMs, ...(unavailable ? { note: result.output } : {}),
         stdout: result.stdout ?? result.output ?? "", stderr: result.stderr ?? "",
         exit_code: result.status, signal: result.signal ?? null,
         ...(!unavailable && (!result.ok || abnormal) ? { failure: { message: result.output || `merge check ended without a result (${failureKind})` } } : {}),
       };
-      if (baselineIdentity && (!outcome.ok || counts?.skipped > 0)
-        && baselineCheckStillMatches(baselineIdentity, check, { cwd: checkout })) {
-        storeBaselineCheck(baselineIdentity, { ...outcome, reason: outcome.failure_kind || "tests_skipped" }, { source: "merge_candidate" });
-      }
-      if (outcome.ok && !(counts?.skipped > 0)
-        && baselineIdentity?.idle_timeout_ms == null && Date.now() - startedAt <= baselineIdentity?.wall_timeout_ms
-        && baselineIdentity && baselineCheckStillMatches(baselineIdentity, check, { cwd: checkout })) {
-        storeBaselineCheck(baselineIdentity, { status: "passed", ok: true,
-          code: result.status, signal: null, timed_out: false, duration_ms: 0,
-          stdout: outcome.stdout, stderr: outcome.stderr, test_counts: counts,
-          file_results: result.file_results || [],
-          coverage_status: staticCheck ? "not_applicable" : counts?.total > 0 ? "reported_executed" : "unknown" }, { source: "merge_candidate" });
-      }
       return outcome;
     });
-    for (const result of results) {
-      result.source = "job_test_command";
-      result.implicit_typecheck = implicit.has(result.test.name);
-      // No baseline of the work item ran it: a failure is judged against the
-      // same check on the merge target (classifyDeferredRegistryMergeCheck).
-      if (deferredRegistry.has(result.test.name)) {
-        result.deferred_registry_check = true;
-        result.execution_root = result.cwd_relative ? path.resolve(checkout, result.cwd_relative) : checkout;
-        // The target run and the candidate rerun get the same limit.
-        result.run_timeout_ms = deferredRunTimeoutMs;
-      }
-    }
-    if (indexed) {
+    if (!namedCommand) {
       reset();
       results.push(...indexedMergeResults({ checkout, reset, targetHead, candidateCommit, deadlineMs }));
     }
@@ -352,62 +243,4 @@ export function runDeclaredMergeCandidateChecks({ cwd, jobs = [], git, run = run
     };
   };
   return candidate ? runInCheckout(candidate) : withTemporaryMergeCandidateCheckout({ cwd, git }, runInCheckout);
-}
-
-/**
- * The same check on the merge target, for a deferred registry suite that
- * failed on the candidate. Evidence of that exact check on the target tree
- * (content-addressed baseline evidence: same command, tree, toolchain,
- * environment and policy) stands for the run; otherwise it runs there once
- * (`runCurrent`, with the checkout reset to `targetHead`) and that run is
- * kept as merge-target evidence for the next gate on the same tree.
- */
-export function deferredRegistryTargetResult({ command, checkout, targetHead, reset, runCurrent, timeoutMs }) {
-  reset(targetHead);
-  const validation = validatePlannerTestCommandForRepository(command, checkout);
-  if (!validation.ok) {
-    return { ok: false, status: "unavailable", failure_kind: MERGE_CHECK_FAILURE_KINDS.MISSING_RUNNER,
-      test: { name: command }, note: validation.reason };
-  }
-  const executionRoot = validation.cwd_relative ? path.resolve(checkout, validation.cwd_relative) : checkout;
-  const check = { ...validation, command, intent: validation.check_intent || "test" };
-  const identity = baselineCheckIdentity(check, { cwd: checkout });
-  const stored = identity ? readBaselineCheck(identity, { failureSources: ["baseline", "merge_target"] }) : null;
-  // A stored failure compares only under the root its paths were captured in.
-  if (stored && (stored.status === "passed" || stored.execution_root)) {
-    return { ok: stored.status === "passed", status: stored.status, test: { name: command },
-      stdout: String(stored.stdout || ""), stderr: String(stored.stderr || ""),
-      exit_code: Number.isInteger(stored.code) ? stored.code : stored.status === "passed" ? 0 : 1,
-      signal: stored.signal ?? null, execution_root: stored.execution_root || executionRoot,
-      target_evidence: { source: "baseline_check", artifact_id: stored.baseline_source_artifact_id ?? null } };
-  }
-  const startedAt = Date.now();
-  const result = runCurrent(timeoutMs);
-  if (!result) return null;
-  const target = { ...result, execution_root: executionRoot, target_evidence: { source: "merge_target_run" } };
-  const finished = target.status === "passed"
-    || (target.status === "failed" && target.failure_kind === MERGE_CHECK_FAILURE_KINDS.TEST_FAILURE);
-  const counts = testExecutionCounts(String(target.stdout || ""));
-  if (identity && finished && identity.idle_timeout_ms == null && Date.now() - startedAt <= identity.wall_timeout_ms
-    && baselineCheckStillMatches(identity, check, { cwd: checkout })) {
-    const artifact = storeBaselineCheck(identity, { status: target.status, ok: target.status === "passed",
-      code: target.exit_code, signal: null, timed_out: false, duration_ms: Date.now() - startedAt,
-      stdout: String(target.stdout || ""), stderr: String(target.stderr || ""), execution_root: executionRoot,
-      test_counts: counts, file_results: [],
-      coverage_status: counts?.total > 0 ? "reported_executed" : "unknown" }, { source: "merge_target" });
-    if (artifact?.id) target.target_evidence.artifact_id = artifact.id;
-  }
-  return target;
-}
-
-// Registered tests and implicit scripts are independent merge obligations.
-export function appendRequiredMergeTypechecks(primary, options) {
-  const required = runDeclaredMergeCandidateChecks({ ...options, includeDeclared: false });
-  if (!required) return primary;
-  return { ...primary, ok: primary.ok && required.ok,
-    matched: (primary.matched || 0) + required.matched,
-    passed: (primary.passed || 0) + required.passed,
-    failed: (primary.failed || 0) + required.failed,
-    unavailable: (primary.unavailable || 0) + required.unavailable,
-    results: [...primary.results, ...required.results], summary: `${primary.summary}; ${required.summary}` };
 }

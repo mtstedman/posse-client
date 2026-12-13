@@ -27,16 +27,31 @@ function data(result) {
   return result?.ok && result.json?.ok ? result.json.data : null;
 }
 
-// A missing product or route leaves legacy callers usable during rollout.
+// Unavailable verification must never select another execution engine.
 // Never replay an execution whose worker disappeared after accepting it.
 export class TestRunnerClient {
   constructor(manager = nativeBinaries) {
     this.manager = manager;
+    this.warmed = null;
   }
 
   binary() {
     return process.env.POSSE_DISABLE_NATIVE_TESTS !== "1" && this.manager.shouldUse("test")
       ? this.manager.binary("test") : null;
+  }
+
+  /**
+   * Synchronous calls read only the pulse cache, so a process whose first
+   * question is synchronous hears that the worker is missing. One awaited call
+   * on the same route fills the cache. A failed attempt is tried again.
+   */
+  warm(cwd) {
+    const manager = this.manager;
+    if (this.warmed?.manager !== manager) {
+      const settle = (answer) => { if (!answer && this.warmed?.manager === manager) this.warmed = null; };
+      this.warmed = { manager, ready: this.call("status", cwd, { timeoutMs: 5_000 }).then(settle, () => settle(null)) };
+    }
+    return this.warmed.ready;
   }
 
   sync(operation, cwd, options = {}) {

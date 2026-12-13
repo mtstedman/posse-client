@@ -632,10 +632,14 @@ function normalizeRepoKey(value) {
 
 function repoRootFromLedgerPath(ledgerPath, fallback) {
   const resolved = path.resolve(String(ledgerPath || ""));
+  const atlasDir = path.dirname(resolved);
+  // The ledger sits in .posse/db/atlas, or .posse/atlas in an older checkout.
+  const parent = path.dirname(atlasDir);
+  const posseDir = path.basename(parent) === "db" ? path.dirname(parent) : parent;
   if (path.basename(resolved) === "ledger.db"
-    && path.basename(path.dirname(resolved)) === "atlas"
-    && path.basename(path.dirname(path.dirname(resolved))) === ".posse") {
-    return path.dirname(path.dirname(path.dirname(resolved)));
+    && path.basename(atlasDir) === "atlas"
+    && path.basename(posseDir) === ".posse") {
+    return path.dirname(posseDir);
   }
   return String(fallback || "");
 }

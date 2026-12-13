@@ -1,11 +1,9 @@
-import { testRunner } from "../../testing/classes/TestRunnerClient.js";
 import { assertSubRepositoryPathsPreserved, inspectSubRepositoryMerge, landSubRepositorySquashes, mountSubRepositoryCandidates,
   prepareSubRepositorySquashes, stageSubRepositoryPointers, subRepositoryMergeHeads, subRepositoryMergeHeadsUnchanged } from "./sub-repository-merge.js";
 import { isSubRepositoryStatePorcelainLine } from "./sub-repositories.js";
 import { parseJobPayload } from "../../queue/functions/payload.js";
 import { warmSubRepositoryAtlasAfterLanding } from "../../worker/functions/helpers/sub-repository-atlas.js";
 import { acceptanceMergeDeferral, rebindAcceptanceDecisionsAfterRefresh } from "../../queue/functions/acceptance.js";
-import { implicitTypechecks } from "../../verification/functions/implicit-typechecks.js";
 import { isNativePulseColdError } from "./native/invoke.js";
 import { recordTargetDebt, resolveTargetDebtEntries } from "./merge-target-debt-store.js";
 export { recordTargetDebt } from "./merge-target-debt-store.js";
@@ -30,9 +28,8 @@ import { GIT_MERGE_TIMEOUT_MS, timedOutMergeCommitLanded } from "./workflow-git-
 import { DETERMINISTIC_MERGE_FAILURE_KEY, mergeFailureHeadsUnchanged, mergeConflictSummary, resolveHandoffSquashConflicts } from "./handoff-conflict-resolution.js";
 import { CLOSEOUT_TEST_TIMEOUT_MS, closeoutTestCommandFromJobs, droppableHandoffSyncJobIds, refreshBranchForCloseout, runCloseoutTestCommandSync } from "./merge-closeout.js";
 import { conflictFilesFromMergeError, parkedMergeGuidance } from "./merge-park-guidance.js";
-import { mergeCandidateRegisteredTests, registryMergeCheckFailureKind, runRegisteredTest, runRegisteredTestsForMergeCandidate } from "../../../shared/tools/functions/toolkit/registered-tests.js";
-import { appendRequiredMergeTypechecks, declaredMergeCandidateCommands, deferredRegistryTargetResult, mergeGateDeferredExtraMs, runDeclaredMergeCandidateChecks, withTemporaryMergeCandidateCheckout } from "./merge-candidate-checks.js";
-import { classifyDeferredRegistryMergeCheck, classifyMergeTargetDebt, classifyUnavailableMergeCheck, mergeCheckFailureFingerprint } from "./merge-target-debt.js";
+import { runDeclaredMergeCandidateChecks, withTemporaryMergeCandidateCheckout } from "./merge-candidate-checks.js";
+import { classifyMergeTargetDebt, classifyUnavailableMergeCheck, mergeCheckFailureFingerprint } from "./merge-target-debt.js";
 import { boundMergeGateEvidence, mergeCheckFailureSummary, mergeGateOutputTail } from "./merge-failure-diagnostics.js";
 import { MERGE_CLOSEOUT_WORKTREE_PREFIX, MERGE_GATE_STORED_RESULTS, MERGE_GATE_TASK_RESERVE_MS, MERGE_GATE_WALL_BUDGET_MS, MERGE_TARGET_COMPARISON_OUTCOMES, MERGE_TARGET_DEBT_OUTCOMES, MERGE_TARGET_PROCEEDING_OUTCOMES } from "../../../catalog/verification.js";
 import { readMergeInProgressMarker, recoverInterruptedSquash as recoverInterruptedSquashIn, removeMergeInProgressMarker, writeMergeInProgressMarker } from "./merge-interrupted-squash.js";
@@ -1580,67 +1577,22 @@ export function createMergeWorkflowHelpers(context, {
           .filter((file) => file.startsWith(projectPrefix))
           .map((file) => repoPathToProjectPath(file, projectPrefix)),
           ...repositories.filter(entry => entry.active).flatMap(entry => (entry.files || []).map(file => `${entry.path}/${file}`))])];
-        // Registry suites deferred to integration add the runs they may need
-        // (candidate, target, rerun) at their own limit; the merge task's
-        // deadline grew by the same amount (gitMergeToTargetAsync).
-        const gateDeadlineMs = Math.min(Date.now() + MERGE_GATE_WALL_BUDGET_MS
-          + mergeGateDeferredExtraMs({ jobs: mainMergeJobs, projectDir: cwd }), budgetEndMs);
-        // Select checks before paying for a candidate checkout: registered
-        // tests the changed files select, else the jobs' declared commands.
-        const indexed = !!testRunner.sync("status", cwd);
-        const registered = indexed ? { tests: [], scopeFiles: stagedFiles }
-          : mergeCandidateRegisteredTests({ cwd, workItemId: wiId, scopeFiles: stagedFiles });
-        const declaredCommands = wiId == null || registered.tests.length > 0
-          ? [] : declaredMergeCandidateCommands(mainMergeJobs);
-        let candidateTests = !indexed && registered.tests.length === 0 && declaredCommands.length === 0 && implicitTypechecks(cwd, stagedFiles).length === 0
-          ? { ok: true, matched: 0, passed: 0, failed: 0, results: [],
-            summary: registered.scopeFiles.length === 0 ? "merge candidate has no changed files"
-              : "no active registered tests match the merge candidate" }
-          : withTemporaryMergeCandidateCheckout({ cwd, git: gitMergeExec, dependencySources: workItemDependencySources(wiId),
+        const gateDeadlineMs = Math.min(Date.now() + MERGE_GATE_WALL_BUDGET_MS, budgetEndMs);
+        let candidateTests = withTemporaryMergeCandidateCheckout({ cwd, git: gitMergeExec, dependencySources: workItemDependencySources(wiId),
             mount: repositories.length ? (info) => mountSubRepositoryCandidates(gitMergeExec, repositories, info) : null,
           }, (candidate) => {
-            let tests = registered.tests.length > 0
-              ? runRegisteredTestsForMergeCandidate({
-                cwd: candidate.checkout,
-                workItemId: wiId,
-                scopeFiles: stagedFiles,
-                selection: registered,
-                beforeEachTest: candidate.reset,
-                deadlineMs: gateDeadlineMs,
-                actor: {
-                  role: "assessor_handoff",
-                  workItemId: wiId,
-                },
-              })
-              : runDeclaredMergeCandidateChecks({ cwd, jobs: mainMergeJobs, git: gitMergeExec, candidate, indexed,
-                deadlineMs: gateDeadlineMs, scopeFiles: stagedFiles });
-            if (registered.tests.length > 0) tests = appendRequiredMergeTypechecks(tests, {
-              cwd, candidate, git: gitMergeExec, scopeFiles: stagedFiles, deadlineMs: gateDeadlineMs, jobs: mainMergeJobs,
-            });
+            let tests = runDeclaredMergeCandidateChecks({ cwd, jobs: mainMergeJobs, git: gitMergeExec, candidate,
+                deadlineMs: gateDeadlineMs });
             if (!tests.ok && wiId != null && !hasSubRepositoryWork) {
               const workItem = getWorkItem(wiId);
               const runCurrent = (initial, timeoutMs) => {
-                if (initial.source === "job_test_command" || tests.source === "job_test_command") {
                   const one = runDeclaredMergeCandidateChecks({
                     cwd, git: gitMergeExec,
-                    jobs: [{ status: "succeeded", job_type: "dev", payload_json: JSON.stringify({ test_command: initial.test.name }) }],
+                    namedCommand: initial.test.name,
                     candidate: { ...candidate, reset: () => {} },
                     run: (command, options) => runCloseoutTestCommandSync(command, { ...options, timeoutMs }),
                   });
                   return one?.results[0] || null;
-                }
-                const result = runRegisteredTest({
-                  args: { test_id: initial.test.id, timeout_ms: timeoutMs },
-                  cwd: candidate.checkout,
-                  scopeFiles: stagedFiles,
-                  actor: { role: "assessor_handoff", workItemId: wiId },
-                });
-                const failureKind = registryMergeCheckFailureKind(result);
-                return { ...result, status: result.ok ? "passed" : "failed",
-                  ...(failureKind ? { failure_kind: failureKind } : {}),
-                  stdout: result.failure?.message || "", stderr: "",
-                  exit_code: Number.isInteger(result.failure?.exit_code) ? result.failure.exit_code : result.ok ? 0 : 1,
-                  signal: result.failure?.signal || null };
               };
               const lookupWorkItem = (branchName) => getDb().prepare(
                 "SELECT id, branch_name, merge_state FROM work_items WHERE branch_name = ? ORDER BY id DESC LIMIT 1",
@@ -1658,24 +1610,6 @@ export function createMergeWorkflowHelpers(context, {
                       runCurrent: (timeoutMs) => runCurrent(result, timeoutMs),
                       deadlineMs: gateDeadlineMs,
                     })
-                    // A registry suite deferred to integration has no baseline
-                    // of its own: compare it with the same check on the target.
-                    : result.deferred_registry_check
-                      ? classifyDeferredRegistryMergeCheck({
-                        candidateResult: result,
-                        candidateCommit: candidate.candidateCommit,
-                        reset: candidate.reset,
-                        runCurrent: (timeoutMs) => runCurrent(result, timeoutMs),
-                        targetResult: (timeoutMs) => deferredRegistryTargetResult({
-                          command: result.test.name,
-                          checkout: candidate.checkout,
-                          targetHead: candidate.targetHead,
-                          reset: candidate.reset,
-                          runCurrent: (runTimeoutMs) => runCurrent(result, runTimeoutMs),
-                          timeoutMs,
-                        }),
-                        deadlineMs: gateDeadlineMs,
-                      })
                       : classifyMergeTargetDebt({
                       candidateResult: result,
                       candidateCommit: candidate.candidateCommit,
@@ -2238,18 +2172,8 @@ export function createMergeWorkflowHelpers(context, {
     testWaiver = null,
   } = {}) {
     const runLocal = async ({ suppressPostMergeEffects = false, worktreeLockAlreadyHeld = false, operationId = null } = {}) => {
-      const baseLimitMs = Number(timeoutMs == null ? GIT_WORKFLOW_TASK_TIMEOUT_MS : timeoutMs);
-      // The merge gate grows by what the work item's deferred registry suites
-      // need, and the task around it grows with it, so neither cuts them short.
-      let deferredExtraMs = 0;
-      if (wiId != null && Number.isFinite(baseLimitMs) && baseLimitMs > 0) {
-        try {
-          deferredExtraMs = mergeGateDeferredExtraMs({ projectDir: cwd,
-            jobs: listJobsByWorkItem(wiId).filter((job) => !parseJobPayload(job).repository) });
-        } catch { deferredExtraMs = 0; }
-      }
-      const limitMs = deferredExtraMs > 0 ? baseLimitMs + deferredExtraMs : baseLimitMs;
-      const taskTimeoutMs = deferredExtraMs > 0 ? limitMs : timeoutMs;
+      const limitMs = Number(timeoutMs == null ? GIT_WORKFLOW_TASK_TIMEOUT_MS : timeoutMs);
+      const taskTimeoutMs = timeoutMs;
       try {
         return await runGitWorkflowTaskOffMainThread(
           "gitMergeToTarget",

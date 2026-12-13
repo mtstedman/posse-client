@@ -13,7 +13,6 @@ import fs from "fs";
 import path from "path";
 import { spawn, spawnSync } from "child_process";
 
-import { ATLAS_LANGUAGE_TEST_TOOLCHAINS } from "../../../catalog/atlas.js";
 import { DEPENDENCY_INSTALL_ENV_PREFIXES, DEPENDENCY_SYNC_INSTALL_ENV_KEYS } from "../../../catalog/process.js";
 import { ThreadManager } from "../../../shared/concurrency/classes/ThreadManager.js";
 import { withDependencyInstallLock } from "../../../shared/concurrency/functions/dependency-install-lock.js";
@@ -30,8 +29,7 @@ import { normalizeScipLanguages } from "../../atlas/functions/v2/scip/languages.
 import { DEFAULT_JINA_MODEL_OPERATION_TIMEOUT_MS, inspectJinaModel as inspectJinaModelDefault, pullJinaModel as pullJinaModelDefault } from "../../atlas/functions/v2/embeddings/jina-model.js";
 import { DEFAULT_POSSE_ROOT, getPythonToolchainExecutable, listPythonProjectManifests, resolveManagedPythonRuntimeForProject } from "../../runtime/functions/python-runtime.js";
 import { ensureManagedPythonToolchain } from "../../environments/functions/python-toolchain-install.js";
-import { runnerArchiveBinary, syncRunnerArchive } from "../../environments/functions/runner-archive.js";
-import { ensureManagedPythonTestToolchain, inspectManagedPythonTestToolchain } from "../../environments/functions/python-test-toolchain.js";
+import { syncRunnerArchive } from "../../environments/functions/runner-archive.js";
 import { ensureComposer } from "../../environments/functions/composer-bootstrap.js";
 import { commandSpawnSpec, findCommandOnPath } from "../../../shared/platform/functions/command-launch.js";
 import { glibcFloorProblem, runtimeGlibcVersion } from "../../../shared/platform/functions/native-runtime-floor.js";
@@ -990,35 +988,11 @@ function pythonEditableInstallable(root, manifests = []) {
   return /^\s*\[(?:project|build-system|tool\.poetry)[\].]/mu.test(source);
 }
 
-function samePath(a, b) {
-  const left = path.resolve(String(a || ""));
-  const right = path.resolve(String(b || ""));
-  return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
-}
-
 async function ensurePythonProject(entry, opts) {
   const inspectOpts = { ...opts };
   const before = inspectPythonProject(entry.root, inspectOpts);
   if (!before.present) return before;
-  // Older installs provision pytest here. With the archive, test discovery
-  // decides whether the managed project environment needs it.
-  const needsPytest = !runnerArchiveBinary(opts.posseRoot);
   if (before.status === "ok") {
-    if (needsPytest && samePath(entry.root, opts.projectDir || entry.root) && !probeCommandOk(before.python, ["-m", "pytest", "--version"])) {
-      if (opts.dryRun) {
-        return { ...before, label: entry.label, ok: true, status: "dry-run", action: "install", message: "would install pytest into the existing managed Python runtime" };
-      }
-      opts.onProgress?.(`${entry.label}: installing pytest test runner`);
-      const pytestInstall = await runCommand(before.python, ["-m", "pip", "install", "pytest"], {
-        cwd: entry.root,
-        timeoutMs: opts.timeoutMs,
-        onProgress: (line) => opts.onProgress?.(`${entry.label}: ${line}`),
-      });
-      if (!pytestInstall.ok) {
-        return { ...before, label: entry.label, ok: false, status: "failed", action: "install", message: `pip install pytest failed: ${firstLine(pytestInstall.message)}` };
-      }
-      return { ...before, label: entry.label, ok: true, status: "installed", action: "install", message: "pytest installed into existing python environment" };
-    }
     return { ...before, label: entry.label, action: "none", message: "python environment ready" };
   }
   const dependencyInstall = before.requirements
@@ -1032,7 +1006,6 @@ async function ensurePythonProject(entry, opts) {
       basePython ? "" : "download managed CPython",
       "create Posse-managed Python runtime",
       dependencyInstall?.detail || "",
-      needsPytest ? "ensure pytest" : "",
     ].filter(Boolean).join(", ");
     return { ...before, label: entry.label, ok: true, status: "dry-run", action: "install", message: `would ${steps}` };
   }
@@ -1072,27 +1045,10 @@ async function ensurePythonProject(entry, opts) {
       return { ...before, label: entry.label, ok: false, status: "failed", action: "install", message: `${dependencyInstall.detail} failed: ${firstLine(pip.message)}` };
     }
   }
-  if (needsPytest) {
-    const pytestProbe = await runCommand(before.python, ["-m", "pytest", "--version"], {
-      cwd: entry.root,
-      timeoutMs: opts.timeoutMs,
-    });
-    if (!pytestProbe.ok) {
-      opts.onProgress?.(`${entry.label}: installing pytest test runner`);
-      const pytestInstall = await runCommand(before.python, ["-m", "pip", "install", "pytest"], {
-        cwd: entry.root,
-        timeoutMs: opts.timeoutMs,
-        onProgress: (line) => opts.onProgress?.(`${entry.label}: ${line}`),
-      });
-      if (!pytestInstall.ok) {
-        return { ...before, label: entry.label, ok: false, status: "failed", action: "install", message: `pip install pytest failed: ${firstLine(pytestInstall.message)}` };
-      }
-    }
-  }
   fs.mkdirSync(path.dirname(before.stamp_path), { recursive: true });
   fs.writeFileSync(before.stamp_path, `${before.requirements_hash}\n`, "utf8");
   const after = inspectPythonProject(entry.root, inspectOpts);
-  return { ...after, label: entry.label, ok: after.status === "ok", status: after.status === "ok" ? "installed" : "failed", action: "install", message: ["python environment installed", dependencyInstall?.detail, needsPytest && "pytest"].filter(Boolean).join(" + ") };
+  return { ...after, label: entry.label, ok: after.status === "ok", status: after.status === "ok" ? "installed" : "failed", action: "install", message: ["python environment installed", dependencyInstall?.detail].filter(Boolean).join(" + ") };
 }
 
 function inspectComposerProject(root) {
@@ -1348,38 +1304,6 @@ export async function ensurePosseNodeDependencies(input = {}) {
   );
 }
 
-function probeCommandOk(command, args) {
-  try {
-    const spec = commandSpawnSpec(command, args, { env: process.env });
-    const result = spawnSync(spec.command, spec.args, {
-      encoding: "utf8",
-      windowsHide: true,
-      windowsVerbatimArguments: spec.windowsVerbatimArguments === true,
-      timeout: 15000,
-    });
-    return (result.status ?? 1) === 0;
-  } catch {
-    return false;
-  }
-}
-
-function languageTestToolchainEntries(selectedLanguages) {
-  const out = [];
-  for (const language of selectedLanguages || []) {
-    const spec = ATLAS_LANGUAGE_TEST_TOOLCHAINS[language];
-    if (!spec || spec.managed) continue;
-    const ok = probeCommandOk(spec.probe[0], spec.probe.slice(1));
-    out.push({
-      language,
-      runner: spec.runner,
-      ok,
-      status: ok ? "ok" : "failed",
-      message: ok ? `${spec.runner} available` : `${spec.runner} unavailable: ${spec.hint}`,
-    });
-  }
-  return out;
-}
-
 // Preserve the doctor report shape without re-probing a different interpreter
 // or running pip from Node after the native command has verified the archive.
 function archiveTestTools(entries) {
@@ -1395,49 +1319,6 @@ function archiveTestTools(entries) {
       command: python?.path || null, args: [], pytest, install: pytest,
     },
     languages: [],
-  };
-}
-
-function testToolRuntime(projectRoot, posseRoot, {
-  selectedLanguages = null,
-  pythonTestToolInstall = null,
-} = {}) {
-  const pythonSelected = (selectedLanguages || []).includes("python");
-  const managedPython = pythonSelected ? inspectPythonProject(projectRoot, { posseRoot }) : null;
-  const sharedPython = pythonSelected ? inspectManagedPythonTestToolchain(posseRoot) : null;
-  const python = !pythonSelected
-    ? null
-    : (managedPython?.present && managedPython.ok
-      ? { command: managedPython.python, args: [] }
-      : (sharedPython?.ready ? { command: sharedPython.python, args: [] } : null));
-  // Project environments take priority over the shared interpreter.
-  const pendingPythonRepair = pythonTestToolInstall?.status === "dry-run";
-  let pytest = null;
-  if (pythonSelected) {
-    if (python && probeCommandOk(python.command, [...python.args, "-m", "pytest", "--version"])) {
-      pytest = { ok: true, message: "python -m pytest available" };
-    } else if (pendingPythonRepair) {
-      pytest = { ok: true, message: "pytest will be installed by the selected Python language toolchain" };
-    } else {
-      pytest = { ok: false, message: "python -m pytest is not runnable; posse doctor installs the shared selected-language test toolchain" };
-    }
-  }
-  const languages = languageTestToolchainEntries(selectedLanguages);
-  const pythonOk = !pythonSelected
-    || pendingPythonRepair
-    || Boolean(python && pytest?.ok);
-  return {
-    ok: Boolean(process.execPath) && pythonOk && languages.every((entry) => entry.ok),
-    javascript: { ok: Boolean(process.execPath), command: process.execPath },
-    python: {
-      ok: pythonOk,
-      required: pythonSelected,
-      command: python?.command || null,
-      args: python?.args || [],
-      pytest,
-      install: pythonTestToolInstall,
-    },
-    languages,
   };
 }
 
@@ -1732,24 +1613,9 @@ export async function ensureBootDependencies(input = {}) {
   }
 
   const archive = includeTestTools ? await syncRunnerArchive(opts) : null;
-  let pythonTestToolInstall = null;
-  if (includeTestTools && !archive && selectedLanguages.includes("python")) {
-    pythonTestToolInstall = await withDependencyInstallLock(posseRoot, () => ensureManagedPythonTestToolchain({
-      posseRoot,
-      dryRun,
-      timeoutMs: opts.timeoutMs,
-      onProgress: (message) => opts.onProgress?.(`test python: ${message}`),
-    }), {
-      dryRun,
-      waitMs: opts.timeoutMs,
-      onProgress: (message) => opts.onProgress?.(`test python: ${message}`),
-    });
-  }
-
   const test_tools = !includeTestTools
     ? { ok: true, skipped: "disabled" }
-    : archive ? archiveTestTools(archive)
-      : testToolRuntime(projectDir, posseRoot, { selectedLanguages, pythonTestToolInstall });
+    : archiveTestTools(archive);
   const allResults = [
     ...node,
     ...python,

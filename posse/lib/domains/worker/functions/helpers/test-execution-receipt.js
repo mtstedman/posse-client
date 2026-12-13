@@ -1,7 +1,4 @@
 import { testRunner } from "../../../testing/classes/TestRunnerClient.js";
-import { baselineChecksHaveNewEvidence } from "../../../verification/functions/baseline-check-evidence.js";
-import { PlanBaselineChecks } from "../../classes/PlanBaselineChecks.js";
-import { baselineRuntimeClock } from "../../classes/BaselineRuntimeClock.js";
 import { unfinishedTestOwners } from "../../../queue/functions/job-test-scope.js";
 import { scopeJobTestPlan } from "./job-test-plan.js";
 // Deterministic test execution owned by the worker, outside model context.
@@ -13,16 +10,15 @@ import { scopeJobTestPlan } from "./job-test-plan.js";
 
 import { JOB_TESTS_DEFERRED_TO_INTEGRATION, TEST_EXECUTION_RECEIPT_SCHEMA_VERSION as RECEIPT_SCHEMA_VERSION, REUSABLE_RECEIPT_STATUSES, SCOPE_ATTRIBUTABLE_DELTAS } from "../../../../catalog/verification.js";
 import { sha256 } from "../../../../shared/format/functions/sha256.js";
-import { validatePlannerTestCommandForRepository } from "../../../verification/functions/planner-test-command.js";
 import { DEV_ROLE_JOB_TYPES } from "../../../../catalog/job.js";
 export { validatePlannerTestCommand, validatePlannerTestCommandForRepository, operationalCommandApprovalRequest } from "../../../verification/functions/planner-test-command.js";
-import { classifyNestedRunnerInfrastructureFailure, classifyPackageManagerTestPlanFailure } from "../../../verification/functions/test-runner-failure.js";
+import { classifyNestedRunnerInfrastructureFailure } from "../../../verification/functions/test-runner-failure.js";
 export { classifyNestedRunnerInfrastructureFailure } from "../../../verification/functions/test-runner-failure.js";
-import { resolveFrozenTestPlan, frozenTestPlanFromReceipt, prunedTestPlan } from "./frozen-test-plan.js";
+import { resolveFrozenTestPlan } from "./frozen-test-plan.js";
 export { resolveFrozenTestPlan } from "./frozen-test-plan.js";
 import { currentCommit, currentHeadRef, repositoryFingerprint, repositoryRoot, worktreeFingerprint, dirtyPathDigests, dirtyFingerprintFromDigests, environmentFilesFingerprint, isAncestorCommit, porcelain, porcelainChangedPaths } from "../../../verification/functions/receipt-fingerprint.js";
 export { dirtyWorktreeFingerprint, environmentFilesFingerprint, porcelainChangedPaths } from "../../../verification/functions/receipt-fingerprint.js";
-import { unitTestCommandResult, effectiveVerificationPolicy, runVerificationCheck, runVerificationChecks, runFrozenTestPlanOnce, runUnitTestFilesInSlot, didInvokeTestFile, testCoverageStatus, aggregateCheckCoverageStatus } from "./frozen-test-execution.js";
+import { unitTestCommandResult, effectiveVerificationPolicy, runVerificationChecks, runFrozenTestPlanOnce, runUnitTestFilesInSlot, didInvokeTestFile, testCoverageStatus, aggregateCheckCoverageStatus } from "./frozen-test-execution.js";
 export { runFrozenTestPlanOnce, testCoverageStatus, aggregateCheckCoverageStatus } from "./frozen-test-execution.js";
 import { testExecutionDelta, scopedTypecheckAttribution } from "./test-receipt-evidence.js";
 export { testExecutionDelta, scopedTypecheckAttribution, renderTestExecutionEvidence, postChangeTestLogSummary, testReceiptObservationDetail } from "./test-receipt-evidence.js";
@@ -32,7 +28,7 @@ import { withBaselineCheckout } from "../../../verification/functions/baseline-c
 import fs from "fs";
 import path from "path";
 import { getArtifact, getArtifacts, storeArtifact, updateJobPayload } from "../../../queue/functions/index.js";
-import { linkPrimaryTestDependencies, pruneTestHandoff, testCommandCapability } from "../../../verification/functions/test-capability.js";
+import { linkPrimaryTestDependencies, pruneTestHandoff } from "../../../verification/functions/test-capability.js";
 import { getRecentArtifactsByMimeType } from "../../../queue/functions/artifacts.js";
 import { knownRedCommandsFromReceipts } from "./known-red-test-history.js";
 import { getDb } from "../../../../shared/storage/functions/index.js";
@@ -44,8 +40,7 @@ import "../../../../shared/platform/functions/subprocess-output.js";
 import "../../../../shared/platform/functions/process-env.js";
 import { describeToolchain, toolchainFingerprint } from "../../../settings/functions/verification-policy.js";
 import { verificationOutcome } from "./verification-outcome.js";
-import { withLineagePathsRestored } from "../../../verification/functions/lineage-tree.js";
-import { TEST_EXECUTION_RECEIPT_KIND, TEST_EXECUTION_RECEIPT_MIME_TYPE, TEST_EXECUTION_REUSE_KIND, REPOSITORY_PLAN_UNAVAILABLE_CHECK_ID, UNESTABLISHED_COVERAGE_STATUSES, VERIFICATION_DEPENDENCY_LOCK_INVALID } from "../../../../catalog/verification.js";
+import { TEST_EXECUTION_RECEIPT_KIND, TEST_EXECUTION_RECEIPT_MIME_TYPE, VERIFICATION_DEPENDENCY_LOCK_INVALID } from "../../../../catalog/verification.js";
 import { checkRunsFailureFingerprint, comparableTestFailureFingerprint, nodeSpecFailingTests, testFailureFingerprint, testFailureInventory } from "./test-failure-evidence.js";
 import { discoverUnitTestCapability } from "../../../../shared/tools/functions/toolkit/unit-test-runner.js";
 import { testExecutionCounts } from "../../../../shared/tools/functions/toolkit/test-output-counts.js";
@@ -122,30 +117,6 @@ export function findFrozenTestBaseline(jobId, { policy = null, projectDir = null
       && isReusableReceipt(receipt, policy, { projectDir })) || null;
 }
 
-function findLatestFrozenTestBaseline(jobId) {
-  return storedReceipts(jobId)
-    .filter((receipt) => receipt.phase === "baseline")
-    .sort((left, right) => Number(right.artifact_id || 0) - Number(left.artifact_id || 0))[0] || null;
-}
-
-function findPostChangeReceipt(jobId, planId, commitHash, {
-  policy = null, projectDir = null, treeFingerprint = null, accept = () => true,
-} = {}) {
-  return storedReceipts(jobId)
-    // Artifacts arrive oldest first; a later rerun supersedes the old result
-    // in either direction without deleting the historical evidence.
-    .sort((left, right) => Number(right.artifact_id) - Number(left.artifact_id))
-    .find((receipt) => (
-      receipt.phase === "post_change"
-      && receipt.plan_id === planId
-      && receipt.commit_hash === commitHash
-      && !!treeFingerprint
-      && receipt.tree_fingerprint === treeFingerprint
-      && isReusableReceipt(receipt, policy, { projectDir })
-      && accept(receipt)
-    )) || null;
-}
-
 function repositoryReceiptCandidates(jobId, limit = 512) {
   const rows = getDb().prepare(`
     SELECT id
@@ -201,87 +172,6 @@ export function workItemCommandReceipts(workItemId, {
     .filter((receipt) => receipt
       && receipt.command === command
       && (receipt.cwd_relative || null) === (cwdRelative || null));
-}
-
-async function findRepositoryFrozenTestBaseline({
-  jobId,
-  planId,
-  plan,
-  commitHash,
-  policy,
-  projectDir,
-  treeFingerprint,
-} = {}) {
-  if (!jobId || !planId || !commitHash || !projectDir || !treeFingerprint) return null;
-  const repositoryFingerprintValue = await repositoryFingerprint(projectDir);
-  if (!repositoryFingerprintValue) return null;
-  const receipt = repositoryReceiptCandidates(jobId).find((receipt) => (
-    receipt.phase === "baseline"
-    && !receipt.reuse_scope
-    && receipt.repository_fingerprint === repositoryFingerprintValue
-    && receipt.plan_id === planId
-    && receipt.commit_hash === commitHash
-    && receipt.tree_fingerprint === treeFingerprint
-    && isReusableReceipt(receipt, policy, { projectDir })
-  )) || null;
-  if (receipt && baselineChecksHaveNewEvidence(plan.execution_checks?.length ? plan.execution_checks : [plan],
-    { cwd: projectDir, policy }, receipt.artifact_id)) return null;
-  return receipt;
-}
-
-function storeRepositoryBaselineReference(job, receipt, { reuseScope = "repository_commit" } = {}) {
-  const {
-    artifact_id: sourceArtifactId,
-    artifact_job_id: sourceJobId,
-    created_at: sourceCreatedAt,
-    reused: _reused,
-    ...sourceReceipt
-  } = receipt;
-  return storeReceipt(job, null, {
-    ...sourceReceipt,
-    reuse_scope: reuseScope,
-    reuse_source_artifact_id: sourceArtifactId || null,
-    reuse_source_job_id: sourceJobId || null,
-    reuse_source_created_at: sourceCreatedAt || null,
-    reused: true,
-    created_at: new Date().toISOString(),
-  });
-}
-
-function recordPostChangeReuse(job, attemptId, sourceReceipt) {
-  const sourceId = Number(sourceReceipt?.artifact_id);
-  if (!Number.isSafeInteger(sourceId) || sourceId <= 0) return null;
-  const consumer = {
-    job_id: Number(job.id),
-    attempt_id: Number.isSafeInteger(Number(attemptId)) && Number(attemptId) > 0 ? Number(attemptId) : null,
-    phase: "post_change",
-  };
-  const existing = getArtifacts(job.id, "log").find((artifact) => {
-    let detail;
-    try { detail = JSON.parse(String(artifact.content_json || "{}")); } catch { return false; }
-    return detail.kind === TEST_EXECUTION_REUSE_KIND
-      && detail.source_artifact_id === sourceId
-      && detail.consumer?.job_id === consumer.job_id
-      && detail.consumer?.attempt_id === consumer.attempt_id;
-  });
-  if (existing) return existing.id;
-  const artifact = storeArtifact({
-    work_item_id: job.work_item_id,
-    job_id: job.id,
-    attempt_id: consumer.attempt_id,
-    artifact_type: "log",
-    content_json: {
-      kind: TEST_EXECUTION_REUSE_KIND,
-      schema_version: 1,
-      source_artifact_id: sourceId,
-      source_job_id: sourceReceipt.artifact_job_id || job.id,
-      plan_id: sourceReceipt.plan_id || null,
-      commit_hash: sourceReceipt.commit_hash || null,
-      consumer,
-      observed_at: new Date().toISOString(),
-    },
-  });
-  return artifact.id;
 }
 
 // Debt attributed from other jobs' receipts is computed after the post-change
@@ -358,7 +248,6 @@ async function restoreAfterTest({
   siblingOwnedPaths = null,
   cleanupWorktree = null,
   cleanupPaths = restorePathsToHead,
-  allowProjectedBaseline = false,
 }) {
   const after = await porcelain(cwd);
   const afterCommit = await currentCommit(cwd);
@@ -394,7 +283,7 @@ async function restoreAfterTest({
     cleanupStatus = "required";
     try {
       if (ownWorktreeChanges) {
-        if (siblingPaths.size > 0 || allowProjectedBaseline) {
+        if (siblingPaths.size > 0) {
           // A whole-worktree reset would erase the sibling files too; undo
           // only what this test changed.
           // Without a sibling callback (a detached baseline checkout) every
@@ -534,42 +423,9 @@ async function attributeChangedTestFailures(fileResults, { base = null, scopePat
   let error = null;
   const native = registered || (edited.length ? (await testRunner.call("baseline", cwd,
     { base, paths: edited, timeoutMs: policy.wall_timeout_ms, signal }))?.results : null);
+  if (!native && edited.length) throw new Error("posse-test baseline unavailable");
   if (native) {
     for (const result of native) baseResults.set(result.path, result);
-  } else if (edited.length > 0) {
-    const [before, actualCommit, originalHeadRef] = await Promise.all([
-      porcelain(cwd),
-      currentCommit(cwd),
-      currentHeadRef(cwd),
-    ]);
-    try {
-      const run = await withLineagePathsRestored({
-        cwd,
-        baseCommit: base,
-        paths: [...scopePaths, ...edited],
-        run: () => runUnitTestFilesInSlot({
-          projectDir: cwd,
-          paths: edited,
-          capability: discoverUnitTestCapability({ projectDir: cwd }),
-          timeoutMs: policy.wall_timeout_ms,
-          signal, slotKey,
-        }),
-      });
-      for (const result of run?.results || []) baseResults.set(result.path, result);
-    } catch (runError) {
-      if (signal?.aborted) throw runError;
-      error = String(runError?.message || runError).slice(0, 300);
-    }
-    const { cleanupStatus, cleanupError } = await restoreAfterTest({
-      ...cleanupOptions,
-      before,
-      actualCommit,
-      originalHeadRef,
-    });
-    if (cleanupStatus === "failed" || cleanupStatus === "unavailable") {
-      baseResults.clear();
-      error = cleanupError || "base run cleanup failed";
-    }
   }
   const files = failing.map((result) => {
     const baseResult = baseResults.get(result.path) || null;
@@ -603,47 +459,9 @@ function baselineFailingTests(run) {
   return [...new Set(nodeSpecFailingTests(run.stdout).map((test) => test.name))].slice(0, 50);
 }
 
-async function attributeDeclaredTestFailure(result, plan, { base, scopePaths, policy, cleanupOptions, signal = null, slotKey = null }) {
-  if (result.status !== "failed" || !base || !scopePaths?.length
-    || plan.verification_eligible === false || plan.source === "operator_approved_operation") return null;
-  const { cwd } = cleanupOptions;
-  const [before, actualCommit, originalHeadRef] = await Promise.all([porcelain(cwd), currentCommit(cwd), currentHeadRef(cwd)]);
-  if (String(before || "").trim()) return null;
-  let baseline = null;
-  try {
-    baseline = await withLineagePathsRestored({ cwd, baseCommit: base, paths: scopePaths,
-      run: () => runFrozenTestPlanOnce(plan, { cwd, timeoutMs: policy.wall_timeout_ms, signal, slotKey }),
-    });
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    /* Without a trustworthy comparison, retain the original failure. */
-  }
-  const cleanup = await restoreAfterTest({ ...cleanupOptions, before, actualCommit, originalHeadRef });
-  if (!["not_needed", "completed"].includes(cleanup.cleanupStatus)) {
-    return { commit: base, debt_only: false, cleanup_status: cleanup.cleanupStatus,
-      error: cleanup.cleanupError || "Could not restore the workspace after the attribution check." };
-  }
-  if (!baseline) return null;
-  const comparableBaseline = { ...baseline, execution_root: cwd, exit_code: baseline.code ?? null };
-  const delta = testExecutionDelta(comparableBaseline, { ...result, execution_root: cwd, exit_code: result.code ?? null });
-  // What the base run executed, so coverage of the debt can be judged.
-  return { commit: base, comparison: "scoped_change_removed", baseline_status: baseline.status,
-    delta, debt_only: delta === "persistent_failure",
-    baseline_test_counts: baseline.test_counts || null,
-    baseline_failure_fingerprint: comparableTestFailureFingerprint(comparableBaseline),
-    baseline_failure_inventory: testFailureInventory(comparableBaseline),
-    baseline_failing_tests: baselineFailingTests(baseline),
-    ...(Array.isArray(baseline.check_runs) ? { baseline_check_runs: baseline.check_runs.map((check) => ({
-      check_id: check.check_id, intent: check.intent, status: check.status,
-      test_counts: check.test_counts || null, failure_fingerprint: check.failure_fingerprint ?? null,
-      failure_inventory: check.failure_inventory || null,
-    })) } : {}) };
-}
-
 export async function executeReceipt({
   job,
   plan,
-  phase,
   cwd,
   commitHash = null,
   attemptId = null,
@@ -651,16 +469,12 @@ export async function executeReceipt({
   cleanupWorktree = null,
   siblingOwnedPaths = null,
   cleanupPaths = restorePathsToHead,
-  baselineReceipt = null,
   dependencyRepair = null,
-  allowProjectedBaseline = false,
   signal = null,
   slotKey = null,
-  baselineChecks = null,
-  baselinePlanJobId = null,
 } = {}) {
   signal?.throwIfAborted();
-  if (phase === "baseline" && !baselineChecks) baselineChecks = new PlanBaselineChecks();
+  const phase = "post_change";
   // Every run below takes the work item's verification slot and stops when
   // the job is aborted.
   const execution = { signal, slotKey };
@@ -702,9 +516,8 @@ export async function executeReceipt({
     ...(plan.deferred_checks ? { deferred_checks: plan.deferred_checks, blocked_test_paths: plan.blocked_test_paths || [] } : {}),
     normalized_argv: normalizedArgv,
     normalized_cwd: plan.cwd_relative || ".",
-    baseline_commit_hash: phase === "baseline" ? (commitHash || actualCommit) : null,
-    ...(phase === "baseline" && baselinePlanJobId ? { plan_baseline_job_id: baselinePlanJobId } : {}),
-    assessed_commit_hash: phase === "post_change" ? (commitHash || actualCommit) : null,
+    baseline_commit_hash: null,
+    assessed_commit_hash: commitHash || actualCommit,
     tree_fingerprint: initialPorcelain
       ? dirtyFingerprintFromDigests(actualCommit, initialPorcelain, initialDirtyDigests)
       : worktreeFingerprint(actualCommit, initialPorcelain),
@@ -716,12 +529,10 @@ export async function executeReceipt({
     && commitHash !== actualCommit
     && await isAncestorCommit(cwd, commitHash, actualCommit)
   );
-  const changedTestPaths = phase === "post_change" && Array.isArray(plan.changed_unit_test_paths)
+  const changedTestsBase = { base: plan.changed_tests_base || null, registered: plan.registered_results };
+  const changedTestPaths = Array.isArray(plan.changed_unit_test_paths)
     ? plan.changed_unit_test_paths
     : [];
-  const changedTestsBase = phase === "post_change"
-    ? { base: plan.changed_tests_base || null, scopePaths: plan.changed_tests_scope || [], registered: plan.registered_results }
-    : {};
   if (plan.validation_error) {
     // A rejected declared plan does not run, but the change's own test files
     // still do when the tree is the assessed commit and clean.
@@ -757,40 +568,6 @@ export async function executeReceipt({
       created_at: new Date().toISOString(),
     });
   }
-  // An unavailable registry obligation has no command of its own to validate.
-  if (!["task_ab_acceptance", "operator_approved_operation", "planner_unit_tests"].includes(plan.source)
-    && plan.check_id !== REPOSITORY_PLAN_UNAVAILABLE_CHECK_ID && phase === "baseline") {
-    const repositoryValidation = validatePlannerTestCommandForRepository(plan.command, cwd, {
-      filesToCreate: JSON.parse(job?.payload_json || "{}").files_to_create || [],
-    });
-    if (!repositoryValidation.ok) {
-      return storeReceipt(job, attemptId, {
-        kind: RECEIPT_KIND,
-        schema_version: RECEIPT_SCHEMA_VERSION,
-        phase,
-        plan_id: plan.plan_id,
-        command: plan.command,
-        source: plan.source,
-        verification_eligible: false,
-        validation_error: repositoryValidation.reason,
-        commit_hash: commitHash || actualCommit,
-        executed_commit_hash: null,
-        ...receiptIdentity,
-        status: "invalid_test_plan",
-        ok: null,
-        exit_code: null,
-        duration_ms: 0,
-        failure_fingerprint: null,
-        reason: repositoryValidation.reason,
-        cleanup_status: "not_attempted",
-        stdout: "",
-        stderr: "",
-        stdout_truncated: false,
-        stderr_truncated: false,
-        created_at: new Date().toISOString(),
-      });
-    }
-  }
   if (commitHash && actualCommit && commitHash !== actualCommit && !testedIntegratedDescendant) {
     return storeReceipt(job, attemptId, {
       kind: RECEIPT_KIND,
@@ -819,7 +596,7 @@ export async function executeReceipt({
   }
   const before = initialPorcelain;
   const beforeDirtyDigests = before ? initialDirtyDigests : null;
-  if (before && (!allowProjectedBaseline || !beforeDirtyDigests)) {
+  if (before) {
     return storeReceipt(job, attemptId, {
       kind: RECEIPT_KIND,
       schema_version: RECEIPT_SCHEMA_VERSION,
@@ -850,11 +627,8 @@ export async function executeReceipt({
     : cwd;
   const hasExecutionChecks = Array.isArray(plan.execution_checks) && plan.execution_checks.length > 0;
   const rawResult = hasExecutionChecks
-    ? await runVerificationChecks(plan, { cwd, policy: effectivePolicy, phase, baselineChecks, ...execution,
-        baselineCommit: plan.capability_base_commit || (baselineReceipt?.status === "passed" ? baselineReceipt.commit_hash : null) || "HEAD" })
-    : phase === "baseline"
-    ? await baselineChecks.run(plan, { cwd, policy: effectivePolicy, signal }, () => runVerificationCheck(plan, {
-        cwd, policy: effectivePolicy, phase, ...execution, baselineCommit: plan.capability_base_commit || "HEAD" }))
+    ? await runVerificationChecks(plan, { cwd, policy: effectivePolicy, phase, ...execution,
+        baselineCommit: plan.capability_base_commit || "HEAD" })
     : Array.isArray(plan.unit_test_paths)
     ? await runUnitTestFilesInSlot({
         projectDir: cwd,
@@ -862,26 +636,23 @@ export async function executeReceipt({
         capability: discoverUnitTestCapability({ projectDir: cwd }),
         timeoutMs: effectivePolicy.wall_timeout_ms,
         ...execution,
-      }).then((aggregate) => unitTestCommandResult(aggregate, { cwd, filesToCreate: phase === "baseline" ? [] : plan.files_to_create || [],
-        baselineCommit: plan.capability_base_commit || (baselineReceipt?.status === "passed" ? baselineReceipt.commit_hash : null) || "HEAD" }))
+      }).then((aggregate) => unitTestCommandResult(aggregate, { cwd, filesToCreate: plan.files_to_create || [],
+        baselineCommit: plan.capability_base_commit || "HEAD" }))
     : await runCommand(executionCommand, {
         cwd: executionCwd,
         timeoutMs: effectivePolicy.wall_timeout_ms,
         idleTimeoutMs: effectivePolicy.idle_timeout_ms,
         ...execution,
         trustedShell: plan.source === "task_ab_acceptance",
-        filesToCreate: (phase === "baseline" ? [] : plan.files_to_create || []).map((file) => path.relative(executionCwd, path.resolve(cwd, file))),
-        baselineCommit: plan.capability_base_commit || (baselineReceipt?.status === "passed" ? baselineReceipt.commit_hash : null) || "HEAD",
+        filesToCreate: (plan.files_to_create || []).map((file) => path.relative(executionCwd, path.resolve(cwd, file))),
+        baselineCommit: plan.capability_base_commit || "HEAD",
       });
-  const plannerClassifiedResult = !hasExecutionChecks && !["task_ab_acceptance", "operator_approved_operation"].includes(plan.source) && phase === "baseline"
-    ? classifyPackageManagerTestPlanFailure(executionCommand, rawResult)
-    : rawResult;
-  const result = hasExecutionChecks ? plannerClassifiedResult : classifyNestedRunnerInfrastructureFailure(
+  const result = hasExecutionChecks ? rawResult : classifyNestedRunnerInfrastructureFailure(
     executionCommand,
-    plannerClassifiedResult,
+    rawResult,
     { projectRoot: executionCwd },
   );
-  const cleanupOptions = { cwd, siblingOwnedPaths, cleanupWorktree, cleanupPaths, allowProjectedBaseline };
+  const cleanupOptions = { cwd, siblingOwnedPaths, cleanupWorktree, cleanupPaths };
   let { cleanupStatus, cleanupError, siblingPaths } = await restoreAfterTest({
     ...cleanupOptions,
     before,
@@ -890,12 +661,8 @@ export async function executeReceipt({
     originalHeadRef,
   });
   const cleanedUp = ["not_needed", "completed"].includes(cleanupStatus);
-  // When nothing was declared, the changed test files are the plan and have
-  // no baseline: their failures are compared with the base tree here.
-  const planAttribution = phase === "post_change" && cleanedUp
-    ? (plan.source === "changed_unit_tests"
-      ? await attributeChangedTestFailures(result.file_results, { ...changedTestsBase, ...execution, policy: effectivePolicy, cleanupOptions })
-      : await attributeDeclaredTestFailure(result, plan, { ...changedTestsBase, ...execution, policy: effectivePolicy, cleanupOptions }))
+  const planAttribution = cleanedUp && plan.source === "changed_unit_tests"
+    ? await attributeChangedTestFailures(result.file_results, { ...changedTestsBase, ...execution, policy: effectivePolicy, cleanupOptions })
     : null;
   // Only once the plan's drift check and cleanup are done do the changed test
   // files run, in a window of their own.
@@ -992,7 +759,7 @@ export async function executeReceipt({
     ...(dependencyRepair ? { dependency_repair: dependencyRepair } : {}),
     created_at: new Date().toISOString(),
   };
-  const delta = baselineReceipt || planAttribution ? testExecutionDelta(baselineReceipt, receiptData) : null;
+  const delta = planAttribution ? testExecutionDelta(null, receiptData) : null;
   const comparison = delta === "fixed"
     ? "fixed"
     : delta === "persistent_failure"
@@ -1067,13 +834,9 @@ function pruneJobTests(job, payload, cwd) {
       payload[field] = [...new Set([...(payload[field] || []), ...(durable[field] || [])])];
     }
   }
-  const baseline = job?.id ? findLatestFrozenTestBaseline(job.id) : null;
-  const withBaseline = baseline?.status === "passed" && baseline.commit_hash
-    && baseline.commit_hash !== payload._test_capability_base_commit
-    ? { ...payload, _test_capability_base_commit: baseline.commit_hash } : payload;
   // The persisted prune links the primary checkout's lock-matched install
   // first, so its descendants do not inherit a runner the link would supply.
-  const pruned = pruneTestHandoff(withBaseline, cwd, { jobId: job?.id, linkDependencies: linkPrimaryTestDependencies });
+  const pruned = pruneTestHandoff(payload, cwd, { jobId: job?.id, linkDependencies: linkPrimaryTestDependencies });
   if (pruned !== payload) {
     // Persist before dev/assessment handoff so fix and replan descendants do
     // not inherit the discarded command. Historical receipts stay intact.
@@ -1084,115 +847,6 @@ function pruneJobTests(job, payload, cwd) {
     }
   }
   return payload;
-}
-
-async function collectPreDevelopmentTestBaseline({
-  job,
-  payload,
-  cwd,
-  timeoutMs = null,
-  idleTimeoutMs = undefined,
-  policy = null,
-  cleanupWorktree = null,
-  siblingOwnedPaths = null,
-  repairDependencies = null,
-  signal = null,
-} = {}) {
-  if (!cwd) {
-    const legacy = findFrozenTestBaseline(job?.id);
-    return legacy ? { ...legacy, reused: true } : null;
-  }
-  const effectivePolicy = effectiveVerificationPolicy({ cwd, policy, timeoutMs, idleTimeoutMs });
-  payload = pruneJobTests(job, payload, cwd);
-  const plan = resolveFrozenTestPlan(job, payload, { cwd });
-  if (!plan) return null;
-  const existing = findFrozenTestBaseline(job?.id, { policy: effectivePolicy, projectDir: cwd, planId: plan.plan_id });
-  if (existing) return { ...existing, reused: true };
-  // An approved operational command is intentionally single-phase. Running a
-  // migration, build, generator, or server-start command against the baseline
-  // can mutate state before implementation and still is not test evidence.
-  if (plan.source === "operator_approved_operation") return null;
-  const rootJobId = Number(payload?.root_job_id || payload?.original_job_id || 0);
-  if (Number.isSafeInteger(rootJobId) && rootJobId > 0 && rootJobId !== Number(job?.id)) {
-    const rootBaseline = findFrozenTestBaseline(rootJobId, { policy: effectivePolicy, projectDir: cwd, planId: plan.plan_id });
-    if (rootBaseline?.plan_id === plan.plan_id) {
-      return storeRepositoryBaselineReference(job, rootBaseline, { reuseScope: "lineage_root" });
-    }
-  }
-  const headCommit = await currentCommit(cwd);
-  // With a commit the baseline runs in a pinned clean checkout of it (below),
-  // so another job's baseline for the same commit and plan is the same run
-  // whatever the shared tree's dirt; isReusableReceipt still requires the
-  // same policy, toolchain, and environment files. Without a commit there is
-  // no pinned run to reuse.
-  const repositoryBaseline = headCommit
-    ? await findRepositoryFrozenTestBaseline({
-        jobId: job?.id,
-        planId: plan.plan_id,
-        plan,
-        commitHash: headCommit,
-        policy: effectivePolicy,
-        projectDir: cwd,
-        treeFingerprint: worktreeFingerprint(headCommit, ""),
-      })
-    : null;
-  if (repositoryBaseline) return storeRepositoryBaselineReference(job, repositoryBaseline);
-  const prior = findLatestFrozenTestBaseline(job?.id);
-  if (prior) {
-    // A non-reusable baseline may be retried only while the worktree is still
-    // at the same pre-development commit. Once implementation has committed,
-    // recording a new "baseline" would test the changed tree and can disguise
-    // a regression as a persistent pre-existing failure.
-    if (!prior.commit_hash || !headCommit || prior.commit_hash !== headCommit) {
-      const ownAttemptCommits = getDb().prepare(`
-        SELECT commit_hash FROM job_attempts
-        WHERE job_id = ? AND commit_hash IS NOT NULL AND TRIM(commit_hash) != ''
-      `).all(Number(job?.id)).map((row) => String(row.commit_hash || "").trim()).filter(Boolean);
-      let ownCommitReachable = false;
-      for (const commit of ownAttemptCommits) {
-        if (await isAncestorCommit(cwd, commit, headCommit)) {
-          ownCommitReachable = true;
-          break;
-        }
-      }
-      if (ownCommitReachable) return null;
-    }
-  }
-  const rootBaseCommit = String(payload?.root_base_commit || "").trim();
-  const lineagePaths = [...new Set([
-    ...(Array.isArray(payload?.files_to_modify) ? payload.files_to_modify : []),
-    ...(Array.isArray(payload?.files_to_create) ? payload.files_to_create : []),
-    ...(Array.isArray(payload?.files_to_delete) ? payload.files_to_delete : []),
-  ])];
-  const useLineageProjection = !!(rootBaseCommit && lineagePaths.length > 0);
-  // The detached checkout below is private, but the slot is the work item's
-  // worktree's: the baseline queues with its other jobs' verification.
-  const slotKey = testWorktreeSlotKey(cwd);
-  const runAt = async (executionCwd, cleanup) => {
-    const executeBaseline = (dependencyRepair = null) => executeReceipt({
-      job, plan, phase: "baseline", cwd: executionCwd,
-      commitHash: rootBaseCommit || headCommit || null,
-      policy: effectivePolicy, cleanupWorktree: cleanup,
-      siblingOwnedPaths: executionCwd === cwd ? siblingOwnedPaths : null,
-      dependencyRepair,
-      allowProjectedBaseline: useLineageProjection,
-      signal, slotKey,
-    });
-    const runBaseline = (dependencyRepair = null) => useLineageProjection
-      ? withLineagePathsRestored({ cwd: executionCwd, baseCommit: rootBaseCommit, paths: lineagePaths,
-          run: () => executeBaseline(dependencyRepair) })
-      : executeBaseline(dependencyRepair);
-    const receipt = await runBaseline();
-    return retryAfterDependencyRepair(receipt,
-      typeof repairDependencies === "function" ? (unavailable) => repairDependencies(unavailable, executionCwd) : null,
-      (dependencyRepair) => runBaseline(dependencyRepair));
-  };
-  // Always pin the baseline before execution: a clean shared tree can become
-  // dirty between this check and the test runner starting. Lineage projections
-  // also run in the detached checkout and never restore over sibling edits.
-  return headCommit
-    ? withBaselineCheckout({ cwd, commit: headCommit, run: runAt })
-    : runAt(cwd, cleanupWorktree);
 }
 
 /** Select only the task's declared paths; an empty scope owns no shared changes. */
@@ -1247,54 +901,14 @@ export async function lineageChangedTestPaths({
   const base = lineageBaseCommit(job, payload) || String(fallbackBase || "").trim();
   if (!base) return none;
   const native = await testRunner.call("changed", cwd, { base, head });
-  if (native) {
-    const inScope = declaredScopeIncludes(payload);
-    const foreign = unfinishedTestOwners(job, payload);
-    const allowed = file => inScope(file) && !foreign.has(file);
-    const runnable = file => allowed(file) && !exclude.includes(file);
-    return { base: native.base, scopePaths: native.paths.filter(allowed),
-      paths: [...native.added, ...native.modified].filter(runnable).sort(),
-      addedPaths: native.added.filter(runnable), indexed: true };
-  }
-  let changed;
-  try {
-    const range = head ? [`${base}..${head}`] : [base];
-    // --relative: name the project's files as the declared scope does when
-    // the project is a subdirectory of its repository.
-    const output = await gitExecAsync(["diff", "--name-status", "--relative", "-z", ...range, "--"], cwd, { trim: false });
-    changed = nameStatusChanges(output);
-  } catch {
-    return { ...none, base };
-  }
+  if (!native) throw new Error("posse-test could not determine changed files. Check the worker and test:methods heartbeat.");
   const inScope = declaredScopeIncludes(payload);
-  const foreignOwners = unfinishedTestOwners(job, payload);
-  const scopePaths = changed.paths.filter((candidate) => inScope(candidate) && !foreignOwners.has(candidate));
-  const capability = discoverUnitTestCapability({ projectDir: cwd });
-  const excluded = new Set(exclude);
-  const runnable = (candidates) => candidates
-    .filter((candidate) => inScope(candidate) && capability.files.includes(candidate) && !excluded.has(candidate))
-    .slice(0, 24);
-  return { base, paths: runnable(scopePaths), scopePaths, addedPaths: runnable(changed.added) };
-}
-
-// `git diff --name-status -z`: a status field, then one path, or for a rename
-// or copy the old and new paths. Each change is named by its resulting path,
-// as `--name-only` names it; the added ones are listed apart.
-function nameStatusChanges(output) {
-  const fields = String(output || "").split("\0");
-  const paths = [];
-  const added = [];
-  for (let index = 0; index < fields.length;) {
-    const status = fields[index];
-    if (!status) { index += 1; continue; }
-    const renamed = /^[RC]/u.test(status);
-    const target = fields[index + (renamed ? 2 : 1)];
-    index += renamed ? 3 : 2;
-    if (!target) continue;
-    paths.push(target);
-    if (renamed || status.startsWith("A")) added.push(target);
-  }
-  return { paths, added };
+  const foreign = unfinishedTestOwners(job, payload);
+  const allowed = file => inScope(file) && !foreign.has(file);
+  const runnable = file => allowed(file) && !exclude.includes(file);
+  return { base: native.base, scopePaths: native.paths.filter(allowed),
+    paths: [...native.added, ...native.modified].filter(runnable).sort(),
+    addedPaths: native.added.filter(runnable) };
 }
 
 /**
@@ -1347,20 +961,8 @@ export async function ensurePostChangeTestReceipt({
   if (!cwd) return null;
   payload = pruneJobTests(job, payload, cwd);
   const effectivePolicy = effectiveVerificationPolicy({ cwd, policy, timeoutMs, idleTimeoutMs });
-  const indexed = !!(await testRunner.call("status", cwd, { signal }));
-  const baseline = indexed ? null : findFrozenTestBaseline(job?.id, { policy: effectivePolicy, projectDir: cwd });
   const assessedCommit = commitHash || await currentCommit(cwd);
-  let plan = baseline
-    ? frozenTestPlanFromReceipt(baseline)
-    : resolveFrozenTestPlan(job, payload, { cwd });
-  // Upgrade saved broad-suite receipts as well as newly planned jobs.
-  plan = scopeJobTestPlan(plan, { job, payload, cwd });
-  // An in-flight job may already have failed receipts for the discarded
-  // selection. Record its current unavailable result rather than leaving a
-  // historical failure as the latest evidence for this same candidate.
-  if (!indexed && !plan && payload._pruned_tests?.length) {
-    plan = prunedTestPlan(payload);
-  }
+  let plan = scopeJobTestPlan(resolveFrozenTestPlan(job, payload, { cwd }), { job, payload, cwd });
   if (plan && payload._test_capability_base_commit) plan = { ...plan, capability_base_commit: payload._test_capability_base_commit };
   const lineageBase = lineageBaseCommit(job, payload);
   // Every discovered test file the change creates or edits runs in the
@@ -1374,7 +976,6 @@ export async function ensurePostChangeTestReceipt({
         payload,
         cwd,
         head: assessedCommit,
-        fallbackBase: baseline?.commit_hash,
         exclude: [],
       })
     : { base: null, paths: [], scopePaths: [], addedPaths: [] };
@@ -1382,16 +983,17 @@ export async function ensurePostChangeTestReceipt({
   // A failing changed test file is compared with the base tree before it
   // counts against the change.
   const modified = changedPaths.filter(file => !changed.addedPaths.includes(file));
-  const registration = changed.indexed && modified.length
+  const registration = modified.length
     ? await testRunner.call("baseline", cwd, { base: changed.base, paths: modified,
       timeoutMs: effectivePolicy.wall_timeout_ms, signal }) : null;
+  if (modified.length && !Array.isArray(registration?.results)) throw new Error("posse-test baseline unavailable");
   const changedAttribution = { changed_tests_base: changed.base, changed_tests_scope: changed.scopePaths,
     registered_results: registration?.results };
   if (changedPaths.length > 0 && plan) {
     // They join the declared plan rather than replace it.
     plan = { ...plan, changed_unit_test_paths: changedPaths, ...changedAttribution };
   } else if (changedPaths.length > 0) {
-    plan = changedUnitTestPlan(changedPaths, { cwd, base: changed.base, scopePaths: changed.scopePaths });
+    plan = changedUnitTestPlan(changedPaths, { cwd, capability: { files: changedPaths }, base: changed.base, scopePaths: changed.scopePaths });
   }
   if (!plan) return null;
   plan = { ...plan, ...changedAttribution };
@@ -1401,7 +1003,6 @@ export async function ensurePostChangeTestReceipt({
       const identity = comparableTestFailureFingerprint(receipt);
       if (receipt?.status === "failed" && identity) identities.add(identity);
     };
-    add(baseline);
     if (lineageBase) {
       const candidates = repositoryReceiptCandidates(job.id)
         .filter((receipt) => receipt.status === "failed"
@@ -1419,58 +1020,16 @@ export async function ensurePostChangeTestReceipt({
       debt_only: postChange?.status === "failed" && (
         (!!postIdentity && identities.has(postIdentity))
         || postChange?.baseline_attribution?.debt_only === true
-        || testExecutionDelta(baseline, postChange) === "persistent_failure"
       ),
     };
   };
-  // The changed test files' result is reused only on the same terms as the
-  // plan's: they ran to a pass or a fail. One that never ran to a result runs
-  // again on reassessment, with the plan.
-  const changedTestPaths = JSON.stringify(plan.changed_unit_test_paths || []);
-  // The detached candidate is immutable even while the shared branch moves
-  // or siblings write. Reuse its receipt by the assessed tree, not live dirt.
-  const reusableTreeFingerprint = assessedCommit ? worktreeFingerprint(assessedCommit, "") : null;
-  // A pass whose coverage was never established is not reused either: a
-  // reassessment, or a retry after the runner was fixed, runs it again under
-  // the current parsers instead of replaying the same unverified result.
-  // Baselines keep isReusableReceipt's terms (findFrozenTestBaseline).
-  const unestablished = (coverage) => UNESTABLISHED_COVERAGE_STATUSES.includes(coverage);
-  const coverageEstablished = (receipt) => receipt.status !== "passed" || (
-    !unestablished(receipt.coverage_status)
-    && !(Array.isArray(receipt.check_runs) ? receipt.check_runs : [])
-      .some((check) => check?.intent === "test" && unestablished(check.coverage_status))
-  );
-  const existing = indexed ? null : findPostChangeReceipt(job.id, plan.plan_id, assessedCommit, {
-    policy: effectivePolicy,
-    projectDir: cwd,
-    treeFingerprint: reusableTreeFingerprint,
-    accept: (receipt) => ![plan, ...(plan.execution_checks || [])].some((check) => testCommandCapability(check.command, cwd))
-      && coverageEstablished(receipt) && (changedTestPaths === "[]" || (
-      REUSABLE_RECEIPT_STATUSES.has(receipt.changed_tests?.status)
-      && JSON.stringify(receipt.changed_tests.paths || []) === changedTestPaths
-    )),
-  });
-  if (existing) {
-    const debt = await debtIdentitiesFor(existing);
-    recordPostChangeDebt(job, attemptId, existing, debt);
-    const reuseRecordId = recordPostChangeReuse(job, attemptId, existing);
-    return {
-      baseline,
-      post_change: { ...existing, reused: true,
-        reuse_source_artifact_id: existing.artifact_id,
-        reuse_record_artifact_id: reuseRecordId },
-      reused: true,
-      ...debt,
-    };
-  }
-  // As for the baseline: a private checkout, the work item's worktree's slot.
   const slotKey = testWorktreeSlotKey(cwd);
   const runAt = async (executionCwd, cleanup) => {
     const execute = (dependencyRepair = null) => executeReceipt({
-      job, plan, phase: "post_change", cwd: executionCwd, commitHash: assessedCommit,
+      job, plan, cwd: executionCwd, commitHash: assessedCommit,
       attemptId, policy: effectivePolicy, cleanupWorktree: cleanup,
       siblingOwnedPaths: executionCwd === cwd ? siblingOwnedPaths : null,
-      baselineReceipt: baseline, dependencyRepair,
+      dependencyRepair,
       signal, slotKey,
     });
     return retryAfterDependencyRepair(await execute(),
@@ -1485,7 +1044,7 @@ export async function ensurePostChangeTestReceipt({
   const debt = await debtIdentitiesFor(postChange);
   recordPostChangeDebt(job, attemptId, postChange, debt);
   return {
-    baseline,
+    baseline: null,
     post_change: postChange,
     reused: false,
     ...debt,
@@ -1553,9 +1112,4 @@ export function __testRunDeterministicTestCommand(command, options = {}) {
 
 export function __testParseCommandArguments(command) {
   return parseCommandArguments(command);
-}
-
-export async function ensurePreDevelopmentTestBaseline(options = {}) {
-  if (options.cwd && await testRunner.call("status", options.cwd, { signal: options.signal })) return null;
-  return baselineRuntimeClock.run(options.job, options.signal, (signal) => collectPreDevelopmentTestBaseline({ ...options, signal }));
 }

@@ -1,4 +1,3 @@
-import { testRunner } from "../../testing/classes/TestRunnerClient.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -6,8 +5,7 @@ import { POINTER_SUB_REPOSITORY_KINDS } from "../../../catalog/sub-repository.js
 import { filterPosseRuntimePaths } from "../../runtime/functions/ignore.js";
 import { parseJobPayload } from "../../queue/functions/payload.js";
 import { getDb } from "../../../shared/storage/functions/index.js";
-import { mergeCandidateRegisteredTests, runRegisteredTestsForMergeCandidate } from "../../../shared/tools/functions/toolkit/registered-tests.js";
-import { appendRequiredMergeTypechecks, runDeclaredMergeCandidateChecks, withTemporaryMergeCandidateCheckout } from "./merge-candidate-checks.js";
+import { runDeclaredMergeCandidateChecks, withTemporaryMergeCandidateCheckout } from "./merge-candidate-checks.js";
 import { boundMergeGateEvidence, mergeCheckFailureSummary } from "./merge-failure-diagnostics.js";
 import { gitNameList, gitProjectPrefix, topLiteralPathspec } from "./project-paths.js";
 import { isSubRepositoryCheckout, listSubRepositories } from "./sub-repositories.js";
@@ -199,18 +197,11 @@ export function prepareSubRepositorySquashes({ git, entries, branch, jobs, wiId,
         if (blocked.length) throw new Error(`Candidate tracks reserved paths: ${blocked.join(", ")}`);
         const tree = git(["write-tree"], checkout);
         const repositoryJobs = jobs.filter(job => parseJobPayload(job).repository === entry.path);
-        const indexed = !!testRunner.sync("status", entry.primary);
-        const registered = indexed ? { tests: [] } : mergeCandidateRegisteredTests({ cwd: entry.primary, workItemId: wiId, scopeFiles: files, repository: entry.path });
         const checks = withTemporaryMergeCandidateCheckout({
           cwd: checkout, git, dependencySources: [entry.primary, entry.mount],
         }, candidate => {
-          const options = { cwd: entry.primary, jobs: repositoryJobs, git, candidate, indexed, scopeFiles: files, deadlineMs, run };
-          if (!registered.tests.length) return runDeclaredMergeCandidateChecks(options);
-          const results = runRegisteredTestsForMergeCandidate({
-            cwd: candidate.checkout, workItemId: wiId, scopeFiles: files, selection: registered,
-            beforeEachTest: candidate.reset, deadlineMs, actor: { role: "assessor_handoff", workItemId: wiId },
-          });
-          return appendRequiredMergeTypechecks(results, options);
+          const options = { cwd: entry.primary, jobs: repositoryJobs, git, candidate, deadlineMs, run };
+          return runDeclaredMergeCandidateChecks(options);
         });
         entry.files = files;
         // No declared command, registered test or typecheck applies: nothing to verify.

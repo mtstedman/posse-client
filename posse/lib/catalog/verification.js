@@ -229,14 +229,6 @@ export const DIRTY_INPUT_FINGERPRINT_LIMITS = Object.freeze({ max_files: 2_000, 
 // Their digest is part of every receipt identity.
 export const VERIFICATION_ENVIRONMENT_FILES = Object.freeze([".env", ".env.test", ".env.testing", ".env.local", ".env.test.local"]);
 
-// Unit-test discovery: test, tests, testing, spec, specs, __tests__, or a name followed by
-// a separator (tests-e2e, test_utils), never testdata or testimonials. Helper
-// directories inside a test tree hold no test files of their own.
-export const TEST_DIRECTORY_NAME_PATTERN = /^(?:tests?|testing|specs?|__tests__)(?:[-_.].*)?$/i;
-export const TEST_HELPER_DIRECTORIES = Object.freeze([
-  "support", "helpers", "fixtures", "__fixtures__", "testdata", "mocks", "__mocks__", "stubs", "snapshots", "__snapshots__",
-]);
-
 // Frozen receipt compatibility, reuse eligibility, and compact evidence bounds.
 export const TEST_EXECUTION_RECEIPT_SCHEMA_VERSION = 1;
 // Execution semantics, independent of the persisted receipt shape.

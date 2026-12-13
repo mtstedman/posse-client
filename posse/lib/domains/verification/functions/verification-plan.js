@@ -88,7 +88,11 @@ function isCommitted(projectDir, relativePath) {
     const result = adminGitExec(["ls-tree", "--name-only", "HEAD", "--", relativePath], projectDir, {
       timeoutMs: 5_000,
     });
-    return String(result || "").trim().replace(/\\/g, "/") === relativePath;
+    if (String(result || "").trim().replace(/\\/g, "/") !== relativePath) return false;
+    // The committed text is what was reviewed. An edit made alongside the
+    // change under test is not trusted, matching posse-test.
+    adminGitExec(["diff", "--quiet", "HEAD", "--", relativePath], projectDir, { timeoutMs: 5_000 });
+    return true;
   } catch {
     return false;
   }

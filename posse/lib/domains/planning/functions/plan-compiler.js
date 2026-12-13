@@ -1,6 +1,4 @@
-import { testRunner } from "../../testing/classes/TestRunnerClient.js";
 import { readSubRepositoryDevBrief, storeSubRepositoryDevBriefEvidence } from "./sub-repository-dev-brief.js";
-import { registerPlanBaseline } from "./plan-baseline.js";
 import { PLANNER_EXISTING_JOB_PREFIX } from "../../../catalog/planning.js";
 import { retainedExistingJobDependencies, validExistingJobDependency } from "./existing-job-dependencies.js";
 import { captureRequirementContract, compileRequirementContracts, requirementContracts as inheritedContracts } from "./requirement-contract.js";
@@ -36,7 +34,7 @@ import { movedOutputPathReplacements, rewriteArtifactReferences, rewriteDownstre
 import { projectDbEffectivePermissions } from "../../../shared/tools/functions/toolkit/project-db/config.js";
 import { listProjectDbWrites, verifiedProjectDbExecution } from "../../../shared/tools/functions/toolkit/project-db/write-evidence.js";
 import { normalizeRiskTags, resolveTaskExecutionPolicy } from "../../handoff/functions/helpers/execution-policy.js";
-import { operationalCommandApprovalRequest, validatePlannerTestCommand, validatePlannerTestCommandForRepository } from "../../verification/functions/planner-test-command.js";
+import { operationalCommandApprovalRequest, validatePlannerTestCommandForRepository } from "../../verification/functions/planner-test-command.js";
 import { validateSkillIds } from "../../../shared/skills/functions/registry.js";
 import { discoverUnitTestCapability } from "../../../shared/tools/functions/toolkit/unit-test-runner.js";
 import { buildStructuredDataPromotePlan as buildStructuredDataPromotePlanFromModule, getExplicitIntakeBindings as getExplicitIntakeBindingsFromModule, getCreateFileKindSummary as getCreateFileKindSummaryFromModule, inferPromoteTask as inferPromoteTaskFromModule, looksLikeArtifactGenerationTask as looksLikeArtifactGenerationTaskFromModule, looksLikeRepoCodeCreationTask as looksLikeRepoCodeCreationTaskFromModule, createsRepoPathFiles as createsRepoPathFilesFromModule, declaresOnlyArtifactScope as declaresOnlyArtifactScopeFromModule, looksLikeRepoDesignTask as looksLikeRepoDesignTaskFromModule, looksLikeStructuredDataRepoTransformTask as looksLikeStructuredDataRepoTransformTaskFromModule, normalizePromoteMappings as normalizePromoteMappingsFromModule, stripRedundantCodeCreateRoots, validatePlannedTask as validatePlannedTaskFromModule } from "./plan-routing.js";
@@ -345,7 +343,6 @@ export function createJobsFromPlan(worker, planJob, tasks, options = {}) {
   try {
     stampPlanCompile(planJob, attemptId, false);
     compileJobsFromPlan(worker, planJob, tasks, options, createdJobIds);
-    registerPlanBaseline(planJob, createdJobIds);
     // Inside the try: a batch whose completion could not be recorded is
     // canceled like any other failed compile, so the retry cannot duplicate it.
     stampPlanCompile(planJob, attemptId, true);
@@ -2250,15 +2247,6 @@ function compileJobsFromPlan(worker, planJob, tasks, {
         // A sub-repository job runs, tests, and verifies at that repository's
         // root, which planners read inside the project checkout.
         const taskRoot = t.repository ? path.join(planReadRoot, t.repository) : planReadRoot;
-        // Validate the planner's declared test command with the same
-        // allowlist the frozen-test runtime applies. A command the runtime
-        // will reject must not raise the assessor's pass-confidence floor —
-        // it can never produce the executable evidence the floor assumes.
-        let plannerTestCommandValid = null;
-        let operationalCommandApproval = null;
-        let rejectedPlannerTestCommand = null;
-        const indexed = !!testRunner.sync("status", taskRoot);
-        const declaredTestCommand = !indexed && typeof t.test_command === "string" ? t.test_command.trim() : "";
         const requestedTestsToRun = Array.isArray(t.tests_to_run) ? repositoryRelativeTests(t.repository, t.tests_to_run, subRepositories) : [];
         const unitTestCapability = requestedTestsToRun.length > 0
           ? discoverUnitTestCapability({ projectDir: taskRoot })
@@ -2268,62 +2256,7 @@ function compileJobsFromPlan(worker, planJob, tasks, {
           .filter((value) => unitTestCapability?.available && unitTestCapability.files.includes(value)))]
           .slice(0, 24);
         const writeTests = t.write_tests === true;
-        if (shouldApplyExecutionPolicy && !pinnedTestCommand) {
-          if (declaredTestCommand) {
-            const testCommandValidation = validatePlannerTestCommand(declaredTestCommand);
-            const repositoryValidation = testCommandValidation.ok
-              ? validatePlannerTestCommandForRepository(declaredTestCommand, taskRoot, { filesToCreate: repositoryPayloadScope(t).files_to_create || [] })
-              : testCommandValidation;
-            plannerTestCommandValid = repositoryValidation.ok;
-            // A Node script with arguments in a repository that declares no
-            // runner is an operational command, not an invalid test.
-            const undeclaredRunnerApproval = testCommandValidation.ok
-              && repositoryValidation.reason === "repository_test_runner_not_declared"
-              ? operationalCommandApprovalRequest(declaredTestCommand, { cwd: taskRoot })
-              : null;
-            if (undeclaredRunnerApproval) {
-              operationalCommandApproval = undeclaredRunnerApproval;
-              worker.emit(
-                planJob.id,
-                `${C.yellow}[plan-validate]${C.reset} WI#${planJob.work_item_id}: test command "${declaredTestCommand.slice(0, 60)}" for task "${t.title}" is an operational command (${repositoryValidation.reason}) — assessor policy treats the task as untested; exact-command human approval is required before post-change execution`,
-              );
-            } else if (testCommandValidation.ok && !repositoryValidation.ok) {
-              rejectedPlannerTestCommand = {
-                schema_version: 1,
-                failure_class: "verification_plan_invalid",
-                command: declaredTestCommand,
-                reason: repositoryValidation.reason,
-                detected_phase: "plan_compile",
-              };
-              worker.emit(
-                planJob.id,
-                `${C.yellow}[plan-validate]${C.reset} WI#${planJob.work_item_id}: omitted invalid repository test command "${declaredTestCommand.slice(0, 60)}" for task "${t.title}" (${repositoryValidation.reason}); deterministic changed-file checks remain required`,
-              );
-            } else if (!testCommandValidation.ok) {
-              operationalCommandApproval = operationalCommandApprovalRequest(declaredTestCommand);
-              if (operationalCommandApproval) {
-                worker.emit(
-                  planJob.id,
-                  `${C.yellow}[plan-validate]${C.reset} WI#${planJob.work_item_id}: test command "${declaredTestCommand.slice(0, 60)}" for task "${t.title}" is an operational command (${testCommandValidation.reason}) — assessor policy treats the task as untested; exact-command human approval is required before post-change execution`,
-                );
-              } else {
-                rejectedPlannerTestCommand = {
-                  schema_version: 1,
-                  failure_class: "verification_plan_invalid",
-                  command: declaredTestCommand,
-                  reason: testCommandValidation.reason,
-                  detected_phase: "plan_compile",
-                };
-                worker.emit(
-                  planJob.id,
-                  `${C.yellow}[plan-validate]${C.reset} WI#${planJob.work_item_id}: omitted unsafe test command "${declaredTestCommand.slice(0, 60)}" for task "${t.title}" (${testCommandValidation.reason}); deterministic changed-file checks remain required`,
-                );
-              }
-            }
-          }
-        }
-        const compiledTestCommand = pinnedTestCommand
-          || (rejectedPlannerTestCommand || indexed ? null : (t.test_command || null));
+        const compiledTestCommand = pinnedTestCommand || null;
         // The registry the planner read, not the main checkout: a replan or
         // follow-up plan reads the work item's own tree.
         const repositoryVerificationSnapshot = shouldApplyExecutionPolicy
@@ -2342,7 +2275,7 @@ function compileJobsFromPlan(worker, planJob, tasks, {
               plannerModelTierExplicit: JOB_MODEL_TIERS.includes(rawTier),
               plannerReasoningEffortExplicit: JOB_REASONING_EFFORTS.includes(rawEffort),
               taskAbPinnedTestCommand: Boolean(pinnedTestCommand),
-              plannerTestCommandValid,
+              plannerTestCommandValid: null,
             })
           : null;
         const resolvedModelTier = finalJobType === "promote"
@@ -2437,20 +2370,10 @@ function compileJobsFromPlan(worker, planJob, tasks, {
               success_criteria: Array.isArray(t.success_criteria) ? t.success_criteria : t.success_criteria ? [t.success_criteria] : [],
               test_command: compiledTestCommand,
               tests_to_run: compiledTestsToRun,
-              ...(indexed ? { _indexed_tests: true, verification_check_ids: Array.isArray(t.verification_check_ids) ? t.verification_check_ids : [] } : {}),
+              _indexed_tests: true, verification_check_ids: Array.isArray(t.verification_check_ids) ? t.verification_check_ids : [],
               ...(repositoryVerificationSnapshot ? { _repository_verification_plan_snapshot: repositoryVerificationSnapshot } : {}),
               write_tests: writeTests,
               ...(pinnedTestCommand ? { _task_ab_test_command: true } : {}),
-              ...(rejectedPlannerTestCommand ? { _verification_plan_invalid: rejectedPlannerTestCommand } : {}),
-              ...(operationalCommandApproval ? {
-                _operational_command_approval_required: {
-                  schema_version: operationalCommandApproval.schema_version,
-                  command_sha256: operationalCommandApproval.command_sha256,
-                  validation_reason: operationalCommandApproval.validation_reason,
-                  execution_phase: operationalCommandApproval.execution_phase,
-                  verification_eligible: false,
-                },
-              } : {}),
               ...(devBriefResult.brief ? { dev_brief: devBriefResult.brief } : {}),
               ...(activeHashRefPacket ? { hash_ref_packet: activeHashRefPacket } : {}),
               ...(devBriefResult.droppedFiles.length > 0 ? { dropped_dev_brief_files: devBriefResult.droppedFiles } : {}),
@@ -2731,11 +2654,10 @@ function compileJobsFromPlan(worker, planJob, tasks, {
               success_criteria: Array.isArray(t.success_criteria) ? t.success_criteria : t.success_criteria ? [t.success_criteria] : [],
               test_command: compiledTestCommand,
               tests_to_run: compiledTestsToRun,
-              ...(indexed ? { _indexed_tests: true, verification_check_ids: Array.isArray(t.verification_check_ids) ? t.verification_check_ids : [] } : {}),
+              _indexed_tests: true, verification_check_ids: Array.isArray(t.verification_check_ids) ? t.verification_check_ids : [],
               ...(repositoryVerificationSnapshot ? { _repository_verification_plan_snapshot: repositoryVerificationSnapshot } : {}),
               write_tests: writeTests,
               ...(pinnedTestCommand ? { _task_ab_test_command: true } : {}),
-              ...(rejectedPlannerTestCommand ? { _verification_plan_invalid: rejectedPlannerTestCommand } : {}),
               ...(devBriefResult.brief ? { dev_brief: devBriefResult.brief } : {}),
               ...(activeHashRefPacket ? { hash_ref_packet: activeHashRefPacket } : {}),
               ...(devBriefResult.droppedFiles.length > 0 ? { dropped_dev_brief_files: devBriefResult.droppedFiles } : {}),

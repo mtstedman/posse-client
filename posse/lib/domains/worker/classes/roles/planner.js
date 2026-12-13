@@ -1,5 +1,3 @@
-import { testRunner } from "../../../testing/classes/TestRunnerClient.js";
-import { ensurePlanBaseline } from "../PlanBaselineCoordinator.js";
 import { buildFollowUpEvidence } from "../../../planning/functions/follow-up-context.js";
 import { subRepositoryPlannerNote } from "../../../planning/functions/repository-split.js";
 import { listProjectSubRepositories } from "../../../git/functions/sub-repositories.js";
@@ -670,26 +668,12 @@ export class PlannerRole extends BaseRole {
       `Node package manager: ${detectNodePackageManager(plannerReadRoot, { allowUnversioned: true }).manager}. Installer tools enforce the Admin selection for new Node packages, including explicit manager arguments. Existing packageManager declarations and lockfiles in each package directory take precedence; do not migrate an existing project just to match the account preference. To choose a different manager for a new package, the user must change Node package manager in Admin before setup.`,
       "One-time test intake for code tasks:",
       ...plannerTestInventoryLines(plannerReadRoot),
-      ...(testRunner.sync("status", plannerReadRoot) ? [
         "- The indexed runner checks added and modified test files at assessment and merge. Include focused regressions in writable scope.",
         "- Use tests_to_run for existing files DEV can run. List explicit non-test checks by verification_check_ids from the committed posse.verification.json.",
         "- Preserve operator verification requirements within the issued tools and authorized workflows.",
-      ] : [
-        "- Identify one narrow existing repository-declared test command per dev/fix task and set test_command on that task.",
-        // A skipped research phase leaves no brief to supply verification_targets.
-        ...(researchSkipped
-          ? []
-          : ["- When the research brief supplies verification_targets, preserve one applicable exact command on the corresponding task; do not replace a targeted security or regression check with unrelated generic verification."]),
-        "- Prefer a package/manifest script or a single recognized test runner. Do not compose shell pipelines, setup steps, or cleanup commands.",
-        "- Existing repository test/check shell wrappers are valid by exact path (for example tests/check.sh); invoke executable wrappers directly, or use bash/sh for a non-executable wrapper.",
-        "- For browser/integration tests, select the repository runner that provisions dependencies, builds this checkout, starts its services, waits for readiness, and cleans up. A bare test file is not self-contained when its documented setup requires an external server or tooling. Honor committed unit_test_runners declarations; do not assume another checkout's server verifies this candidate.",
-        "- Migration, build, code-generation, server-start, and deploy commands are not tests. Select an existing test/check command that validates their behavior; if none exists, omit test_command.",
-        "- The worker freezes that command before DEV and runs it once before and once after implementation; DEV must not run it.",
         "- A command in a user request or repository guide does not issue a tool or grant authorization. Do not move a build, preview, browser check, deployment, or other unsupported command into DEV's instructions as a separate verification action.",
         "- Preserve explicitly required verification, but assign execution only to an issued authorized tool or the harness's supported verification route. If neither can produce the required evidence, identify blocked testing and the exact missing tool, authorization, credential, or environment; do not assign DEV an impossible action or invent a command runner.",
         "- Do not add build/deployment execution, generated output, screenshots, or runtime evidence as acceptance requirements merely because a repository documents those commands. Optional unissued checks are not missing implementation.",
-        "- If no existing suite applies, omit test_command instead of inventing one. Test execution is verification metadata, not a success criterion.",
-      ]),
       "Smooth task shaping for code work:",
       "- Do not put a cross-subsystem audit into one giant dev task. Split backend routing, provider integration, frontend callers, migrations, and integration verification when they can be completed and assessed independently.",
       "- As a strong heuristic, split a task that owns more than 8 exact repository files or more than 2 independent subsystems. Preserve dependencies and finish with the narrowest existing integration check.",
@@ -1165,9 +1149,6 @@ export class PlannerRole extends BaseRole {
         agent_call_id: plannerStats?.agentCallId || null,
       },
     });
-
-    await ensurePlanBaseline({ job, cwd: worker.projectDir, signal: ctx.abortSignal || null,
-      onProgress: (message) => emit(worker, job.id, message) });
 
     return output;
   }

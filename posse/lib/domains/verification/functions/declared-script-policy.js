@@ -1,15 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { REPOSITORY_TEST_SCRIPT_RUNTIMES } from "../../../../catalog/process.js";
-import { readRepositoryVerificationConfig } from "../../../../domains/verification/functions/verification-plan.js";
-import { canonicalEvidenceSourcePath } from "../source-evidence.js";
-import { parseCommandArguments } from "../../../scope/functions/test-command.js";
-
-export function pythonExecutable() {
-  const managed = String(process.env.POSSE_PROJECT_PYTHON || "").trim();
-  if (managed && path.isAbsolute(managed) && fs.existsSync(managed)) return managed;
-  return "python3";
-}
+import { REPOSITORY_TEST_SCRIPT_RUNTIMES } from "../../../catalog/process.js";
+import { readRepositoryVerificationConfig } from "./verification-plan.js";
+import { canonicalEvidenceSourcePath } from "../../../shared/tools/functions/source-evidence.js";
+import { parseCommandArguments } from "../../../shared/scope/functions/test-command.js";
 
 function validRunnerDeclaration(runner) {
   const { files, runtime, script, args = [] } = runner || {};
@@ -21,29 +15,7 @@ function validRunnerDeclaration(runner) {
       || !Array.isArray(args) || args.some((arg) => typeof arg !== "string" || arg.includes("\0")));
 }
 
-// Repository declarations supply coverage; never infer it from a script name
-// or the fact that a different suite passed. Execute a fixed script argv with
-// the same environment and timeout boundary as built-in test adapters.
-export function repositoryTestRunner(root, testPath, config = readRepositoryVerificationConfig(root)) {
-  if (!config) return null;
-  if (config.error) return { reason: config.error };
-  const runners = config.unit_test_runners;
-  if (runners == null) return null;
-  if (!Array.isArray(runners)) return { reason: "repository_test_runners_invalid" };
-  const matches = [];
-  for (const runner of runners) {
-    if (!validRunnerDeclaration(runner)) return { reason: "repository_test_runners_invalid" };
-    const { files } = runner;
-    if (!files.some((file) => path.matchesGlob(testPath, file))) continue;
-    const invocation = resolveRepositoryRunner(root, runner);
-    if (!invocation.runner) return invocation;
-    matches.push(invocation);
-  }
-  if (matches.length > 1) return { reason: "repository_test_runner_ambiguous" };
-  return matches[0] || null;
-}
-
-function resolveRepositoryRunner(root, { runtime, script, args = [] }) {
+function resolveRepositoryRunner(root, { script, args = [] }) {
   let realScript;
   try { realScript = fs.realpathSync(path.resolve(root, script)); } catch {
     return { reason: "repository_test_script_missing" };
@@ -51,8 +23,7 @@ function resolveRepositoryRunner(root, { runtime, script, args = [] }) {
   if (!canonicalEvidenceSourcePath(path.relative(fs.realpathSync(root), realScript))) {
     return { reason: "repository_test_script_outside_root" };
   }
-  return { runner: "repository_script", executable: runtime === "node" ? process.execPath
-    : runtime === "python" ? pythonExecutable() : runtime, args: [script, ...args] };
+  return { runner: "repository_script", executable: process.execPath, args: [script, ...args] };
 }
 
 function frozenRepositoryInvocation(validation, invocation) {
@@ -62,9 +33,8 @@ function frozenRepositoryInvocation(validation, invocation) {
     cwd_relative: null, repository_validated: true, repository_runner: true };
 }
 
-// An explicit single-file invocation must use the same repository bootstrap
-// as path-only changed-test verification. Freeze the resolved argv before
-// development; never reinterpret a stored command after the repository edits.
+// Validate the exact argv of an operator-requested script against the
+// committed declaration. Unit-test files go to the Rust worker.
 export function declaredNodeTestCommand(root, validation) {
   if (!validation?.ok) return validation;
   if (!root) return validation.repository_runner_required
@@ -88,15 +58,5 @@ export function declaredNodeTestCommand(root, validation) {
     if (!invocation.runner) return { ok: false, reason: invocation.reason };
     return frozenRepositoryInvocation(validation, invocation);
   }
-  if (args.length !== 1 || args[0].startsWith("-") || !/\.[cm]?js$/i.test(args[0])) return validation;
-  const relative = path.relative(root, path.resolve(root, validation.cwd_relative || ".", args[0])).replace(/\\/g, "/");
-  if (!canonicalEvidenceSourcePath(relative)) return validation;
-  const config = readRepositoryVerificationConfig(root);
-  // Invalid/uncommitted registries retain their separate obligation diagnostic;
-  // they must not suppress an independently runnable planner command.
-  if (!config || config.error) return validation;
-  const invocation = repositoryTestRunner(root, relative, config);
-  if (!invocation) return validation;
-  if (!invocation.runner) return { ok: false, reason: invocation.reason };
-  return frozenRepositoryInvocation(validation, invocation);
+  return validation;
 }

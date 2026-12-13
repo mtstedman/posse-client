@@ -1,3 +1,4 @@
+import { TEST_NATIVE_ROUTE } from "../../../catalog/binary.js";
 import { nativeWorkerSettings } from "../../../shared/native/functions/worker-settings.js";
 // lib/domains/git/functions/workflow-context.js
 // Shared context for git workflow helper factories.
@@ -86,11 +87,14 @@ export function createGitWorkflowContext({
         ? parsedTimeoutMs
         : GIT_WORKFLOW_TASK_TIMEOUT_MS;
     const routes = gitWorkflowTaskRoutes(task);
-    const nativeRuntime = await nativeBinaries.prepareWorkerRuntime(["git"], {
-      routesByBinary: { git: routes },
+    const verify = task === "gitMergeToTarget";
+    const nativeRuntime = await nativeBinaries.prepareWorkerRuntime(verify ? ["git", "test"] : ["git"], {
+      routesByBinary: { git: routes, ...(verify ? { test: [TEST_NATIVE_ROUTE] } : {}) },
     });
     const lease = new WorkerPulseLease(nativeBinaries.binary("git"), routes);
+    const testLease = verify ? new WorkerPulseLease(nativeBinaries.binary("test"), [TEST_NATIVE_ROUTE]) : null;
     lease.start(nativeRuntime.binaries.git?.pulses);
+    testLease?.start(nativeRuntime.binaries.test?.pulses);
     try {
       return await GIT_WORKFLOW_THREAD_MANAGER.run(GIT_WORKFLOW_WORKER_URL, {
         label: `git workflow ${task}`,
@@ -107,15 +111,19 @@ export function createGitWorkflowContext({
           nativeAuth: heartbeatAuthManager.getCapability(),
           nativeRuntime,
           nativePulsePort: lease.workerPort,
+          testPulsePort: testLease?.workerPort,
         },
-        workerOptions: { transferList: [lease.workerPort] },
+        workerOptions: { transferList: testLease ? [lease.workerPort, testLease.workerPort] : [lease.workerPort] },
         onProgress: (event = {}) => {
           if (typeof onPhase === "function") {
             try { onPhase(event || {}); } catch { /* display callback only */ }
           }
         },
       });
-    } finally { lease.close(); }
+    } finally {
+      testLease?.close();
+      lease.close();
+    }
   }
 
 

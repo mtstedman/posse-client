@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { javascriptTestRunner } from "../../../shared/tools/functions/toolkit/javascript-test-runner.js";
+import { resolveArchivedTest } from "../../environments/functions/runner-archive.js";
 import { nodeRunnerCommand } from "./node-runner-command.js";
 
 // npx is recognized as syntax only. Verification must never install a runner
@@ -28,9 +28,9 @@ export function resolveLocalVitestCommand(cwd, validation) {
       const paths = files.map((file) => path.relative(cwd, path.resolve(root, file)).replaceAll("\\", "/"));
       for (const file of paths) {
         if (!fs.existsSync(path.resolve(cwd, file))) continue;
-        const invocation = javascriptTestRunner(cwd, file, fs.readFileSync(path.resolve(cwd, file), "utf8"));
-        if (invocation.runner !== "vitest") {
-          return { ok: false, reason: invocation.reason || "test_loader_resolution_mismatch" };
+        const invocation = resolveArchivedTest(cwd, file);
+        if (invocation?.runner !== "vitest") {
+          return { ok: false, reason: invocation?.reason || "test_loader_resolution_mismatch" };
         }
       }
       return { ...validation, unit_test_paths: [...new Set(paths)], repository_validated: true, repository_runner: true };

@@ -14,6 +14,7 @@ import {
 } from "../../../../catalog/scoped-verification.js";
 import { TEST_SUBPROCESS_ENV_KEYS } from "../../../../catalog/process.js";
 import { filterProcessEnv } from "../../../platform/functions/process-env.js";
+import { gitExec } from "../../../../domains/git/functions/utils.js";
 
 // The changed-file typecheck for Go and Rust. A changed .go file in a module
 // runs `go vet ./...` once at its module root; a changed .rs file in a Cargo
@@ -146,10 +147,12 @@ export function cargoPrivateTargetDir(workspaceRoot) {
 // otherwise build in a private directory, kept per workspace for incremental
 // reuse, so the check never leaves artifacts in the change it reviews.
 function cargoTargetDir(workspaceRoot) {
-  const ignored = spawnSync("git", ["check-ignore", "-q", "target/"], {
-    cwd: workspaceRoot, stdio: "ignore", windowsHide: true, timeout: 10_000,
-  }).status === 0;
-  return ignored ? null : cargoPrivateTargetDir(workspaceRoot);
+  try {
+    gitExec(["check-ignore", "-q", "target/"], workspaceRoot, { timeoutMs: 10_000 });
+    return null;
+  } catch {
+    return cargoPrivateTargetDir(workspaceRoot);
+  }
 }
 
 function diagnosticFailures(output, { pattern, root, rule, resolveFile, toFailure }) {

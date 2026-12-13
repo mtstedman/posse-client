@@ -1,4 +1,3 @@
-import { ensurePlanBaseline } from "../PlanBaselineCoordinator.js";
 import { prepareDevelopmentEnvironment } from "../../../system/functions/planning-environment-state.js";
 import path from "path";
 import { isLeaseValid, logEvent, updateJobPayload } from "../../../queue/functions/index.js";
@@ -20,16 +19,8 @@ import { localImageRenderSpec } from "../../../providers/functions/posse-local/i
 import { runWaitingLanePreparationJob as runWaitingLanePreparationJobFromModule } from "../../functions/execution/waiting-lane-prepare-job.js";
 import { runLegacyDelegateJob as runLegacyDelegateJobFromModule } from "../../functions/execution/legacy-delegate-job.js";
 import { settleCompiledPlanIfComplete } from "../../functions/execution/compiled-plan-settlement.js";
-import { projectRelativeSiblingOwnership, runPreDevTypecheck } from "../../functions/helpers/pre-dev-typecheck.js";
-import { siblingOwnedWorktreePaths } from "../../../queue/functions/file-locks.js";
 import { setUpWorktreeForJob as setUpWorktreeForJobFromModule, clearActiveWorktreeSentinel as clearActiveWorktreeSentinelFromModule } from "../../functions/helpers/worktree-lifecycle.js";
 import { gateDbTaskBeforeExecution } from "../../functions/helpers/db-task-merge-hold.js";
-import { ensurePreDevelopmentTestBaseline, testReceiptObservationDetail } from "../../functions/helpers/test-execution-receipt.js";
-import { snapshotAndResetDirtyWorktreeAsync } from "../../../git/functions/worktree.js";
-import { repairTestDependencies } from "../../functions/helpers/test-dependency-repair.js";
-import { recordBaselineSiblingRegression } from "../../functions/helpers/baseline-attribution.js";
-import { recordBaselineTestDebt } from "../../functions/helpers/baseline-test-debt.js";
-import { isVerificationInfrastructureOutcome } from "../../functions/helpers/verification-outcome.js";
 import { handleCatastrophicExecuteError as handleCatastrophicExecuteErrorFromModule, gatePendingWholeTaskOneshotScope as gatePendingWholeTaskOneshotScopeFromModule, handleExecuteAttemptError as handleExecuteAttemptErrorFromModule, handleOneshotDemotedToPlan as handleOneshotDemotedToPlanFromModule, handlePendingScopeApprovalPause as handlePendingScopeApprovalPauseFromModule } from "../../functions/helpers/attempt-errors.js";
 import { isProviderError as _isProviderError } from "../../functions/execution/job-helpers.js";
 import { shortJobTitle as shortJobTitleFromModule } from "../../../../shared/policies/functions/role-utils.js";
@@ -233,124 +224,6 @@ export class WorkerExecutionCoordinator {
         worker.emit(job.id, `${C.yellow}[setup] WI#${job.work_item_id}: ${notice}${C.reset}`);
       }
 
-      await ensurePlanBaseline({ job, cwd: wtPath, projectDir: worker.projectDir, signal: executeAbortController?.signal || null,
-        onProgress: (message) => worker.emit(job.id, message),
-        repairDependencies: (baselineJob, receipt, baselineCwd) => repairTestDependencies(worker, baselineJob, baselineCwd, {
-          signal: executeAbortController?.signal || null, phase: "intake", receipt,
-        }),
-      });
-
-      // Brief DEV/FIX on the type errors already present in the files it may
-      // edit. The job holds its write locks and its worktree is ready here.
-      await runPreDevTypecheck({
-        worker,
-        job,
-        payload: worker.parsePayload(job),
-        wtPath,
-        signal: executeAbortController?.signal || null,
-        cleanupWorktree: wtPath
-          ? async () => snapshotAndResetDirtyWorktreeAsync(wtPath, worker.projectDir, {
-              reason: `pre-dev-typecheck-side-effects-wi-${job.work_item_id}-job-${job.id}`,
-              branchName: branchName || null,
-              wiId: job.work_item_id,
-              signal: executeAbortController?.signal || null,
-              onMsg: (message) => worker.emit(job.id, `${C.dim}[typecheck] ${message}${C.reset}`),
-            })
-          : null,
-        siblingOwnedPaths: wtPath ? projectRelativeSiblingOwnership(wtPath, (paths) => siblingOwnedWorktreePaths(job.id, paths)) : null,
-      });
-
-      // Freeze and execute the explicit test plan before DEV sees the task.
-      // The receipt is persisted outside the handoff context packet, so baseline output
-      // cannot become implementation feedback or leak between benchmark arms.
-      const baselinePayload = worker.parsePayload(job);
-      const baselineReceipt = await ensurePreDevelopmentTestBaseline({
-        job,
-        payload: baselinePayload,
-        cwd: wtPath,
-        signal: executeAbortController?.signal || null,
-        cleanupWorktree: wtPath
-          ? async () => snapshotAndResetDirtyWorktreeAsync(wtPath, worker.projectDir, {
-              reason: `test-baseline-side-effects-wi-${job.work_item_id}-job-${job.id}`,
-              branchName: branchName || null,
-              wiId: job.work_item_id,
-              signal: executeAbortController?.signal || null,
-              onMsg: (message) => worker.emit(job.id, `${C.dim}[test-intake] ${message}${C.reset}`),
-            })
-          : null,
-        siblingOwnedPaths: wtPath ? projectRelativeSiblingOwnership(wtPath, (paths) => siblingOwnedWorktreePaths(job.id, paths)) : null,
-        repairDependencies: wtPath
-          ? (receipt, baselineCwd = wtPath) => repairTestDependencies(worker, job, baselineCwd, {
-              signal: executeAbortController?.signal || null,
-              phase: "intake",
-              receipt,
-            })
-          : null,
-      });
-      if (baselineReceipt) {
-        const baselineLabel = baselineReceipt.reused
-          ? "reused"
-          : baselineReceipt.status;
-        worker.emit(
-          job.id,
-          `${C.dim}[test-intake] WI#${job.work_item_id} job #${job.id}: frozen baseline ${baselineLabel} (${baselineReceipt.command})${C.reset}`,
-        );
-        recordObservation({
-          work_item_id: job.work_item_id,
-          job_id: job.id,
-          attempt_id: null,
-          observation_type: "command.test_execution",
-          summary: `Frozen pre-development test baseline ${baselineLabel}`,
-          detail: testReceiptObservationDetail(baselineReceipt),
-        });
-        if (baselineReceipt.status === "invalid_test_plan") {
-          const invalidPayload = worker.parsePayload(job);
-          invalidPayload._verification_plan_invalid = {
-            schema_version: 1,
-            failure_class: "verification_plan_invalid",
-            command: baselineReceipt.command || null,
-            reason: baselineReceipt.reason || baselineReceipt.validation_error || "invalid_test_plan",
-            cwd_relative: baselineReceipt.cwd_relative || null,
-            detected_phase: "baseline",
-            detected_at: baselineReceipt.created_at || new Date().toISOString(),
-          };
-          delete invalidPayload.test_command;
-          delete invalidPayload._task_ab_test_command;
-          job.payload_json = JSON.stringify(invalidPayload);
-          updateJobPayload(job.id, job.payload_json);
-          worker.emit(
-            job.id,
-            `${C.yellow}[test-intake] WI#${job.work_item_id} job #${job.id}: planner verification recipe is invalid (${invalidPayload._verification_plan_invalid.reason}); continuing without treating it as a product failure${C.reset}`,
-          );
-        }
-        if (baselineReceipt.status === "failed" && wtPath) {
-          await recordBaselineSiblingRegression(worker, job, baselineReceipt, wtPath);
-        }
-        recordBaselineTestDebt(worker, job, baselineReceipt);
-        if (isVerificationInfrastructureOutcome(baselineReceipt)) {
-          // The frozen baseline could not run and the one-shot dependency
-          // repair did not make it runnable. Failing the job here would
-          // discard the work item over verification infrastructure, so the
-          // job proceeds without a baseline; assessment already treats a
-          // missing or infrastructure-unavailable baseline as not comparable
-          // and repairs the worktree again before its own post-change run.
-          const baselinePayload = worker.parsePayload(job);
-          baselinePayload._verification_baseline_unavailable = {
-            schema_version: 1,
-            command: baselineReceipt.command || null,
-            reason: baselineReceipt.reason || baselineReceipt.status || "verification_infrastructure",
-            dependency_repair: baselineReceipt.dependency_repair || null,
-            detected_phase: "baseline",
-            detected_at: baselineReceipt.created_at || new Date().toISOString(),
-          };
-          job.payload_json = JSON.stringify(baselinePayload);
-          updateJobPayload(job.id, job.payload_json);
-          worker.emit(
-            job.id,
-            `${C.yellow}[test-intake] WI#${job.work_item_id} job #${job.id}: frozen baseline unavailable (${baselinePayload._verification_baseline_unavailable.reason}); continuing without a baseline instead of failing the job${C.reset}`,
-          );
-        }
-      }
 
       // -- Create attempt record --
       const attemptContext = await this.attemptLifecycle.prepare({

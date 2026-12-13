@@ -1,26 +1,16 @@
-import { testRunner } from "../../../testing/classes/TestRunnerClient.js";
 import { scopeJobTestPlan } from "./job-test-plan.js";
-import { resolveInterpreterTestCommand } from "../../../verification/functions/interpreter-test-runner.js";
 import { TEST_EXECUTION_RECEIPT_SCHEMA_VERSION as RECEIPT_SCHEMA_VERSION } from "../../../../catalog/verification.js";
 import { normPath } from "../../../../shared/scope/functions/path.js";
-import { declaredNodeTestCommand } from "../../../../shared/tools/functions/toolkit/repository-test-runner.js";
 import { getDb } from "../../../../shared/storage/functions/index.js";
 import { parseCommandArguments } from "../../../../shared/scope/functions/test-command.js";
-import { resolveLocalVitestCommand } from "../../../verification/functions/vitest-command.js";
-import { resolveLocalNodeRunnerCommand } from "../../../verification/functions/node-runner-command.js";
 import { canonicalVerificationCheck, resolveRepositoryVerificationPlan, VERIFICATION_PLAN_CONFIG, VERIFICATION_PLAN_SCHEMA_VERSION, verificationPlanSnapshot } from "../../../verification/functions/verification-plan.js";
 import { REPOSITORY_PLAN_UNAVAILABLE_CHECK_ID } from "../../../../catalog/verification.js";
 import { discoverUnitTestCapability, resolveUnitTestInvocation } from "../../../../shared/tools/functions/toolkit/unit-test-runner.js";
 import { sha256 } from "../../../../shared/format/functions/sha256.js";
 import path from "node:path";
-import { validatePlannerTestCommand, validatePlannerTestCommandForRepository, operationalCommandApprovalRequest, safeRelativeTestDirectory, packageManagerScriptForwardedArgs } from "../../../verification/functions/planner-test-command.js";
+import { validatePlannerTestCommandForRepository, operationalCommandApprovalRequest, safeRelativeTestDirectory, packageManagerScriptForwardedArgs } from "../../../verification/functions/planner-test-command.js";
 import { DEV_ROLE_JOB_TYPES } from "../../../../catalog/job.js";
 
-// A fix job's payload (verdicts/fail.js) carries its root task's test_command
-// but not the planner's tests_to_run. A fix without its own list verifies with
-// its root's non-empty one: it runs the tests the task declared, and its plan
-// matches the root's, so the root's frozen baseline is reused. An empty root
-// list is not inherited; the fix keeps its test_command or the repository plan.
 function rootJobPayload(job, payload) {
   const rootJobId = Number(payload?.root_job_id);
   if (!Number.isSafeInteger(rootJobId) || rootJobId <= 0 || rootJobId === Number(job?.id)) return null;
@@ -30,12 +20,6 @@ function rootJobPayload(job, payload) {
   } catch {
     return null;
   }
-}
-
-function lineageTestsToRun(payload, rootPayload) {
-  if (Array.isArray(payload?.tests_to_run)) return payload.tests_to_run;
-  const rootTests = rootPayload?.tests_to_run;
-  return Array.isArray(rootTests) && rootTests.length > 0 ? rootTests : null;
 }
 
 // A declared command proves one discovered test file only when its exact
@@ -239,75 +223,28 @@ export function resolveFrozenTestPlan(job = {}, payload = {}, options = {}) {
 function resolveTestPlan(job = {}, payload = {}, { cwd = null } = {}) {
   if (!DEV_ROLE_JOB_TYPES.has(String(job?.job_type || ""))) return null;
   if (String(payload?.task_mode || "code") !== "code") return null;
-  const indexed = !!(cwd && testRunner.sync("status", cwd));
-  const explicit = payload._task_ab_test_command || payload._operator_approved_command;
-  const declaredCommand = (!indexed || explicit) && typeof payload?.test_command === "string"
+  const explicit = payload._task_ab_test_command === true || payload._operator_approved_command;
+  const declaredCommand = explicit && typeof payload?.test_command === "string"
     ? payload.test_command.trim()
     : "";
   const needsRootTests = !Array.isArray(payload?.tests_to_run);
   const rootPayload = needsRootTests || (cwd && !payload?._repository_verification_plan_snapshot)
     ? rootJobPayload(job, payload) : null;
-  const testsToRun = indexed ? [] : lineageTestsToRun(payload, rootPayload);
-  const selectedPaths = Array.isArray(testsToRun)
-    ? [...new Set(testsToRun.map((value) => String(value || "").trim().replace(/\\/g, "/")).filter(Boolean))]
-    : [];
   let repositoryPlan = cwd ? reconcilePlannedRepositoryPlan(resolveRepositoryVerificationPlan({
     projectDir: cwd,
     selectedCheckIds: payload?.verification_check_ids,
     validateCommand: (candidate) => validatePlannerTestCommandForRepository(candidate, cwd),
   }), payload?._repository_verification_plan_snapshot || rootPayload?._repository_verification_plan_snapshot || null) : null;
-  if (indexed) {
-    const ids = new Set((Array.isArray(payload.verification_check_ids) ? payload.verification_check_ids : [])
-      .map(id => String(id).trim().toLowerCase()));
-    if (!ids.size || repositoryPlan?.source !== "repository_config") repositoryPlan = null;
-    else if (repositoryPlan.status === "ready") {
-      const checks = repositoryPlan.checks.filter(check => ids.has(check.id) && check.intent !== "test");
-      repositoryPlan = checks.length ? { ...repositoryPlan, checks,
-        plan_id: sha256(JSON.stringify(checks)) } : null;
-    }
-    if (!repositoryPlan && !declaredCommand) return null;
+  const ids = new Set((Array.isArray(payload.verification_check_ids) ? payload.verification_check_ids : [])
+    .map(id => String(id).trim().toLowerCase()));
+  if (!ids.size || repositoryPlan?.source !== "repository_config") repositoryPlan = null;
+  else if (repositoryPlan.status === "ready") {
+    const checks = repositoryPlan.checks.filter(check => ids.has(check.id) && check.intent !== "test");
+    repositoryPlan = checks.length ? { ...repositoryPlan, checks,
+      plan_id: sha256(JSON.stringify(checks)) } : null;
   }
-  // A committed registry is an obligation for every job. Package scripts are
-  // consulted only by a job that selected nothing at all: an explicit, even
-  // empty, planner list is not permission to substitute a repository gate.
-  const registryPlan = repositoryPlan?.source === "repository_config" ? repositoryPlan : null;
-  const capability = Array.isArray(testsToRun) && cwd
-    ? discoverUnitTestCapability({ projectDir: cwd })
-    : null;
-  const unitTestPaths = Array.isArray(testsToRun)
-    ? selectedPaths.filter((value) => (capability?.available && capability.files.includes(value) || (payload.files_to_create || []).includes(value)))
-      .slice(0, 24)
-    : [];
-  const unresolvedSelection = selectedPaths.filter((value) => !unitTestPaths.includes(value));
-  // Preserve unresolved selections as missing coverage. The planner cannot
-  // turn an unknown or deleted test path into a passing repository check.
-  if (Array.isArray(payload?.tests_to_run) && unitTestPaths.length === 0 && !declaredCommand && !registryPlan) {
-    if (unresolvedSelection.length === 0) return null;
-    return { schema_version: RECEIPT_SCHEMA_VERSION, command: "planner test selection",
-      execution_command: "planner test selection", cwd_relative: null,
-      source: "planner_unit_tests", plan_id: sha256(`unresolved-only\0${unresolvedSelection.join("\0")}`),
-      check_id: "planner:unresolved_test_selection", intent: "test",
-      verification_plan: null, validation_error: `planner_test_selection_unresolved:${unresolvedSelection.slice(0, 24).join(",")}`,
-      verification_eligible: false, unresolved_test_paths: unresolvedSelection.slice(0, 24) };
-  }
-  // File selection cannot replace the project's declared runner/loader.
-  if (unitTestPaths.length > 0 && !declaredCommand) {
-    const command = unitTestPaths.join(", ");
-    return withUnresolvedTestSelection(withRepositoryChecks({
-      schema_version: RECEIPT_SCHEMA_VERSION,
-      command,
-      execution_command: command,
-      cwd_relative: null,
-      source: "planner_unit_tests",
-      plan_id: sha256(`planner_unit_tests\0${unitTestPaths.join("\0")}`),
-      check_id: `unit_tests:${sha256(unitTestPaths.join("\0")).slice(0, 16)}`,
-      intent: "test",
-      verification_plan: null,
-      validation_error: null,
-      verification_eligible: true,
-      unit_test_paths: unitTestPaths,
-    }, repositoryPlan), unresolvedSelection);
-  }
+  if (!repositoryPlan && !declaredCommand) return null;
+  const unresolvedSelection = [];
   const command = declaredCommand;
   if (!command && cwd) {
     const verificationPlan = repositoryPlan;
@@ -352,22 +289,18 @@ function resolveTestPlan(job = {}, payload = {}, { cwd = null } = {}) {
     && Number.isSafeInteger(Number(approval?.gate_job_id))
     && Number(approval.gate_job_id) > 0
   );
+  if (!taskAbAcceptance && !operatorApproved) return null;
   const source = taskAbAcceptance
     ? "task_ab_acceptance"
-    : operatorApproved
-      ? "operator_approved_operation"
-      : "planner";
+    : "operator_approved_operation";
   const validation = taskAbAcceptance
     ? { ok: true, reason: null }
-    : operatorApproved
-      ? {
+    : {
           ok: true,
           reason: null,
           execution_command: approvalRequest.execution_command,
           cwd_relative: approvalRequest.cwd_relative,
-        }
-      : resolveInterpreterTestCommand(cwd, resolveLocalNodeRunnerCommand(cwd,
-        resolveLocalVitestCommand(cwd, declaredNodeTestCommand(cwd, validatePlannerTestCommand(command)))));
+        };
   const coveredFile = validation.ok && source !== "operator_approved_operation"
     ? exactDeclaredTestFile(validation.execution_command || command, cwd, validation.cwd_relative || null)
     : null;

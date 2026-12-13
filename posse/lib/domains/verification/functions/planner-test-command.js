@@ -4,7 +4,7 @@ import {
   CARGO_STATIC_CHECK_INTENTS, CARGO_UNSAFE_CHECK_FLAGS, GO_OUTPUT_FLAGS, GO_STATIC_CHECK_INTENTS, GO_UNSAFE_CHECK_FLAGS,
   MUTATING_TEST_FLAGS, INTERACTIVE_TEST_FLAGS,
 } from "../../../catalog/test-command-policy.js";
-import { declaredNodeTestCommand } from "../../../shared/tools/functions/toolkit/repository-test-runner.js";
+import { declaredNodeTestCommand } from "./declared-script-policy.js";
 import { readRepositoryVerificationConfig } from "./verification-plan.js";
 import { interpreterTestRunner, resolveInterpreterTestCommand } from "./interpreter-test-runner.js";
 import fs from "fs";

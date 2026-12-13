@@ -34,6 +34,10 @@ async function main() {
   nativeBinaries.installWorkerRuntime(workerData?.nativeRuntime);
   nativeBinaries.binary("git").workerPulsePort = workerData?.nativePulsePort || null;
   workerData?.nativePulsePort?.unref();
+  if (workerData?.testPulsePort) {
+    nativeBinaries.binary("test").workerPulsePort = workerData.testPulsePort;
+    workerData.testPulsePort.unref();
+  }
   if (workerData?.task === REVIEWED_REFRESH_TASK) return prepareReviewedTargetRefresh(workerData.args);
   const {
     task,

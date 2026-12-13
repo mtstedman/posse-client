@@ -418,6 +418,7 @@ export const SETTINGS_GROUPS = Object.freeze([
   // ── Repository (rows persist per-repo, not as machine-global account state) ──
   group("repo_workflow", "repo", "Workflow", ["db_task_pre_merge_policy", "research_claim_review", "agent_coordination_mode"]),
   group("final_review_provider", "providers", "Final review", ["final_reviewer_provider"]),
+  group("provider_capacity", "providers", "Usage limits", ["provider_capacity_fallback"]),
   group("repo_git", "repo", "Git", [
     "target_branch",
     "git_commit_style",

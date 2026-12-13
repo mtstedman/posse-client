@@ -2,13 +2,8 @@
 // already committed its children, instead of planning it again.
 //
 // The compile is the planner's durable commit point (attempt-errors.js keeps
-// the same rule for an attempt that fails afterwards). A forced exit, crash
-// or expired lease after the compile, while the plan job ran the eager shared
-// baseline, returns the job to the queue with its attempt interrupted.
-// Re-leased, it would call the planner again: paying for the plan twice and
-// compiling a second wave beside the first. Every child still collects the
-// shared plan baseline itself before development (ensurePlanBaseline in
-// WorkerExecutionCoordinator), so settling here loses nothing.
+// the same rule for an attempt that fails afterwards). A restart after that
+// point must not compile a second wave of children.
 
 import { C } from "../../../../shared/format/functions/colors.js";
 import { EVENT_ACTORS, EVENT_TYPES } from "../../../../catalog/event.js";

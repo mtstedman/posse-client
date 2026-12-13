@@ -1,4 +1,3 @@
-import { baselineCheckIdentity, baselineCheckStillMatches, storeBaselineCheck } from "../../../verification/functions/baseline-check-evidence.js";
 import { runCommand, MAX_STREAM_CHARS } from "./test-command-process.js";
 import path from "path";
 import fs from "node:fs";
@@ -163,7 +162,7 @@ export function aggregateCheckCoverageStatus(checkRuns = []) {
   return "unknown";
 }
 
-export async function runVerificationChecks(plan, { cwd, policy, phase = null, signal = null, baselineCommit = plan.capability_base_commit || "HEAD", slotKey = null, onSlotWait = null, baselineChecks = null } = {}) {
+export async function runVerificationChecks(plan, { cwd, policy, phase = null, signal = null, baselineCommit = plan.capability_base_commit || "HEAD", slotKey = null, onSlotWait = null } = {}) {
   const checks = Array.isArray(plan.execution_checks) && plan.execution_checks.length > 0
     ? plan.execution_checks : [{ ...plan, id: plan.check_id }];
   // Each check gets the policy's full wall. The plan as a whole is bounded by
@@ -207,16 +206,8 @@ export async function runVerificationChecks(plan, { cwd, policy, phase = null, s
     const checkWall = Math.min(wall, remaining);
     const checkPolicy = { ...policy, wall_timeout_ms: checkWall, idle_timeout_ms: policy.idle_timeout_ms == null
       ? null : Math.min(policy.idle_timeout_ms, checkWall) };
-    const evidenceIdentity = phase === "post_change" ? baselineCheckIdentity(check, { cwd, policy: checkPolicy }) : null;
-    const execute = () => runVerificationCheck(check, { cwd, baselineCommit,
+    const result = await runVerificationCheck(check, { cwd, baselineCommit,
       filesToCreate: plan.files_to_create || [], policy: checkPolicy, phase, signal, slotKey, onSlotWait: onCheckSlotWait });
-    const result = baselineChecks && phase === "baseline"
-      ? await baselineChecks.run(check, { cwd, policy: checkPolicy, signal }, execute)
-      : await execute();
-    if (evidenceIdentity
-      && baselineCheckStillMatches(evidenceIdentity, check, { cwd, policy: checkPolicy })) {
-      storeBaselineCheck(evidenceIdentity, result, { source: "post_change" });
-    }
     const run = { ...result, check_id: check.id || check.check_id || null,
       command: check.command, required: check.required !== false, intent: check.intent || "test", ...(check.stage ? { stage: check.stage } : {}),
       ...(check.unit_test_paths?.length ? { unit_test_paths: check.unit_test_paths } : {}) };

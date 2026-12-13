@@ -1,4 +1,3 @@
-import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import path from "node:path";
 import { execFile, execFileSync } from "node:child_process";
@@ -29,7 +28,7 @@ function args(action, projectDir, posseRoot, extra) {
 
 export async function syncRunnerArchive({ projectDir, posseRoot, dryRun, timeoutMs, onProgress }, extra = []) {
   const binary = runnerArchiveBinary(posseRoot);
-  if (!binary) return null;
+  if (!binary) return [{ runner: "archive", status: "failed", ok: false, message: "Install posse-test to manage test runners" }];
   onProgress?.("Checking the native test runner archive");
   try {
     const { stdout } = await invoke(binary, args(dryRun ? "plan" : "ensure", projectDir, posseRoot, extra),
@@ -48,11 +47,8 @@ export function resolveArchivedTest(projectDir, file, posseRoot) {
   try {
     const output = execFileSync(binary, args("resolve", projectDir, posseRoot, [file]),
       { windowsHide: true, timeout: 30_000, env: scipDependencyInstallEnv(), encoding: "utf8", stdio: "pipe" });
-    const { invocation } = JSON.parse(output);
-    if (!invocation) return null;
-    // Existing JS execution still supplies its own exact-file Vitest launcher.
-    if (invocation.runner === "vitest") invocation.args[0] = fileURLToPath(
-      new URL("../../../shared/tools/functions/toolkit/vitest-file-runner.js", import.meta.url));
-    return invocation;
+    const { invocation, language, reason } = JSON.parse(output);
+    return invocation ? { ...invocation, language, path: file }
+      : { runner: null, path: file, reason: reason || "unit_test_path_unavailable" };
   } catch { return null; }
 }

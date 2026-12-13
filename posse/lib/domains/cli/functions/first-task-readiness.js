@@ -1,12 +1,11 @@
-import { spawnSync } from "node:child_process";
 import { FIRST_TASK_READINESS as S, FIRST_TASK_ROLES, FIRST_TASK_WORKFLOW } from "../../../catalog/first-task-readiness.js";
+import { adminGitExec } from "../../git/functions/admin-git-exec.js";
 import { getAvailableProviders, isProviderReady } from "../../providers/functions/provider.js";
 import { discoverCheckCommands } from "../../verification/functions/check-command-discovery.js";
 
 function inspectGit(projectDir) {
   const read = args => {
-    const result = spawnSync("git", args, { cwd: projectDir, encoding: "utf8", timeout: 5000, windowsHide: true });
-    return result.status === 0 ? String(result.stdout || "").trim() : null;
+    try { return adminGitExec(args, projectDir, { timeoutMs: 5000 }); } catch { return null; }
   };
   if (read(["rev-parse", "--is-inside-work-tree"]) !== "true") {
     return { state: S.BLOCKED, detail: "Choose the Git project you want Posse to work on.", next: "Open a terminal in that project." };

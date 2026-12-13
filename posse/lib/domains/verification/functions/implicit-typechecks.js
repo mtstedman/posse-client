@@ -1,4 +1,3 @@
-import { testRunner } from "../../testing/classes/TestRunnerClient.js";
 import { IMPLICIT_TYPECHECK_DEFERRED, JOB_TESTS_DEFERRED_TO_INTEGRATION } from "../../../catalog/verification.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -8,7 +7,6 @@ import { parseTypecheckDiagnostics, runProcessAsync } from "../../../shared/tool
 // Use the same package roots and configured script as pre_dev_typecheck.
 // A script is required even if the planner omitted it from test_command.
 export function implicitTypechecks(cwd, files = []) {
-  if (cwd && testRunner.sync("status", cwd)) return [];
   return groupVerificationFiles(cwd, files).flatMap(group => {
     let pkg;
     try { pkg = JSON.parse(fs.readFileSync(path.join(group.root, "package.json"), "utf8")); } catch { return []; }

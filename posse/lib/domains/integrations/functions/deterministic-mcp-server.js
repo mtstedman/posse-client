@@ -36,6 +36,7 @@ import { IMAGE_GENERATION_MAX_CALLS_PER_JOB } from "../../../catalog/artifact.js
 import { JOB_TOOL_USAGE_COUNTERS } from "../../../catalog/job.js";
 import { TOOL_SURFACE_ISSUED_OBSERVATION_TYPE, RESEARCH_NATIVE_EXPLORATION_TOOLS, RESEARCH_NATIVE_SYNTHESIS_GATED_TOOLS } from "../../../catalog/observation.js";
 import { discoverUnitTestCapability, declaredUnitTestPaths } from "../../../shared/tools/functions/toolkit/unit-test-runner.js";
+import { testRunner } from "../../testing/classes/TestRunnerClient.js";
 import { roleUsesCanonicalRefTraversal } from "../../../catalog/tool-surface/ref-traversal.js";
 import { assessorFallbackReadCallKey, isAssessorFallbackReadKey } from "../../assessment/functions/fallback-read-tools.js";
 import { assessorToolBudgetApplies, assessorToolCallCeilingDecision, ASSESSOR_READ_ALLOWANCE_ADVISORY_TEXT } from "../../../shared/tools/functions/assessor-tool-budget.js";
@@ -1538,10 +1539,14 @@ const TEST_TOOL_NAMES = DETERMINISTIC_TEST_TOOLS;
 // then freeze it within the runtime session; session switches invalidate it.
 /** @type {ReturnType<typeof discoverUnitTestCapability> | null} */
 let unitTestCapability = null;
-let unitTestCapabilityKey = `${workspaceCwd}\0${atlasAvailable}`;
+// The declared files are part of the question asked of posse-test.
+function currentUnitTestCapabilityKey() {
+  return [workspaceCwd, atlasAvailable, ...declaredUnitTestPaths(declaredJobScope)].join("\0");
+}
+let unitTestCapabilityKey = currentUnitTestCapabilityKey();
 
 function unitTestsAvailable() {
-  return atlasAvailable && (unitTestCapability?.available === true || declaredUnitTestPaths(declaredJobScope).length > 0);
+  return atlasAvailable && (unitTestCapability?.available === true || unitTestCapability?.declared?.length > 0);
 }
 
 // Owner-hot declaration must follow the canonical registry. A hand-maintained
@@ -2924,7 +2929,7 @@ function applyRuntimeBootConfig(nextConfig = {}, {
     attempt_id: mcpAttemptId,
     agent_call_id: mcpAgentCallId,
   }, { promptChars: mcpPromptChars });
-  const nextUnitTestCapabilityKey = `${workspaceCwd}\0${atlasAvailable}`;
+  const nextUnitTestCapabilityKey = currentUnitTestCapabilityKey();
   if (sessionChanged || nextUnitTestCapabilityKey !== unitTestCapabilityKey) {
     unitTestCapability = null;
     unitTestCapabilityKey = nextUnitTestCapabilityKey;
@@ -3962,7 +3967,9 @@ function nativeGitAuthReady() {
 async function prepareUnitTestCapability() {
   await nativeGitAuthReady();
   if (unitTestCapability) return;
-  unitTestCapability = discoverUnitTestCapability({ projectDir: workspaceCwd, scipAvailable: atlasAvailable });
+  // Discovery answers without the worker when Atlas is off, so nothing needs warming.
+  if (atlasAvailable) await testRunner.warm(workspaceCwd);
+  unitTestCapability = discoverUnitTestCapability({ projectDir: workspaceCwd, scipAvailable: atlasAvailable, declaredScope: declaredJobScope });
   rebuildNativeToolSchemas();
   rebuildToolExecutors();
 }

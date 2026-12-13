@@ -1,7 +1,7 @@
 import path from "node:path";
 import { INTERPRETER_TEST_RUNNERS } from "../../../catalog/test-command-policy.js";
 import { parseCommandArguments } from "../../../shared/scope/functions/test-command.js";
-import { resolvePhpUnitInvocation } from "../../environments/functions/phpunit-runtime.js";
+import fs from "node:fs";
 
 const basename = (value) => String(value || "").replaceAll("\\", "/").split("/").pop().toLowerCase();
 export function interpreterTestRunner(command) {
@@ -16,14 +16,16 @@ export function interpreterTestRunner(command) {
   return direct ? { runner: direct, executable: "php", script: words[0], args: words.slice(1) } : null;
 }
 
-export function resolveInterpreterTestCommand(cwd, validation, { posseRoot } = {}) {
+export function resolveInterpreterTestCommand(cwd, validation) {
   if (!validation?.ok || !cwd) return validation;
   const invocation = interpreterTestRunner(validation.execution_command);
   if (!invocation || invocation.runner !== "phpunit") return validation;
-  const resolved = resolvePhpUnitInvocation({ cwd: path.resolve(cwd, validation.cwd_relative || "."),
-    script: invocation.script, args: invocation.args, posseRoot });
-  if (!resolved) return { ok: false, reason: "phpunit_unavailable" };
-  const quote = (word) => JSON.stringify(word);
-  return { ...validation, execution_command: [invocation.executable, ...resolved.args].map(quote).join(" "),
-    runner: resolved.runner, repository_validated: true, repository_runner: true };
+  // Only an explicit project script is a command. The signed file runner
+  // separately owns managed PHPUnit versions, verification and invocation.
+  const root = path.resolve(cwd, validation.cwd_relative || ".");
+  const candidates = invocation.script === "phpunit" ? ["vendor/bin/phpunit", "phpunit"] : [invocation.script];
+  const script = candidates.find(file => fs.statSync(path.resolve(root, file), { throwIfNoEntry: false })?.isFile());
+  if (!script) return { ok: false, reason: "phpunit_unavailable" };
+  return { ...validation, execution_command: [invocation.executable, script, ...invocation.args].map(word => JSON.stringify(word)).join(" "),
+    runner: invocation.runner, repository_validated: true, repository_runner: true };
 }
