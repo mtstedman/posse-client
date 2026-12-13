@@ -87,6 +87,7 @@ import {
   sessionClosePreflight,
   setSessionAutoPublish,
 } from "./session-publish-command.js";
+import { resolveSessionStart } from "./session-publish.js";
 import { readSessionSync } from "./session-sync.js";
 import { formatPeerSyncRow } from "./sync-state.js";
 import {
@@ -280,7 +281,6 @@ export function parsePairArgs(argv = []) {
   const treeFlags = new Set();
   /** @type {"keep"|"purge"|null} */
   let treeAction = null;
-  let historyPreserving = false;
   let approvedSourceOid = null;
   let approvedOriginOid = null;
   let mergeMode = null;
@@ -368,13 +368,6 @@ export function parsePairArgs(argv = []) {
       treeAction = arg === "--keep-tree" ? "keep" : "purge";
       continue;
     }
-    if (arg === "--history-preserving") {
-      if (historyPreserving) throw Object.assign(new Error("--history-preserving may only be specified once"), {
-        code: "pairing_option_duplicate",
-      });
-      historyPreserving = true;
-      continue;
-    }
     if (["--approve-source-oid", "--approve-origin-oid"].some((name) => arg === name || arg.startsWith(`${name}=`))) {
       const source = arg.startsWith("--approve-source-oid");
       const name = source ? "--approve-source-oid" : "--approve-origin-oid";
@@ -433,7 +426,6 @@ export function parsePairArgs(argv = []) {
     };
     if (keepBranch) parsed.keepBranch = true;
     if (treeAction) parsed.treeAction = treeAction;
-    if (historyPreserving) parsed.historyPreserving = true;
     if (approvedSourceOid && approvedOriginOid) parsed.approval = {
       sourceOid: approvedSourceOid, originOid: approvedOriginOid,
     };
@@ -485,11 +477,6 @@ export function parsePairArgs(argv = []) {
       code: "pairing_option_not_allowed",
     });
   }
-  if (historyPreserving && first !== "close") {
-    throw Object.assign(new Error("--history-preserving is only valid with session close"), {
-      code: "pairing_option_not_allowed",
-    });
-  }
   if ((mergeMode || deployMode) && first !== "host") {
     throw Object.assign(new Error(`${mergeMode ? "--merge-mode" : "--deploy-mode"} is only valid with session host; `
       + "change it in a session with `posse session auto`"), { code: "pairing_option_not_allowed" });
@@ -497,11 +484,6 @@ export function parsePairArgs(argv = []) {
   if (unattended && !["merge", "deploy"].includes(first)) {
     throw Object.assign(new Error("--unattended is only valid with session merge or deploy"), {
       code: "pairing_option_not_allowed",
-    });
-  }
-  if (historyPreserving && keepBranch) {
-    throw Object.assign(new Error("--history-preserving cannot be combined with --keep-branch"), {
-      code: "pairing_option_conflict",
     });
   }
   if (approvedSourceOid || approvedOriginOid) {
@@ -556,6 +538,19 @@ function retireEndedSessionQueueRows(targets = listEndedPairingTargets()) {
       cancelSharedTrunkGatesForBranch(branch, "pairing session ended", { remote });
       cancelQueuedBranchWarmJobs(branch, "pairing_session_ended");
     } catch { /* stale queue rows are cosmetic; session changes must not fail on them */ }
+  }
+}
+
+// True when the shared branch holds commits beyond the point the session
+// started from. A start that cannot be read counts as work to keep.
+async function sharedBranchHasSessionWork(projectDir, state) {
+  const tip = localBranchHead(projectDir, state.shared_branch);
+  if (!tip) return false;
+  try {
+    const start = await resolveSessionStart(projectDir, { trunk: tip, originalHead: state.original_head });
+    return pairingBranchHasOwnCommits(projectDir, state.shared_branch, start);
+  } catch {
+    return true;
   }
 }
 
@@ -1035,7 +1030,6 @@ async function closeClaimedHostSession(root, remoteClient, state, {
   reason,
   publish = true,
   keepBranch = false,
-  historyPreserving = false,
   approvalPromptFollows = false,
 } = {}) {
   // A hold stops applying once the close claim exists; clearing it here makes
@@ -1044,17 +1038,12 @@ async function closeClaimedHostSession(root, remoteClient, state, {
     clearSessionHold({ stateId: state.id });
     if (!json) console.log(`  ${C.yellow}[sync]${C.reset} Released this checkout's hold so held work is included in the integration.`);
   }
-  // Persist the chosen close action before the journal exists. Crash recovery
-  // recomputes the promotion strategy from this column, and a journal frozen
-  // with a strategy the column does not name can never be resumed.
-  const closeAction = keepBranch ? "keep-branch" : historyPreserving ? "integrate-fast-forward" : null;
-  if (closeAction && state.close_action !== closeAction) {
-    state = updatePairingEnrollment(state.id, { closeAction }) || { ...state, close_action: closeAction };
+  // Persist the chosen close action before anything else. Crash recovery
+  // reads this column to know the branch is kept rather than integrated.
+  if (keepBranch && state.close_action !== "keep-branch") {
+    state = updatePairingEnrollment(state.id, { closeAction: "keep-branch" }) || { ...state, close_action: "keep-branch" };
   }
-  let journal = keepBranch ? null : beginPairingPromotion(state, {
-    projectDir: root, reason,
-    strategy: historyPreserving || state.close_action === "integrate-fast-forward" ? "fast-forward" : "squash",
-  });
+  let journal = keepBranch ? null : beginPairingPromotion(state, { projectDir: root, reason });
   if (journal) journal = markPairingPromotion(journal, { phase: graceful ? "draining" : "closing" });
   if (graceful) {
     const closing = validatePairingRemoteResponse(
@@ -1499,7 +1488,6 @@ async function runHost({
         json,
         reason: outcome.reason,
         keepBranch: liveState.close_action === "keep-branch",
-        historyPreserving: liveState.close_action === "integrate-fast-forward",
         approvalPromptFollows: hostAtTerminal,
       });
       // A typed close, or Ctrl+C at the console's prompt, is the host at the
@@ -2489,13 +2477,11 @@ export async function runPairingCommand(argv = [], {
     setTreeIntent(root, [state.id, state.remote_session_id], args.treeAction);
   }
   if (state?.role === "host" && !args.keepBranch && state.close_action !== "keep-branch") {
-    const blocked = await sessionClosePreflight(root, state, { historyPreserving: args.historyPreserving });
+    const blocked = await sessionClosePreflight(root, state);
     if (blocked) throw Object.assign(new Error(`Not closing: ${blocked}`), { code: "pairing_close_refused" });
   }
   if (state?.role === "host" && pairingProcessIsAlive(state) && state.process_pid !== process.pid) {
-    if (args.keepBranch || args.historyPreserving) updatePairingEnrollment(state.id, {
-      closeAction: args.keepBranch ? "keep-branch" : "integrate-fast-forward",
-    });
+    if (args.keepBranch) updatePairingEnrollment(state.id, { closeAction: "keep-branch" });
     const closing = validatePairingRemoteResponse(
       "close",
       await client.close(state.relay_token, "graceful"),
@@ -2515,7 +2501,6 @@ export async function runPairingCommand(argv = [], {
       json: args.json,
       reason: "host_leave",
       keepBranch: args.keepBranch || state.close_action === "keep-branch",
-      historyPreserving: args.historyPreserving || state.close_action === "integrate-fast-forward",
     });
   } else if (state?.role === "host") {
     result = await finishHostShutdown(root, client, state, {
@@ -2524,7 +2509,6 @@ export async function runPairingCommand(argv = [], {
       json: args.json,
       reason: "host_leave",
       keepBranch: args.keepBranch || state.close_action === "keep-branch",
-      historyPreserving: args.historyPreserving || state.close_action === "integrate-fast-forward",
     });
   } else {
     // A member's posse go drains first: leaving under it would stop the
@@ -2613,7 +2597,7 @@ export async function recoverInterruptedPairing(projectDir = process.cwd(), {
     }
     if (state?.role === "host" && state.phase !== "left" && !state.remote_session_id
       && (!journal || journal.session_id === state.id)
-      && !pairingBranchHasOwnCommits(root, state.shared_branch, state.original_head)) {
+      && !(await sharedBranchHasSessionWork(root, state))) {
       // The host died before the Remote registered the session: no member could
       // have joined or pushed, and there is no credential to close it with. Undo
       // it locally instead of integrating through the Remote.
@@ -2627,11 +2611,6 @@ export async function recoverInterruptedPairing(projectDir = process.cwd(), {
     }
     if (state?.role === "host" && state.phase !== "left") {
       const client = remoteClientFactory();
-      // A journal frozen for this session already names its strategy; recovery
-      // must resume it rather than recompute one from a column the interrupted
-      // close may not have written.
-      const frozenStrategy = journal && journal.session_id === state.remote_session_id
-        ? (journal.strategy || "squash") : null;
       const promotion = await finishHostShutdown(root, client, state, {
         graceful: false,
         C,
@@ -2639,9 +2618,6 @@ export async function recoverInterruptedPairing(projectDir = process.cwd(), {
         reason: "host_crash_recovery",
         publish: false,
         keepBranch: !journal && state.close_action === "keep-branch",
-        historyPreserving: frozenStrategy
-          ? frozenStrategy === "fast-forward"
-          : state.close_action === "integrate-fast-forward",
       });
       if (promotion.kept || promotion.skipped) return { ok: true, attempted: true, recovered: true, promotion };
       return {

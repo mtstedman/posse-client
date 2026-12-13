@@ -83,20 +83,10 @@ export function readPairingPromotionJournal() {
 }
 
 export function beginPairingPromotion(state, {
-  projectDir = process.cwd(), reason = "host_shutdown", strategy = "squash",
+  projectDir = process.cwd(), reason = "host_shutdown",
 } = {}) {
-  if (!["squash", "fast-forward"].includes(strategy)) {
-    throw Object.assign(new Error(`Unknown pairing promotion strategy: ${strategy}`), {
-      code: "pairing_promotion_strategy_invalid",
-    });
-  }
   const existing = readPairingPromotionJournal();
-  if (existing && existing.session_id === state?.remote_session_id) {
-    if ((existing.strategy || "squash") !== strategy) {
-      throw promotionError("pairing_promotion_strategy_locked", "The frozen pairing promotion uses a different strategy");
-    }
-    return existing;
-  }
+  if (existing && existing.session_id === state?.remote_session_id) return existing;
   if (existing) {
     throw Object.assign(new Error(
       `Pairing integration ${existing.session_id || "(unknown)"} is still pending`,
@@ -120,10 +110,10 @@ export function beginPairingPromotion(state, {
     // when none reached the target.
     original_head: state?.original_head || null,
     last_deploy_oid: state?.last_deploy_oid || null,
-    strategy,
+    strategy: "squash",
     // Everything that leaves the session for the host's real branch waits for
-    // the host, whatever the strategy or who wrote it: a close (or Ctrl+C, or
-    // a closed terminal) only freezes the candidate.
+    // the host, whoever wrote it: a close (or Ctrl+C, or a closed terminal)
+    // only freezes the candidate.
     approval_required: true,
     phase: "requested",
     reason,
@@ -302,153 +292,17 @@ function promotionError(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
-function publishedFastForward(projectDir, journal, remote, targetBranch, observed, {
-  exec, onProgress,
-}) {
-  if (observed.sha !== journal.candidate_sha) {
-    throw promotionError("pairing_promotion_publication_unresolved", "Origin advanced beyond the approved frozen source");
-  }
-  onProgress(`Verified history-preserving promotion ${journal.candidate_sha.slice(0, 8)}`);
-  markPairingPromotion(journal, { phase: "published", last_error: null });
-  clearPairingPromotionJournal();
-  return { ok: true, sourceBranch: journal.source_branch, targetBranch, remote,
-    strategy: "fast-forward", mergeHash: observed.sha, sourceOid: journal.candidate_sha };
-}
-
-async function promoteFastForwardLocked(projectDir, initialJournal, {
-  exec = git, workflowFactory = createPromotionWorkflow, onProgress = () => {}, publish = true,
-  approval = null,
-} = {}) {
-  let journal = initialJournal;
-  const remote = validateRemoteName(journal.target_remote || journal.remote);
-  const sourceBranch = validateBranchName(projectDir, journal.source_branch);
-  const targetBranch = validateBranchName(projectDir, journal.target_branch);
-  if (sourceBranch === targetBranch) throw promotionError("pairing_promotion_self_merge", "Pairing side trunk cannot equal its promotion target");
-  assertCleanPairingCheckout(projectDir);
-  const source = fetchSourceBranch(projectDir, journal, exec);
-  if (source.moved) onProgress(`${sourceBranch} moved after close froze it; integrating the frozen ${source.sha.slice(0, 8)}`);
-  let target = fetchTargetBranch(projectDir, journal, remote, targetBranch, exec);
-  const frozen = SHA_RE.test(String(journal.candidate_sha || "")) ? journal.candidate_sha : null;
-  if (!frozen && await sessionMergedMidSession(projectDir, journal, {
-    current: refSha(projectDir, targetBranch, exec), origin: target.sha, exec,
-  })) {
-    throw promotionError("pairing_promotion_history_after_merges",
-      "This session merged its work mid-session, so its history cannot be published as is; integrate it as a squash instead");
-  }
-  if (!frozen && isAncestor(projectDir, source.sha, target.sha, exec)) {
-    clearPairingPromotionJournal();
-    return { ok: true, skipped: "already_up_to_date", sourceBranch, targetBranch,
-      remote, strategy: "fast-forward", mergeHash: target.sha, sourceOid: source.sha };
-  }
-  if (frozen && source.sha !== frozen) {
-    throw promotionError("pairing_promotion_source_moved", "The session source changed after the history-preserving candidate was frozen");
-  }
-  const candidate = frozen || source.sha;
-  if (!frozen && !isAncestor(projectDir, target.sha, candidate, exec)) {
-    throw promotionError("pairing_promotion_not_fast_forward", "Origin is not an ancestor of the frozen session trunk");
-  }
-  if (frozen && ["publishing", "publish_unknown"].includes(journal.phase)
-    && target.sha === candidate) {
-    if (journal.approved_source_sha !== candidate
-      || journal.approved_origin_sha !== journal.target_base_sha) {
-      throw promotionError("pairing_promotion_approval_required", "The publication attempt has no exact host OID approval");
-    }
-    return publishedFastForward(projectDir, journal, remote, targetBranch, target, { exec, onProgress });
-  }
-  if (!isAncestor(projectDir, target.sha, candidate, exec)) {
-    throw promotionError("pairing_promotion_target_diverged", "Origin advanced outside the frozen session history; rebase and obtain a new approval");
-  }
-  if (!frozen) {
-    preserveCandidate(projectDir, journal.session_id, candidate, exec);
-    journal = markPairingPromotion(journal, {
-      phase: "candidate", target_base_sha: target.sha, candidate_sha: candidate, last_error: null,
-    });
-  }
-  // The gate examines the exact local target branch. Align it with the frozen
-  // source commit without creating a squash or merge commit.
-  const current = refSha(projectDir, targetBranch, exec);
-  if (current && current !== candidate && current !== target.sha
-    && !isAncestor(projectDir, current, target.sha, exec)) {
-    throw promotionError("pairing_promotion_local_target_unpublished",
-      "Local target has commits absent from origin; history-preserving promotion will not reset it");
-  }
-  if (current !== candidate) {
-    exec(["switch", targetBranch], projectDir);
-    exec(["reset", "--hard", candidate], projectDir);
-  } else {
-    exec(["switch", targetBranch], projectDir);
-  }
-  if (!publish) return { ok: true, pending: true, phase: "candidate", sourceBranch,
-    targetBranch, remote, strategy: "fast-forward", mergeHash: candidate,
-    targetBaseOid: journal.target_base_sha };
-
-  if (approval?.sourceOid !== candidate || approval?.originOid !== journal.target_base_sha
-    || target.sha !== approval.originOid) {
-    throw promotionError("pairing_promotion_approval_required",
-      "History-preserving publication requires the exact frozen source and current origin base OIDs");
-  }
-
-  const workflow = workflowFactory(projectDir, targetBranch);
-  const validation = workflow._validatePushCandidate({ pushBranch: targetBranch });
-  if (!validation?.ok) {
-    journal = markPairingPromotion(journal, { phase: "candidate", last_error: "candidate_gate_failed" });
-    throw Object.assign(new Error(`Pairing promotion push gate failed: ${validation?.reason || "unknown"}`), {
-      code: "pairing_promotion_gate_failed", validation,
-    });
-  }
-  target = fetchTargetBranch(projectDir, journal, remote, targetBranch, exec);
-  if (!isAncestor(projectDir, target.sha, candidate, exec)) {
-    throw promotionError("pairing_promotion_target_diverged", "Origin advanced outside the frozen session history after validation");
-  }
-  if (target.sha === candidate) {
-    if (!["publishing", "publish_unknown"].includes(journal.phase)
-      || journal.approved_source_sha !== candidate
-      || journal.approved_origin_sha !== journal.target_base_sha) {
-      throw promotionError("pairing_promotion_publication_unresolved", "The candidate appeared on origin before this promotion published it");
-    }
-    return publishedFastForward(projectDir, journal, remote, targetBranch, target, { exec, onProgress });
-  }
-  journal = markPairingPromotion(journal, {
-    phase: "publishing", target_base_sha: target.sha,
-    approved_source_sha: candidate, approved_origin_sha: target.sha,
-    last_error: null,
-  });
-  try {
-    gitPushWithGitHubCliFallback(targetGitArgs(journal, [
-      "push", `--force-with-lease=refs/heads/${targetBranch}:${target.sha}`,
-      remote, `${candidate}:refs/heads/${targetBranch}`,
-    ]), projectDir, {
-      remote,
-      gitExecFn: exec,
-      fallbackGitExecFn: exec,
-    });
-  } catch (error) {
-    journal = markPairingPromotion(journal, { phase: "publish_unknown", last_error: "push_outcome_unknown" });
-    // A timeout can occur after the server accepts the push. Re-read the
-    // target before considering any retry, and retain the journal on doubt.
-    try {
-      const observed = fetchTargetBranch(projectDir, journal, remote, targetBranch, exec);
-      if (observed.sha === candidate) {
-        return publishedFastForward(projectDir, journal, remote, targetBranch, observed, { exec, onProgress });
-      }
-    } catch { /* keep the frozen candidate and unresolved journal */ }
-    throw Object.assign(error, { code: "pairing_promotion_publication_unresolved" });
-  }
-  try {
-    target = fetchTargetBranch(projectDir, journal, remote, targetBranch, exec);
-  } catch (error) {
-    markPairingPromotion(journal, { phase: "publish_unknown", last_error: "post_push_fetch_failed" });
-    throw Object.assign(error, { code: "pairing_promotion_publication_unresolved" });
-  }
-  if (target.sha !== candidate) {
-    markPairingPromotion(journal, { phase: "publish_unknown", last_error: "post_push_ancestry_failed" });
-    throw promotionError("pairing_promotion_publication_unresolved", "Could not prove pairing promotion publication");
-  }
-  return publishedFastForward(projectDir, journal, remote, targetBranch, target, { exec, onProgress });
-}
-
 function asyncGit(exec) {
   return async (args, cwd, options) => exec(args, cwd, options);
+}
+
+/**
+ * True when the session trunk starts from a snapshot, not from the host's own
+ * starting commit (a tree kept from before snapshots still holds that commit).
+ */
+function startsFromSnapshot(projectDir, journal, sourceSha, exec) {
+  return SHA_RE.test(String(journal.original_head || ""))
+    && !isAncestor(projectDir, journal.original_head, sourceSha, exec);
 }
 
 /** True when this session merged into the local target or origin mid-session. */
@@ -490,12 +344,12 @@ async function buildCloseAfterSessionMerges(projectDir, journal, {
       `Origin no longer holds this session's deploy ${String(journal.last_deploy_oid).slice(0, 8)} (history was rewritten); `
         + "integrate the session branch by hand");
   }
-  const { base } = await resolveSessionSquashBase(projectDir, {
+  const { base, from } = await resolveSessionSquashBase(projectDir, {
     onto: plan.onto, trunk: source.sha, sessionId, originalHead: journal.original_head, exec: run,
   });
   let built;
   try {
-    built = await buildSessionSquash(projectDir, { onto: plan.onto, trunk: source.sha, base, sessionId, exec: run });
+    built = await buildSessionSquash(projectDir, { onto: plan.onto, trunk: source.sha, base, from, sessionId, exec: run });
   } catch (error) {
     if (error?.code !== "session_publish_conflict") throw error;
     throw Object.assign(promotionError("pairing_promotion_conflict", error.message), { paths: error.paths });
@@ -522,7 +376,7 @@ async function buildCloseAfterSessionMerges(projectDir, journal, {
   const squashes = Number(exec(["rev-list", "--count", `${target.sha}..${next}`], projectDir).trim()) || 0;
   return {
     candidate: next,
-    summaryFrom: deployed?.trunk || journal.original_head || null,
+    summaryFrom: deployed?.trunk || from,
     ridingMerges: Math.max(0, squashes - (built.empty ? 0 : 1)),
     rebuiltFrozen: Boolean(candidate),
   };
@@ -535,11 +389,12 @@ async function promoteLocked(projectDir, initialJournal, {
   publish = true,
   approval = null,
 } = {}) {
-  if (initialJournal.strategy === "fast-forward") {
-    return promoteFastForwardLocked(projectDir, initialJournal, { exec, workflowFactory, onProgress, publish, approval });
-  }
   if (initialJournal.strategy && initialJournal.strategy !== "squash") {
-    throw promotionError("pairing_promotion_strategy_invalid", "Unknown journaled pairing promotion strategy");
+    // A journal frozen by an older Posse for a history-preserving close: session
+    // commits no longer descend from the host's trunk, so only a squash lands.
+    throw promotionError("pairing_promotion_strategy_invalid",
+      `This integration was frozen as ${initialJournal.strategy}, which Posse no longer publishes; `
+        + "run `posse session abandon-integration`, then merge the session branch yourself");
   }
   let journal = initialJournal;
   const approvalRequired = journal.approval_required === true;
@@ -591,8 +446,11 @@ async function promoteLocked(projectDir, initialJournal, {
     }
     if (candidate && current === candidate && journal.target_base_sha === target.sha) {
       onProgress(`Retrying preserved pairing promotion ${candidate.slice(0, 8)}`);
-    } else if (await sessionMergedMidSession(projectDir, journal, { current, origin: target.sha, exec })) {
-      onProgress(`Integrating ${sourceBranch} into ${targetBranch} after the session's earlier merges`);
+    } else if (startsFromSnapshot(projectDir, journal, source.sha, exec)
+      || await sessionMergedMidSession(projectDir, journal, { current, origin: target.sha, exec })) {
+      // Either way the trunk shares no history with the target, so the squash
+      // is built from the recorded base rather than by a git merge.
+      onProgress(`Integrating ${sourceBranch} into ${targetBranch}`);
       const built = await buildCloseAfterSessionMerges(projectDir, journal, {
         current, target, source, candidate, targetBranch, exec,
       });

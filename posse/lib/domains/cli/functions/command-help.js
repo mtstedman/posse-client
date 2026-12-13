@@ -99,7 +99,7 @@ const COMMAND_USAGE = {
     console.log(`    posse session resume`);
     console.log(`    posse session merge|deploy`);
     console.log(`    posse session auto [merge|deploy on|off]`);
-    console.log(`    posse session leave|close [--keep-branch|--history-preserving] [--keep-tree|--purge-tree]`);
+    console.log(`    posse session leave|close [--keep-branch] [--keep-tree|--purge-tree]`);
     console.log(`    posse session trees [purge <tree>|purge --merged] [--force]`);
     console.log(`    posse session integrate [--approve-source-oid SHA --approve-origin-oid SHA]`);
     console.log(`    posse session abandon-integration`);

@@ -8,8 +8,7 @@ import { createInterface } from "node:readline/promises";
 // who wrote them, and the files it changes.
 export function printPromotionForApproval(C, summary, print = console.log) {
   if (!summary) return;
-  const kind = summary.strategy === "fast-forward" ? "history-preserving" : "squash";
-  print(`\n  ${C.bold}${summary.heading || `Ready to publish to ${summary.target}`}${C.reset} (${kind})`);
+  print(`\n  ${C.bold}${summary.heading || `Ready to publish to ${summary.target}`}${C.reset} (squash)`);
   // Merges approved earlier in the session but never deployed leave with this
   // publication; the host approved them for their branch, not for origin.
   if (summary.ridingMerges > 0) {

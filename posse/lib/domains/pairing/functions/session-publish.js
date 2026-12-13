@@ -17,7 +17,7 @@ import { gitPushWithGitHubCliFallback } from "../../git/functions/git-push-auth.
 import { runHookAsync } from "../../git/functions/hooks.js";
 import { getSetting } from "../../queue/functions/index.js";
 import { repairVerificationPrerequisites } from "../../verification/functions/prerequisite-adapters.js";
-import { canonicalRepositoryLocator } from "./git.js";
+import { canonicalRepositoryLocator, SESSION_TRUNK_SYNC_TRAILER } from "./git.js";
 
 export const SESSION_TRAILER = "Posse-Session";
 export const SESSION_TRUNK_TRAILER = "Posse-Session-Trunk";
@@ -195,23 +195,53 @@ export async function planSessionOnto(projectDir, {
 }
 
 /**
- * The merge base for squashing `trunk` onto `onto`: the trunk tip named by the
- * newest squash of this session reachable from `onto`, else the commit the
- * session started from. It must be an ancestor of `trunk`.
+ * The commit on `trunk` the session started from. The session repository
+ * holds none of the host's history: its trunk starts from a snapshot of
+ * `originalHead` (the host's commit when it opened the session), or, on a
+ * tree left up and rejoined, continues from the commit that brought the tree
+ * up to date with it. Both name `originalHead` in a trailer, and the oldest
+ * such commit is the host's own, written before any member could push. A tree
+ * kept from before snapshots holds `originalHead` itself.
+ */
+export async function resolveSessionStart(projectDir, { trunk, originalHead, exec = adminGitExecAsync }) {
+  if (!SHA_RE.test(String(originalHead || "")) || !SHA_RE.test(String(trunk || ""))) {
+    throw publishError("session_publish_base_unknown", "The session has no recorded starting commit to merge from");
+  }
+  if (await isAncestor(projectDir, originalHead, trunk, exec)) return originalHead;
+  const out = await exec([
+    "rev-list", "--topo-order", "--reverse", "--fixed-strings",
+    `--grep=${SESSION_TRUNK_SYNC_TRAILER}: ${originalHead}`, trunk,
+  ], projectDir, { timeoutMs: 5 * 60_000 });
+  const start = String(out).split(/\s+/u).find((value) => SHA_RE.test(value));
+  if (!start) {
+    throw publishError("session_publish_base_invalid",
+      `The trunk does not start from ${originalHead.slice(0, 8)}, the commit this session opened on; merge refused`);
+  }
+  return start;
+}
+
+/**
+ * The merge base for squashing `trunk` onto `onto`, and `from`, the trunk
+ * commit its new work is listed from. After an earlier squash of this session
+ * reachable from `onto`, both are the trunk tip that squash names, which must
+ * still be an ancestor of `trunk`. Before any, the base is the host's starting
+ * commit, whose content the trunk started from, and `from` is where the trunk
+ * started.
  */
 export async function resolveSessionSquashBase(projectDir, {
   onto, trunk, sessionId, originalHead, exec = adminGitExecAsync,
 }) {
   const previous = await findSessionSquash(projectDir, onto, sessionId, { exec, since: originalHead });
-  const base = previous?.trunk || originalHead;
-  if (!SHA_RE.test(String(base || ""))) {
-    throw publishError("session_publish_base_unknown", "The session has no recorded starting commit to merge from");
+  if (!previous) {
+    const from = await resolveSessionStart(projectDir, { trunk, originalHead, exec });
+    return { base: originalHead, previous: null, from };
   }
+  const base = previous.trunk;
   if (!(await isAncestor(projectDir, base, trunk, exec))) {
     throw publishError("session_publish_base_invalid",
       `The trunk no longer contains ${base.slice(0, 8)}, the point it was last merged from; merge refused`);
   }
-  return { base, previous };
+  return { base, previous, from: base };
 }
 
 async function sessionCommitsSince(projectDir, base, trunk, exec) {
@@ -252,15 +282,16 @@ function squashMessage({ sessionId, trunk, commits }) {
 
 /**
  * Builds the squash of `trunk` onto `onto` from `base`, without a working
- * tree. Returns `{ empty: true }` when it would change nothing, throws
+ * tree. `from` is the trunk commit the squash lists its commits from. Returns
+ * `{ empty: true }` when it would change nothing, throws
  * `session_publish_conflict` (with `paths`) on conflicts, and otherwise
  * returns the new commit and what it contains.
  */
 export async function buildSessionSquash(projectDir, {
-  onto, trunk, base, sessionId, exec = adminGitExecAsync,
+  onto, trunk, base, from = base, sessionId, exec = adminGitExecAsync,
 }) {
   const id = validSessionId(sessionId);
-  for (const [name, value] of Object.entries({ onto, trunk, base })) {
+  for (const [name, value] of Object.entries({ onto, trunk, base, from })) {
     if (!SHA_RE.test(String(value || ""))) throw publishError("session_publish_input_invalid", `${name} must be a full commit id`);
   }
   let tree;
@@ -283,7 +314,7 @@ export async function buildSessionSquash(projectDir, {
   }
   const ontoTree = await exec(["rev-parse", `${onto}^{tree}`], projectDir);
   if (tree === String(ontoTree).trim()) return { empty: true, onto, trunk, base };
-  const commits = await sessionCommitsSince(projectDir, base, trunk, exec);
+  const commits = await sessionCommitsSince(projectDir, from, trunk, exec);
   const message = squashMessage({ sessionId: id, trunk, commits });
   // commit-tree ignores commit.gpgSign; a repository that signs its commits
   // (and may require it on origin) gets a signed squash, as close's commit is.

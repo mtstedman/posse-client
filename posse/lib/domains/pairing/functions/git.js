@@ -479,11 +479,30 @@ export function validateBranchName(projectDir, branch) {
   return normalized;
 }
 
-// `baseBranch` publishes the same starting commit under the repository's
-// trunk name before the pairing branch. A provisioned session repository is
-// empty, and its default branch must be that trunk, never the shared side
-// branch: shared-trunk preflight refuses a side trunk that is the remote's
-// default branch.
+// Names, on a session commit, the host trunk commit whose content it carries.
+export const SESSION_TRUNK_SYNC_TRAILER = "Posse-Session-Trunk-Sync";
+
+/**
+ * A parentless commit holding the tree of `sourceOid`. A session repository
+ * starts from this instead of the host's commit, so nobody who joins can read
+ * the host repository's earlier history, and the upload is one snapshot
+ * however large that history is.
+ */
+export function createSessionSnapshotCommit(projectDir, sourceOid) {
+  return git([
+    "commit-tree", `${sourceOid}^{tree}`,
+    "-m", `Start pairing session from a snapshot of ${sourceOid.slice(0, 8)}`,
+    "-m", "The session repository starts here; the host repository's earlier history is not part of it.",
+    "-m", `${SESSION_TRUNK_SYNC_TRAILER}: ${sourceOid}`,
+  ], projectDir).trim();
+}
+
+// `baseBranch` marks a provisioned session repository: it is empty, so the
+// pairing branch starts from a history-free snapshot of the checkout, and the
+// same snapshot is published under the repository's trunk name first. That
+// trunk must be the default branch, never the shared side branch:
+// shared-trunk preflight refuses a side trunk that is the remote's default
+// branch.
 export async function createAndPublishPairingBranch(projectDir, {
   remote, branch, expectedUrl = null, baseBranch = null,
 }, { retryNetwork = (operation) => operation(), onProgress = () => {} } = {}) {
@@ -514,8 +533,10 @@ export async function createAndPublishPairingBranch(projectDir, {
       code: "pairing_branch_exists",
     });
   }
-  git(["switch", "--create", branch], projectDir);
-  const oid = git(["rev-parse", "HEAD"], projectDir, { timeoutMs: 5_000 }).trim();
+  const head = git(["rev-parse", "HEAD"], projectDir, { timeoutMs: 5_000 }).trim();
+  const oid = baseBranch != null ? createSessionSnapshotCommit(projectDir, head) : head;
+  // The snapshot holds the checked-out tree, so the working tree is untouched.
+  git(["switch", "--create", branch, oid], projectDir);
   if (baseBranch != null) {
     const baseRef = `refs/heads/${baseBranch}`;
     const baseExisting = (await retryNetwork(() => git(["ls-remote", "--heads", normalizedRemote, baseRef], projectDir))).trim();
@@ -606,6 +627,15 @@ export function findOrAddPairingRemote(projectDir, { remoteUrl: expectedUrl, ses
   return addPairingRemote(projectDir, remote, expectedUrl);
 }
 
+// True when the checkout's history starts only from session snapshots: the
+// folder was made by joining a session, and holds no other repository's history.
+function headStartsFromSessionSnapshot(projectDir) {
+  const trailer = new RegExp(`^${SESSION_TRUNK_SYNC_TRAILER}: [0-9a-f]{40,64}$`, "mu");
+  const roots = git(["rev-list", "--max-parents=0", "HEAD"], projectDir).split(/\s+/u).filter(Boolean);
+  return roots.length > 0
+    && roots.every((root) => trailer.test(git(["log", "-1", "--format=%B", root], projectDir, { timeoutMs: 5_000 })));
+}
+
 export async function preflightAndCheckoutPairingBranch(projectDir, { remote, branch, expectedUrl = null, onProgress = () => {} }) {
   const normalizedRemote = validateRemoteName(remote);
   if (expectedUrl != null) assertPairingRemoteTargets(projectDir, normalizedRemote, expectedUrl);
@@ -649,9 +679,13 @@ export async function preflightAndCheckoutPairingBranch(projectDir, { remote, br
       git(["merge-base", "HEAD", remoteOid], projectDir, { timeoutMs: 5_000 });
     } catch (error) {
       if (error?.code === "pairing_environment_command_timeout") throw error;
-      throw Object.assign(new Error("This checkout does not share Git history with the paired repository"), {
-        code: "pairing_repository_history_mismatch",
-      });
+      // Every session starts from its own snapshot, so a folder that joined an
+      // earlier session shares no history with this one and may still join.
+      if (!headStartsFromSessionSnapshot(projectDir)) {
+        throw Object.assign(new Error(
+          "This checkout does not share Git history with the session repository, which starts from a snapshot; join from a new empty folder",
+        ), { code: "pairing_repository_history_mismatch" });
+      }
     }
   }
 

@@ -1150,7 +1150,7 @@ export async function projectTeamOverview({
   const promotion = promotionJournal?.session_id === state.remote_session_id
     && promotionJournal.approval_required === true
     && promotionJournal.phase === "candidate"
-    && ["squash", "fast-forward"].includes(promotionJournal.strategy)
+    && promotionJournal.strategy === "squash"
     && OID_RE.test(promotionJournal.candidate_sha || "")
     && OID_RE.test(promotionJournal.target_base_sha || "")
     ? { strategy: promotionJournal.strategy, phase: "candidate",

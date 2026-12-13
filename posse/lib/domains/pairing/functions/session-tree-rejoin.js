@@ -1,11 +1,13 @@
 // @ts-check
 // Rejoining a tree the host left up: bring its branch back up to date with the
 // trunk and publish it to the kept private repository, so a new session can
-// start on it instead of uploading the whole history again.
+// start on it instead of opening a new repository.
 
 import { adminGitExec } from "../../git/functions/admin-git-exec.js";
 import fs from "node:fs";
 import path from "node:path";
+
+import { SESSION_TRUNK_SYNC_TRAILER } from "./git.js";
 
 function defaultGit(args, cwd) {
   // An operator surface: system Git through the sanctioned direct adapter.
@@ -39,10 +41,34 @@ export function keptTreeProblem(projectDir, tree, { git = defaultGit } = {}) {
 }
 
 /**
- * Put the kept branch on top of the trunk and publish it to the session
- * remote. Never rewrites history and never force-pushes: the trunk is merged
- * into the branch, and a diverged session repository or a merge conflict
- * refuses the rejoin and leaves everything as it was.
+ * The trunk commit the checked-out kept branch was last brought up to date
+ * with: the one its newest sync trailer names, else where the two histories
+ * fork (a tree kept from before snapshots). Null when neither is known.
+ */
+function lastSyncedTrunk(git, projectDir, trunkRef) {
+  const trailer = new RegExp(`^${SESSION_TRUNK_SYNC_TRAILER}: ([0-9a-f]{40,64})$`, "mu");
+  let named = null;
+  try {
+    named = trailer.exec(git([
+      "log", "-n", "1", "--topo-order", "--fixed-strings", `--grep=${SESSION_TRUNK_SYNC_TRAILER}: `, "--format=%B", "HEAD",
+    ], projectDir))?.[1] || null;
+  } catch { /* no commit names one */ }
+  if (named && succeeds(git, ["merge-base", "--is-ancestor", named, trunkRef], projectDir)) return named;
+  try {
+    return git(["merge-base", "HEAD", trunkRef], projectDir) || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Bring the kept branch up to date with the trunk and publish it to the
+ * session remote. Never rewrites history and never force-pushes. The trunk's
+ * changes arrive as one commit on the branch that holds their content and
+ * names the trunk commit, never as a merge of the trunk: the session
+ * repository must not receive the host repository's history. A diverged
+ * session repository or a conflict refuses the rejoin and leaves everything
+ * as it was.
  *
  * @param {string} projectDir the host checkout, on the default branch with a clean tree
  * @param {{ branch: string, remote: string, defaultBranch: string, trunkRef: string }} target
@@ -71,15 +97,27 @@ export async function rejoinKeptBranch(projectDir, { branch, remote, defaultBran
   }
   git(["switch", branch], projectDir);
   try {
-    if (!succeeds(git, ["merge-base", "--is-ancestor", trunkRef, "HEAD"], projectDir)) {
+    const trunkOid = git(["rev-parse", "--verify", `${trunkRef}^{commit}`], projectDir);
+    const synced = lastSyncedTrunk(git, projectDir, trunkRef);
+    if (synced !== trunkOid && !succeeds(git, ["merge-base", "--is-ancestor", trunkOid, "HEAD"], projectDir)) {
       onProgress(`bringing ${branch} up to date with ${trunkRef}`);
+      if (!synced) {
+        throw rejoinError("pairing_rejoin_unrelated",
+          `${branch} does not record the ${trunkRef} commit it was cut from; purge it and start a new tree`);
+      }
+      let tree;
       try {
-        git(["merge", "--no-edit", "-m", `Merge ${trunkRef} into session tree ${branch}`, trunkRef], projectDir);
+        tree = git(["merge-tree", "--write-tree", `--merge-base=${synced}`, "HEAD", trunkOid], projectDir).split(/\r?\n/u)[0];
       } catch (error) {
-        succeeds(git, ["merge", "--abort"], projectDir);
         throw rejoinError("pairing_rejoin_conflict",
           `${branch} cannot be brought up to date with ${trunkRef} without conflicts; purge it and start a new tree (${String(error?.message || error).split("\n")[0]})`);
       }
+      const commit = git([
+        "commit-tree", tree, "-p", "HEAD",
+        "-m", `Bring session tree ${branch} up to date with ${trunkRef}`,
+        "-m", `${SESSION_TRUNK_SYNC_TRAILER}: ${trunkOid}`,
+      ], projectDir);
+      git(["merge", "--ff-only", commit], projectDir);
     }
     const oid = git(["rev-parse", "HEAD"], projectDir);
     // The session repository needs the default branch before the session

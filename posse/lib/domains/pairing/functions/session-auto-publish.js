@@ -24,6 +24,7 @@ import { getDb } from "../../../shared/storage/functions/index.js";
 import { readPairingPromotionJournal } from "./promotion.js";
 import { activeSessionCloseClaim } from "./session-close-claim.js";
 import { recordUnattendedFailure } from "./session-publish-command.js";
+import { resolveSessionStart } from "./session-publish.js";
 import { getLivePairingState } from "./state.js";
 
 // The run's result is its last line, so the tail is what is kept.
@@ -192,6 +193,13 @@ async function tickOnce({
     ? trunkStatus.remote_sha : null;
   const remote = state.origin_remote_name || "origin";
   const target = state.original_branch;
+  // Where the trunk started: with nothing beyond it there is nothing to merge.
+  let startSha = null;
+  if (mergeAuto && trunkSha && trunkSha !== record.evaluated_trunk) {
+    try {
+      startSha = await resolveSessionStart(projectDir, { trunk: trunkSha, originalHead: state.original_head, exec });
+    } catch { /* a trunk with no readable start is the merge's to report */ }
+  }
   let localAhead = false;
   let localSha = "";
   if (deployAuto) {
@@ -215,9 +223,9 @@ async function tickOnce({
     || sessionClosing(live, currentTimeMs)
     || JSON.stringify(readRuntimeStatus(RUNTIME_STATUS_KEYS.SESSION_AUTO_PUBLISH)) !== JSON.stringify(stored)) return null;
   const decision = autoPublishDecision({
-    // The trunk the session was published from, not baseline_oid: that is the
+    // The trunk's own starting commit, not baseline_oid: that is the
     // provenance baseline, which follows every verified trunk tip.
-    mergeAuto, deployAuto, trunkSha, startSha: state.original_head, localAhead,
+    mergeAuto, deployAuto, trunkSha, startSha, localAhead,
     signature: `${trunkSha || ""}:${localSha}`, record, nowMs: currentTimeMs, policy,
   });
   if (!decision.action) {

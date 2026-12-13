@@ -98,7 +98,6 @@ export const FLAG_DESCRIPTORS = Object.freeze([
   { name: "--redteam-iterate", takesValue: false, category: "boolean" },
   { name: "--json", takesValue: false, category: "boolean" },
   { name: "--keep-branch", takesValue: false, category: "boolean" },
-  { name: "--history-preserving", takesValue: false, category: "boolean" },
   { name: "--unattended", takesValue: false, category: "boolean" },
   { name: "--stdin-value", takesValue: false, category: "boolean" },
   { name: "--non-interactive", takesValue: false, category: "boolean" },

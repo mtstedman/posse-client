@@ -34,6 +34,7 @@ import {
   planSessionOnto,
   pushSessionCandidate,
   resolveSessionSquashBase,
+  resolveSessionStart,
   sessionCommitsBetween,
   validateSessionPushCandidate,
 } from "./session-publish.js";
@@ -93,10 +94,6 @@ function sessionForPublish(stateId = null) {
   if (readPairingPromotionJournal()) {
     throw publishError("session_publish_close_pending",
       "A close integration is pending; finish it with `posse session integrate` first");
-  }
-  if (state.close_action === "integrate-fast-forward") {
-    throw publishError("session_publish_history_preserving",
-      "This session is set to close history-preserving, which squash merges would break; close it to publish its history");
   }
   return state;
 }
@@ -178,11 +175,12 @@ function checkStillOpen(state) {
 async function describeDeploy(root, { state, remote, targetBranch, originSha, tip, trunk, built, exec }) {
   const sessionId = state.remote_session_id;
   const deployed = await findSessionSquash(root, originSha, sessionId, { exec });
-  const from = deployed?.trunk || state.original_head;
   const to = trunk || (await findSessionSquash(root, tip, sessionId, { exec }))?.trunk;
   let commits = [];
-  if (from && to) {
+  if (to) {
     try {
+      const from = deployed?.trunk
+        || await resolveSessionStart(root, { trunk: to, originalHead: state.original_head, exec });
       commits = await sessionCommitsBetween(root, from, to, { exec });
     } catch { /* the list is advisory; the diffstat below is exact */ }
   }
@@ -272,10 +270,10 @@ export async function runSessionPublish({
     let tip = plan.onto;
     let built = null;
     if (mayMerge) {
-      const { base } = await resolveSessionSquashBase(root, {
+      const { base, from } = await resolveSessionSquashBase(root, {
         onto: plan.onto, trunk, sessionId, originalHead: state.original_head, exec,
       });
-      built = await buildSessionSquash(root, { onto: plan.onto, trunk, base, sessionId, exec });
+      built = await buildSessionSquash(root, { onto: plan.onto, trunk, base, from, sessionId, exec });
       if (!built.empty) tip = built.commit;
     } else if (plan.relation === "diverged") {
       throw publishError("session_publish_needs_merge",
@@ -518,7 +516,7 @@ async function refShaOrEmpty(root, ref, exec) {
  * `posse session integrate`, as today.
  */
 export async function sessionClosePreflight(projectDir, state, {
-  historyPreserving = false, exec = adminGitExecAsync, waitForAutoRunMs = CLOSE_WAITS_FOR_AUTO_RUN_MS,
+  exec = adminGitExecAsync, waitForAutoRunMs = CLOSE_WAITS_FOR_AUTO_RUN_MS,
   wait = sleep,
 } = {}) {
   if (state?.role !== "host" || !state.remote_session_id) return null;
@@ -543,20 +541,20 @@ export async function sessionClosePreflight(projectDir, state, {
     for (const ref of [localSha, originSha]) {
       if (!merged && ref && await findSessionSquash(root, ref, sessionId, { exec, since })) merged = true;
     }
-    if (!merged) return null;
+    // A trunk that starts from a snapshot is integrated the same way as one
+    // merged mid-session: as a squash built from a recorded base.
+    const trunk = await refShaOrEmpty(root, `refs/remotes/${state.remote_name}/${state.shared_branch}`, exec);
+    const snapshot = Boolean(trunk && since) && !(await isSessionAncestor(root, since, trunk, { exec }));
+    if (!merged && !snapshot) return null;
     if (state.last_deploy_oid && originSha && !(await findSessionSquash(root, originSha, sessionId, { exec, since }))) {
       return `${remote}/${targetBranch} no longer holds this session's deploy ${shortSha(state.last_deploy_oid)} (history was rewritten); `
         + "close with --keep-branch and integrate the session branch by hand";
     }
-    if (historyPreserving || state.close_action === "integrate-fast-forward") {
-      return "This session merged its work mid-session, so its history cannot be published as is; close without --history-preserving";
-    }
     if (!(await gitSupportsSessionPublish(root, { exec }))) {
-      return "This session merged mid-session, and closing it needs git 2.40 or newer; update git, then close";
+      return "Closing this session needs git 2.40 or newer; update git, then close";
     }
     if (originSha) {
       const plan = await planSessionOnto(root, { localSha, originSha, sessionId, targetBranch, exec });
-      const trunk = await refShaOrEmpty(root, `refs/remotes/${state.remote_name}/${state.shared_branch}`, exec);
       if (trunk) {
         await resolveSessionSquashBase(root, {
           onto: plan.onto, trunk, sessionId, originalHead: state.original_head, exec,
