@@ -1,3 +1,4 @@
+import { repoSandbox } from "../../../integrations/classes/SandboxClient.js";
 import { renderFailedAttemptRecovery } from "../../functions/helpers/failed-attempt-recovery.js";
 // lib/domains/worker/classes/roles/developer.js
 //
@@ -123,6 +124,7 @@ export class DeveloperRole extends BaseRole {
       disableAtlas: !!job._atlasDisabledForWorkItem,
     });
 
+    if (packet._raw_payload?._approved_repo_command) packet.sandbox_available = await repoSandbox.available();
     await handoff(packet, { providerName: ctx.providerName });
     const atlasHandoffBlock = renderAtlasHandoffSectionsFn(packet);
     files = dbOnlyTask ? [] : uniqueScopeFiles(packet.files_to_modify || []);

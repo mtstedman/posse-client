@@ -159,6 +159,7 @@ export function buildNativeDispatchRequest(provider, promptText, {
   promptCache = false,
   decision = null,
   image = null,
+  video = null,
   budgetExemptToolIds = [],
   stableContext = null,
   modelTier = "standard",
@@ -208,6 +209,9 @@ export function buildNativeDispatchRequest(provider, promptText, {
   const tools = [...new Set(stringList(issuedToolIds))].sort();
   const api = NATIVE_API_PROVIDERS.includes(provider);
   if (decision != null && !api && provider !== "posse-local") throw new Error("Decision turns require an API or local provider");
+  if (video != null && (provider !== "grok" || image != null || decision != null || tools.length || inputImages.length)) {
+    throw new Error("Video turns require a tool-free Grok request");
+  }
   if (image != null && (!["openai", "grok"].includes(provider) || decision != null || tools.length)) {
     throw new Error("Image turns require a tool-free image provider");
   }
@@ -243,6 +247,7 @@ export function buildNativeDispatchRequest(provider, promptText, {
     provider,
     ...(decision == null ? {} : { decision: { ...decision, tools: sortAgentToolDefinitions(decision.tools) } }),
     ...(image == null ? {} : { image }),
+    ...(video == null ? {} : { video }),
     ...(authMode == null ? {} : { authMode }),
     identity: { jobId, workItemId, attemptId, agentCallId },
     prompt,

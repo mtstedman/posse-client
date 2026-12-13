@@ -423,7 +423,7 @@ async function attributeChangedTestFailures(fileResults, { base = null, scopePat
   let error = null;
   const native = registered || (edited.length ? (await testRunner.call("baseline", cwd,
     { base, paths: edited, timeoutMs: policy.wall_timeout_ms, signal }))?.results : null);
-  if (!native && edited.length) throw new Error("posse-test baseline unavailable");
+  if (!native && edited.length) throw new Error("posse-guard baseline unavailable");
   if (native) {
     for (const result of native) baseResults.set(result.path, result);
   }
@@ -901,7 +901,7 @@ export async function lineageChangedTestPaths({
   const base = lineageBaseCommit(job, payload) || String(fallbackBase || "").trim();
   if (!base) return none;
   const native = await testRunner.call("changed", cwd, { base, head });
-  if (!native) throw new Error("posse-test could not determine changed files. Check the worker and test:methods heartbeat.");
+  if (!native) throw new Error("posse-guard could not determine changed files. Check the worker and test:methods heartbeat.");
   const inScope = declaredScopeIncludes(payload);
   const foreign = unfinishedTestOwners(job, payload);
   const allowed = file => inScope(file) && !foreign.has(file);
@@ -986,7 +986,7 @@ export async function ensurePostChangeTestReceipt({
   const registration = modified.length
     ? await testRunner.call("baseline", cwd, { base: changed.base, paths: modified,
       timeoutMs: effectivePolicy.wall_timeout_ms, signal }) : null;
-  if (modified.length && !Array.isArray(registration?.results)) throw new Error("posse-test baseline unavailable");
+  if (modified.length && !Array.isArray(registration?.results)) throw new Error("posse-guard baseline unavailable");
   const changedAttribution = { changed_tests_base: changed.base, changed_tests_scope: changed.scopePaths,
     registered_results: registration?.results };
   if (changedPaths.length > 0 && plan) {

@@ -4,10 +4,12 @@ import {
   collectRequestedImageOutputs,
   disclaimsImageGeneration,
   hasRequestedImageGenerationOutput,
+  requestsArtifactDownload,
   resolveRepoImageDestination,
   uniqueNormalizedPlannerPaths,
 } from "./image-outputs.js";
 import {
+  declaresOnlyArtifactScope,
   getCreateFileKindSummary,
   isArtifactScopedPath,
 } from "./plan-routing.js";
@@ -31,6 +33,22 @@ function generatedRasterPath(value) {
   const ext = path.posix.extname(normalized).toLowerCase();
   if (!ext || GENERATED_IMAGE_FORMATS.has(ext) || !NON_GENERATABLE_IMAGE_FORMATS.has(ext)) return normalized;
   return `${normalized.slice(0, -ext.length)}.png`;
+}
+
+// Resolve a download before the generated-format pass rewrites file names
+// across the plan. A repository edit or an upload keeps its own routing.
+export function normalizeArtifactDownloadTask(task, artifactDirAbs) {
+  if (!task || !["dev", "artificer", "image", "content"].includes(task.job_type || "dev")
+    || !["code", "image", "content"].includes(task.task_mode || "code")
+    || !requestsArtifactDownload(task)) return null;
+  const files = getCreateFileKindSummary(task, artifactDirAbs);
+  // HTML is also a supported download format, e.g. a listing page.
+  if (files.codeFiles.some(file => !/\.html?$/i.test(file))) return null;
+  const namedArtifacts = task.job_type === "artificer"
+    && !task.files_to_modify?.length && !task.files_to_delete?.length
+    && files.createFiles.length > 0 && files.createFiles.every(file => !file.includes("/"));
+  if (!namedArtifacts && !declaresOnlyArtifactScope(task, artifactDirAbs)) return null;
+  return { ...task, job_type: "artificer", task_mode: "content", needs_image_generation: false, _file_kind_split_done: true };
 }
 
 export function normalizeExplicitImageGenerationTask(task) {

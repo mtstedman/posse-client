@@ -1,4 +1,9 @@
 export { TOOL_INSPECT_FILE } from "../../../../catalog/tools/inspect-file.js";
+import { READ_FILE_LIMITS } from "../../../../catalog/tools/source-navigation.js";
+import { extractJsonPath } from "../../../../shared/tools/functions/toolkit/structured-read.js";
+import { parseEditJsonPath } from "../../../../shared/tools/functions/toolkit/edit-json.js";
+import { isSensitiveKey, redactBridgeValue } from "../../../bridge/functions/redaction.js";
+import { scrubSecretText } from "../../../../shared/telemetry/functions/logging/scrub-secret-text.js";
 import fs from "fs";
 import path from "path";
 
@@ -83,7 +88,42 @@ function inspectImageMetadata(filePath, ext) {
   return null;
 }
 
-function inspectOne(inputLoc, cwd, scopePredicates, safePath, { includeLoc }) {
+function jsonType(value) {
+  if (Array.isArray(value)) return { type: "array", length: value.length };
+  return { type: value === null ? "null" : typeof value };
+}
+
+function inspectJson(filePath, size, jsonPath) {
+  if (size > READ_FILE_LIMITS.structuredMaxSizeBytes) return { jsonError: "JSON exceeds the structured read limit" };
+  const selection = jsonPath == null ? null : parseEditJsonPath(jsonPath);
+  if (selection && !selection.ok) return { jsonError: selection.message };
+  if (selection?.segments?.some(isSensitiveKey)) return { jsonError: "Sensitive JSON path is blocked" };
+  try {
+    const root = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    const value = selection ? extractJsonPath(root, selection.segments.join(".")) : root;
+    if (value === undefined) return { jsonPathMatched: false };
+    const shape = jsonType(value);
+    if (shape.type === "object") {
+      const keys = Object.keys(value);
+      Object.assign(shape, {
+        keyCount: keys.length,
+        keys: keys.slice(0, 48).map(key => ({ key: scrubSecretText(key.slice(0, 100)), ...jsonType(value[key]) })),
+        truncated: keys.length > 48 || keys.slice(0, 48).some(key => key.length > 100),
+      });
+    } else if (Array.isArray(value)) {
+      Object.assign(shape, { sampleTypes: value.slice(0, 5).map(jsonType) });
+    }
+    if (!selection) return { jsonShape: shape };
+    const result = { jsonShape: shape, jsonPathMatched: true };
+    const serialized = JSON.stringify(value);
+    if (serialized.length > 8192) return { ...result, jsonPathValueTruncated: true };
+    return { ...result, jsonPathValue: redactBridgeValue(JSON.parse(scrubSecretText(serialized))) };
+  } catch {
+    return { jsonError: "Cannot parse or safely display this JSON" };
+  }
+}
+
+function inspectOne(inputLoc, cwd, scopePredicates, safePath, { includeLoc, jsonPath = null }) {
   let filePath;
   try {
     filePath = safePath(cwd, inputLoc, scopePredicates);
@@ -121,7 +161,11 @@ function inspectOne(inputLoc, cwd, scopePredicates, safePath, { includeLoc }) {
     ctimeMs: stat.ctimeMs,
   };
   if (includeLoc) payload.loc = inputLoc;
-  if (stat.isFile()) {
+  if (stat.isFile() && !includeLoc && ext === ".json") {
+    Object.assign(payload, inspectJson(filePath, stat.size, jsonPath));
+  } else if (jsonPath != null) {
+    payload.jsonError = "jsonPath requires one .json file";
+  } else if (stat.isFile() && [".png", ".jpg", ".jpeg", ".webp"].includes(ext)) {
     try {
       const image = inspectImageMetadata(filePath, ext);
       if (image) Object.assign(payload, image);
@@ -140,6 +184,7 @@ export function createInspectFileExecutor(safePath) {
       ? args.path
       : (Array.isArray(args?.paths) ? args.paths : null);
     if (batchPaths) {
+      if (args.jsonPath != null) return "Error: jsonPath requires a single file.";
       if (batchPaths.length === 0) {
         return "Error: inspect_file `path` arrays must contain at least one non-empty string.";
       }
@@ -153,7 +198,7 @@ export function createInspectFileExecutor(safePath) {
     if (typeof args?.path !== "string" || !args.path.trim()) {
       return "Error: inspect_file requires `path` as a string or an array of strings.";
     }
-    const payload = inspectOne(args.path, cwd, scopePredicates, safePath, { includeLoc: false });
+    const payload = inspectOne(args.path, cwd, scopePredicates, safePath, { includeLoc: false, jsonPath: args.jsonPath });
     return JSON.stringify(payload, null, 2);
   };
 }

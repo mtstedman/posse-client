@@ -1,3 +1,4 @@
+import { normalizeRepoCommand, repoCommandApproval } from "./repo-command.js";
 import { readSubRepositoryDevBrief, storeSubRepositoryDevBriefEvidence } from "./sub-repository-dev-brief.js";
 import { PLANNER_EXISTING_JOB_PREFIX } from "../../../catalog/planning.js";
 import { retainedExistingJobDependencies, validExistingJobDependency } from "./existing-job-dependencies.js";
@@ -36,7 +37,6 @@ import { listProjectDbWrites, verifiedProjectDbExecution } from "../../../shared
 import { normalizeRiskTags, resolveTaskExecutionPolicy } from "../../handoff/functions/helpers/execution-policy.js";
 import { operationalCommandApprovalRequest, validatePlannerTestCommandForRepository } from "../../verification/functions/planner-test-command.js";
 import { validateSkillIds } from "../../../shared/skills/functions/registry.js";
-import { discoverUnitTestCapability } from "../../../shared/tools/functions/toolkit/unit-test-runner.js";
 import { buildStructuredDataPromotePlan as buildStructuredDataPromotePlanFromModule, getExplicitIntakeBindings as getExplicitIntakeBindingsFromModule, getCreateFileKindSummary as getCreateFileKindSummaryFromModule, inferPromoteTask as inferPromoteTaskFromModule, looksLikeArtifactGenerationTask as looksLikeArtifactGenerationTaskFromModule, looksLikeRepoCodeCreationTask as looksLikeRepoCodeCreationTaskFromModule, createsRepoPathFiles as createsRepoPathFilesFromModule, declaresOnlyArtifactScope as declaresOnlyArtifactScopeFromModule, looksLikeRepoDesignTask as looksLikeRepoDesignTaskFromModule, looksLikeStructuredDataRepoTransformTask as looksLikeStructuredDataRepoTransformTaskFromModule, normalizePromoteMappings as normalizePromoteMappingsFromModule, stripRedundantCodeCreateRoots, validatePlannedTask as validatePlannedTaskFromModule } from "./plan-routing.js";
 import { getWorkItemIntakeHints } from "../../intake/functions/hints.js";
 import { NO_IMAGE_PROVIDERS_AVAILABLE, resolveImageExecutionProvider as resolveImageExecutionProviderFromModule } from "../../providers/functions/execution-routing.js";
@@ -55,7 +55,7 @@ import { pruneIgnoredModifyScope, reconcilePlannerFileKinds } from "./scope-reco
 import { dependencyIndexesAfterSplit, rewriteDependenciesAfterSplit, rewriteDependenciesAroundPostMergeDbTasks } from "./dependency-rewrite.js";
 import { cancelSupersededPlanChildren } from "./plan-cleanup.js";
 import { placePlannerTaskQuestions } from "./planner-question-gates.js";
-import { imageRenamesWithLinkedPaths, normalizeExplicitImageGenerationTask, resolvePromoteSourceDir, rewriteTaskImageOutputPaths, routePromoteTaskByOutputDir, splitTaskByCreateFileKind } from "./task-splitting.js";
+import { imageRenamesWithLinkedPaths, normalizeArtifactDownloadTask, normalizeExplicitImageGenerationTask, resolvePromoteSourceDir, rewriteTaskImageOutputPaths, routePromoteTaskByOutputDir, splitTaskByCreateFileKind } from "./task-splitting.js";
 import { repositoryPayloadScope, repositoryRelativeTests, routeTaskByRepository, withRepositoryNote } from "./repository-split.js";
 import { listProjectSubRepositories } from "../../git/functions/sub-repositories.js";
 import { ASSESSABLE_JOB_TYPES, TERMINAL_JOB_STATUSES, WORKTREE_JOB_TYPES } from "../../../catalog/job.js";
@@ -272,15 +272,24 @@ function mergeSkillId(skillIds, skillId) {
 // create) keeps the guard's child-based rule unchanged.
 const PLAN_COMPILE_STATE_KEY = "_plan_compile";
 
-function stampPlanCompile(planJob, attemptId, completed) {
+function stampPlanCompile(planJob, attemptId, completed, createdJobIds = []) {
   const current = getJob(planJob.id);
   if (!current) return;
   const payload = parseJobPayload(current);
+  // Keep the submitted response intact. Record the actual issued scope and
+  // routing after splits, file-kind corrections and execution policy changes.
+  const jobs = [...createdJobIds].map(id => getJob(id)).filter(job => job && job.status !== "canceled").map(job => {
+    const task = parseJobPayload(job);
+    const fields = ["task_mode", "repository", "files_to_modify", "files_to_create", "files_to_delete",
+      "create_roots", "output_root", "tests_to_run", "verification_check_ids", "repo_command"];
+    return { id: job.id, title: job.title, job_type: job.job_type, model_tier: job.model_tier,
+      reasoning_effort: job.reasoning_effort, ...Object.fromEntries(fields.filter(key => task[key] != null).map(key => [key, task[key]])) };
+  });
   const at = new Date().toISOString();
   updateJobPayload(planJob.id, JSON.stringify({
     ...payload,
     [PLAN_COMPILE_STATE_KEY]: completed
-      ? { ...payload[PLAN_COMPILE_STATE_KEY], attempt_id: attemptId, completed_at: at }
+      ? { ...payload[PLAN_COMPILE_STATE_KEY], attempt_id: attemptId, completed_at: at, jobs }
       : { attempt_id: attemptId, started_at: at, completed_at: null },
   }));
 }
@@ -345,7 +354,7 @@ export function createJobsFromPlan(worker, planJob, tasks, options = {}) {
     compileJobsFromPlan(worker, planJob, tasks, options, createdJobIds);
     // Inside the try: a batch whose completion could not be recorded is
     // canceled like any other failed compile, so the retry cannot duplicate it.
-    stampPlanCompile(planJob, attemptId, true);
+    stampPlanCompile(planJob, attemptId, true, createdJobIds);
   } catch (err) {
     // The compile is not one transaction. A retry of this plan job does not
     // supersede its own earlier children (cancelSupersededPlanChildren only
@@ -368,7 +377,6 @@ function compileJobsFromPlan(worker, planJob, tasks, {
   sourceHashRefContext = null,
   planReadRoot = worker.projectDir,
   artifactTaskSlug = (title, mode) => `${String(mode || "task")}-${String(title || "task")}`,
-  buildIntermediateReportTask = (task) => task,
   createPlanApprovalGate = createPlanApprovalGateFromModule,
   logBadInputFailure = () => {},
   normalizePlannerScore = (value) => value,
@@ -1171,6 +1179,11 @@ function compileJobsFromPlan(worker, planJob, tasks, {
       const planRasterReplacements = new Map();
       for (let taskIndex = 0; taskIndex < tasks.length; taskIndex += 1) {
         const task = tasks[taskIndex];
+        const download = normalizeArtifactDownloadTask(task, artifactDirAbs);
+        if (download) {
+          tasks[taskIndex] = download;
+          continue;
+        }
         const explicitImageIntent = task?.task_mode === "image"
           || task?.job_type === "image"
           || !!task?.needs_image_generation
@@ -1534,7 +1547,6 @@ function compileJobsFromPlan(worker, planJob, tasks, {
         const wiModeConfig = getWiModeConfig(wiMode);
         const intakeHints = getWorkItemIntakeHints(wi, wiMode);
         const explicitBindings = getExplicitIntakeBindingsFromModule(wi);
-        const desiredOutputs = Array.isArray(explicitBindings.desiredOutputs) ? explicitBindings.desiredOutputs : [];
         const plannerRepoEditTask = jobType === "dev" && Array.isArray(t.files_to_modify) && t.files_to_modify.length > 0;
         const plannerRepoMutationScope =
           (Array.isArray(t.files_to_modify) && t.files_to_modify.length > 0)
@@ -1601,6 +1613,15 @@ function compileJobsFromPlan(worker, planJob, tasks, {
         if (forceArtifactOutput && jobType === "dev" && wiMode === "build" && taskMode !== "code" && taskMode !== "db") {
           t.job_type = "artificer";
           worker.emit(planJob.id, `${C.yellow}[plan-validate]${C.reset} WI#${planJob.work_item_id}: explicit output_mode=artifact preserved "${t.title}" as artificer/${taskMode}`);
+        }
+
+        // A sourced set can contain rasters and sidecar data. Keep its
+        // filenames and formats intact under the content contract.
+        if (jobType === "artificer" && taskMode === "image" && t.needs_image_generation !== true
+            && disclaimsImageGeneration(t) && !hasRequestedImageGenerationOutput(t, { pathOnlyIsIntent: false })) {
+          taskMode = "content";
+          t.task_mode = taskMode;
+          t.needs_image_generation = false;
         }
 
         // ── Infer image generation intent from task spec early ──
@@ -1898,12 +1919,8 @@ function compileJobsFromPlan(worker, planJob, tasks, {
             worker.emit(planJob.id, `${C.yellow}[plan-validate]${C.reset} WI#${planJob.work_item_id}: rerouted image-generation task "${t.title}" from dev to artificer/image`);
           }
 
-          if (finalJobType === "dev" && taskMode === "code" && !hasWritableScope(t) && desiredOutputs.includes("repo")) {
-          t = buildIntermediateReportTask(t, artifactDirAbs, desiredOutputs);
-            tasks[i] = t;
-            taskMode = "report";
-            finalJobType = "artificer";
-            worker.emit(planJob.id, `${C.yellow}[plan-validate]${C.reset} WI#${planJob.work_item_id}: rerouted zero-scope repo-bound task "${t.title}" → artificer/report for intermediate evidence`);
+          if (finalJobType === "dev" && taskMode === "code" && !hasWritableScope(t)) {
+            throw new Error(`Code task "${t.title}" requires non-empty writable scope. Attach verification to its implementation task.`);
           }
 
           if (finalJobType === "dev" && taskMode === "code") {
@@ -2248,12 +2265,11 @@ function compileJobsFromPlan(worker, planJob, tasks, {
         // root, which planners read inside the project checkout.
         const taskRoot = t.repository ? path.join(planReadRoot, t.repository) : planReadRoot;
         const requestedTestsToRun = Array.isArray(t.tests_to_run) ? repositoryRelativeTests(t.repository, t.tests_to_run, subRepositories) : [];
-        const unitTestCapability = requestedTestsToRun.length > 0
-          ? discoverUnitTestCapability({ projectDir: taskRoot })
-          : null;
+        // Preserve named obligations even when the planner's worker is cold.
+        // The indexed runner checks availability in the actual task checkout.
         const compiledTestsToRun = [...new Set(requestedTestsToRun
           .map((value) => String(value || "").trim().replace(/\\/g, "/"))
-          .filter((value) => unitTestCapability?.available && unitTestCapability.files.includes(value)))]
+          .filter(Boolean))]
           .slice(0, 24);
         const writeTests = t.write_tests === true;
         const compiledTestCommand = pinnedTestCommand || null;
@@ -2300,6 +2316,12 @@ function compileJobsFromPlan(worker, planJob, tasks, {
           worker.emit(planJob.id, `${C.yellow}[plan-validate]${C.reset} WI#${planJob.work_item_id}: policy adjusted ${policyChanges.join(", ")} in task "${t.title}" (${reasons})`);
         }
         const payloadScope = repositoryPayloadScope(t);
+        const generator = t.repo_command == null ? null : normalizeRepoCommand(t.repo_command);
+        if (generator) {
+          if (!shouldApplyExecutionPolicy || pinnedTestCommand) throw new Error("Generator requires a standalone code task.");
+          repoCommandApproval({ ...payloadScope, task_mode: taskMode, repo_command: generator });
+        }
+
         const planAnchor = finalJobType === "dev" && taskMode === "code"
           ? snapshotPlanAnchor(taskRoot, [
               ...(payloadScope.files_to_modify || []),
@@ -2326,7 +2348,8 @@ function compileJobsFromPlan(worker, planJob, tasks, {
           activeHashRefPacket = researchMaterialFallbackPacket;
           worker.emit(planJob.id, `${C.yellow}[plan-validate]${C.reset} WI#${planJob.work_item_id}: filled missing ATLAS hash_ref_packet for task "${t.title}" from the researcher's highest-priority material ref`);
         }
-        const compiledTaskSpec = withRepositoryNote(t.repository, t.task_spec || t.instructions || "");
+        const compiledTaskSpec = withRepositoryNote(t.repository, t.task_spec || t.instructions || "")
+          + (generator ? "\nApproved generator output for run_repo_command: " + generator.output : "");
         const plannerTaskRewrite = finalJobType === "promote"
           ? null
           : compilerRewriteRecord(t._planner_task, {
@@ -2347,6 +2370,8 @@ function compileJobsFromPlan(worker, planJob, tasks, {
               task_mode: taskMode,
               ...(devMode ? { dev_mode: devMode } : {}),
               needs_image_generation: !!t.needs_image_generation,
+              ...(finalJobType === "artificer" && typeof t.needs_video_generation === "boolean"
+                ? { needs_video_generation: t.needs_video_generation } : {}),
               ...(imageRoute?.provider ? {
                 image_provider: imageRoute.provider,
                 image_model: imageRoute.model || null,
@@ -2370,6 +2395,7 @@ function compileJobsFromPlan(worker, planJob, tasks, {
               success_criteria: Array.isArray(t.success_criteria) ? t.success_criteria : t.success_criteria ? [t.success_criteria] : [],
               test_command: compiledTestCommand,
               tests_to_run: compiledTestsToRun,
+              ...(generator ? { repo_command: generator } : {}),
               _indexed_tests: true, verification_check_ids: Array.isArray(t.verification_check_ids) ? t.verification_check_ids : [],
               ...(repositoryVerificationSnapshot ? { _repository_verification_plan_snapshot: repositoryVerificationSnapshot } : {}),
               write_tests: writeTests,
@@ -2654,6 +2680,7 @@ function compileJobsFromPlan(worker, planJob, tasks, {
               success_criteria: Array.isArray(t.success_criteria) ? t.success_criteria : t.success_criteria ? [t.success_criteria] : [],
               test_command: compiledTestCommand,
               tests_to_run: compiledTestsToRun,
+              ...(generator ? { repo_command: generator } : {}),
               _indexed_tests: true, verification_check_ids: Array.isArray(t.verification_check_ids) ? t.verification_check_ids : [],
               ...(repositoryVerificationSnapshot ? { _repository_verification_plan_snapshot: repositoryVerificationSnapshot } : {}),
               write_tests: writeTests,
@@ -2832,6 +2859,9 @@ function compileJobsFromPlan(worker, planJob, tasks, {
           const createdJob = getJob(jobId);
           if (!createdJob || !DEV_ROLE_JOB_TYPES.has(createdJob.job_type)) return [];
           const createdPayload = parseJobPayload(createdJob);
+          if (createdPayload?.repo_command) return [{
+            job_id: createdJob.id, title: createdJob.title, ...repoCommandApproval(createdPayload),
+          }];
           const required = createdPayload?._operational_command_approval_required;
           const request = operationalCommandApprovalRequest(createdPayload?.test_command, {
             cwd: createdPayload?.repository ? path.join(planReadRoot, createdPayload.repository) : planReadRoot,

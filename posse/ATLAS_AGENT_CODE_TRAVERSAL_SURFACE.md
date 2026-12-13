@@ -31,7 +31,7 @@ agent call. Prefetch support does not remove its callable definition.
 
 ### `artificer`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.agent_handoff`, `tools.bash`, `tools.clean_image`, `tools.compose_sprite_sheet`, `tools.custom_tools`, `tools.download_file`, `tools.edit_file`, `tools.extract_image_text`, `tools.generate_image`, `tools.git_history`, `tools.hash_file`, `tools.inspect_file`, `tools.make_dir`, `tools.move_file`, `tools.prune_artifact_output`, `tools.read`, `tools.read_image_metadata`, `tools.search`, `tools.sub_agent`, `tools.validate_artifact_output`, `tools.write_file`.
+Deterministic: `tools.ack_operator_feedback`, `tools.agent_handoff`, `tools.bash`, `tools.clean_image`, `tools.compose_sprite_sheet`, `tools.custom_tools`, `tools.data_tools`, `tools.download_file`, `tools.edit_file`, `tools.edit_video`, `tools.extract_image_text`, `tools.generate_image`, `tools.generate_video`, `tools.git_history`, `tools.hash_file`, `tools.image_tools`, `tools.inspect_file`, `tools.inspect_video`, `tools.make_dir`, `tools.move_file`, `tools.prune_artifact_output`, `tools.read`, `tools.read_image_metadata`, `tools.search`, `tools.sub_agent`, `tools.validate_artifact_output`, `tools.video_tools`, `tools.write_file`.
 
 Atlas: `atlas.traverse_ref`.
 
@@ -43,7 +43,7 @@ Atlas: `atlas.code.lens`, `atlas.code.skeleton`, `atlas.code.structure`, `atlas.
 
 ### `dev`
 
-Deterministic: `tools.ack_operator_feedback`, `tools.agent_handoff`, `tools.custom_tools`, `tools.edit_file`, `tools.extract_image_text`, `tools.final_review`, `tools.git_history`, `tools.inspect_environment`, `tools.inspect_file`, `tools.install_dependencies`, `tools.make_dir`, `tools.move_file`, `tools.project_db_query`, `tools.prune_artifact_output`, `tools.read`, `tools.read_image_metadata`, `tools.request_scope`, `tools.run_unit_test`, `tools.search`, `tools.setup_database`, `tools.sub_agent`, `tools.validate_artifact_output`.
+Deterministic: `tools.ack_operator_feedback`, `tools.agent_handoff`, `tools.custom_tools`, `tools.edit_file`, `tools.extract_image_text`, `tools.final_review`, `tools.git_history`, `tools.hash_file`, `tools.inspect_environment`, `tools.inspect_file`, `tools.install_dependencies`, `tools.make_dir`, `tools.move_file`, `tools.project_db_query`, `tools.prune_artifact_output`, `tools.read`, `tools.read_image_metadata`, `tools.request_scope`, `tools.run_repo_command`, `tools.run_unit_test`, `tools.search`, `tools.setup_database`, `tools.sub_agent`, `tools.validate_artifact_output`.
 
 Atlas: `atlas.code.lens`, `atlas.code.skeleton`, `atlas.code.structure`, `atlas.code.survey`, `atlas.code.window`, `atlas.memory.feedback`, `atlas.memory.get`, `atlas.memory.surface`, `atlas.symbol.callers`, `atlas.symbol.get`, `atlas.symbol.search`, `atlas.traverse_ref`.
 
@@ -429,6 +429,27 @@ Lazyload > Custom Tools: search approved Bossy skills and connector tools, descr
 | `run_id` | `string` | Optional | max length 120 |  |
 | `tool` | `string` | Optional | max length 240 |  |
 
+### `tools.data_tools`
+
+Remote roles: `artificer`.
+
+| Contract field | Value |
+|---|---|
+| Canonical name | `data_tools` |
+| Tool reference token | `tools.data_tools` |
+| Provider callable name | Resolved from this token against the actual issued surface. |
+| Access | `write` |
+| Batchable input | No |
+| Parallel calls | No |
+| System-prefetch capable | No |
+
+File inspection, integrity, downloads and artifact validation or cleanup. Call with {} to discover available operations and schemas, or operation alone for one schema. To execute, pass operation and arguments together.
+
+| Parameter | Type | Requirement | Constraints | Description |
+|---|---|---|---|---|
+| `arguments` | `object` | Optional |  |  |
+| `operation` | `string` | Optional |  |  |
+
 ### `tools.dispatch_agent`
 
 Remote roles: `planner`, `researcher`.
@@ -501,6 +522,36 @@ Edit a file, or create one, within the allowed scope. To create a file that does
 | `replace` | `string` | Conditional |  | Replacement text |
 | `replaceLines` | `object` | Conditional |  | Replace a 1-based inclusive line range [start, end] with content. Line numbers use the numbered-file output convention. |
 | `replacePattern` | `object` | Conditional |  | Replace a regex match. Patterns are case-sensitive; global=false requires a unique match. Patterns longer than 500 characters or with unsafe nested quantifiers are rejected. Replacement uses JavaScript replacement syntax ($1, $$). |
+
+### `tools.edit_video`
+
+Remote roles: `artificer`.
+
+| Contract field | Value |
+|---|---|
+| Canonical name | `edit_video` |
+| Tool reference token | `tools.edit_video` |
+| Provider callable name | Resolved from this token against the actual issued surface. |
+| Access | `write` |
+| Batchable input | No |
+| Parallel calls | No |
+| System-prefetch capable | No |
+
+Trim and transcode using FFmpeg. Crop before clockwise rotation and scaling. Omit one dimension to preserve aspect ratio. Audio is preserved unless muted.
+
+| Parameter | Type | Requirement | Constraints | Description |
+|---|---|---|---|---|
+| `crf` | `integer` | Optional | min 0; max 51 | Lower values give higher quality and larger files. |
+| `crop` | `object` | Optional |  |  |
+| `duration_seconds` | `number` | Optional | max 600 |  |
+| `fps` | `integer` | Optional | min 1; max 60 |  |
+| `height` | `integer` | Optional | min 2; max 4096 |  |
+| `mute` | `boolean` | Optional |  |  |
+| `output_path` | `string` | Required | min length 1; max length 1024 | Scoped .mp4 (H.264/AAC) or .webm (VP9/Opus). |
+| `path` | `string` | Required | min length 1; max length 1024 | Scoped MP4, MOV, WebM, MKV or AVI. Up to 256 MiB and ten minutes. |
+| `rotate` | `integer` | Optional | values 90, 180, 270 |  |
+| `start_seconds` | `number` | Optional | min 0; max 600 |  |
+| `width` | `integer` | Optional | min 2; max 4096 |  |
 
 ### `tools.extract_image_text`
 
@@ -596,6 +647,30 @@ Generate an image using the configured image provider/model and save it in the c
 | `quality` | `string` | Optional |  | Optional quality hint (provider/model dependent). |
 | `size` | `string` | Optional |  | Optional size hint (provider/model dependent). |
 
+### `tools.generate_video`
+
+Remote roles: `artificer`.
+
+| Contract field | Value |
+|---|---|
+| Canonical name | `generate_video` |
+| Tool reference token | `tools.generate_video` |
+| Provider callable name | Resolved from this token against the actual issued surface. |
+| Access | `write` |
+| Batchable input | No |
+| Parallel calls | No |
+| System-prefetch capable | No |
+
+Generate an MP4 from text using hosted Grok. Billable, up to 3 requests per job. Defaults to 5 seconds, 16:9 and 480p. Only for requested new footage.
+
+| Parameter | Type | Requirement | Constraints | Description |
+|---|---|---|---|---|
+| `aspect_ratio` | `string` | Optional | values "16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3", "21:9", "5:2" |  |
+| `duration_seconds` | `integer` | Optional | min 1; max 15 |  |
+| `output_path` | `string` | Required | min length 1; max length 1024 | Scoped .mp4 destination. |
+| `prompt` | `string` | Required | min length 1; max length 8192 |  |
+| `resolution` | `string` | Optional | values "480p", "720p", "1080p" |  |
+
 ### `tools.get_brief`
 
 Remote roles: `planner`.
@@ -642,7 +717,7 @@ Inspect git history deterministically (log, show, blame, diff) without shell acc
 
 ### `tools.hash_file`
 
-Remote roles: `artificer`, `assessor`, `researcher`.
+Remote roles: `artificer`, `assessor`, `dev`, `researcher`.
 
 | Contract field | Value |
 |---|---|
@@ -660,6 +735,27 @@ Calculate a deterministic file hash for verification, up to 512 MiB. Returns str
 |---|---|---|---|---|
 | `algorithm` | `string` | Optional | values "sha256", "sha1", "md5" | Hash algorithm. Default: sha256. |
 | `path` | `string` | Required |  | File path (absolute or relative to working directory) |
+
+### `tools.image_tools`
+
+Remote roles: `artificer`.
+
+| Contract field | Value |
+|---|---|
+| Canonical name | `image_tools` |
+| Tool reference token | `tools.image_tools` |
+| Provider callable name | Resolved from this token against the actual issued surface. |
+| Access | `write` |
+| Batchable input | No |
+| Parallel calls | No |
+| System-prefetch capable | No |
+
+Image inspection, cleanup, sprite sheets, OCR and generation. Call with {} to discover available operations and schemas, or operation alone for one schema. To execute, pass operation and arguments together.
+
+| Parameter | Type | Requirement | Constraints | Description |
+|---|---|---|---|---|
+| `arguments` | `object` | Optional |  |  |
+| `operation` | `string` | Optional |  |  |
 
 ### `tools.inspect_environment`
 
@@ -695,11 +791,33 @@ Remote roles: `artificer`, `assessor`, `dev`, `experiment-assessor`, `experiment
 | Parallel calls | No |
 | System-prefetch capable | No |
 
-Structured metadata for one file path or an array of paths, including existence, size, extension, timestamps, and basic PNG, JPEG, or WebP dimensions. A string returns one flat result; an array returns ordered results with input indexes and loc fields. Invalid or blocked paths fail individually; valid siblings still return metadata.
+Structured metadata for one file path or an array of paths, including existence, size, extension, timestamps, JSON shape for a single .json file, and basic PNG, JPEG, or WebP dimensions. A string returns one flat result; an array returns ordered results with input indexes and loc fields. Invalid or blocked paths fail individually; valid siblings still return metadata.
 
 | Parameter | Type | Requirement | Constraints | Description |
 |---|---|---|---|---|
+| `jsonPath` | `string` | Optional | min length 1; max length 200 | For one JSON file, read a dot-separated key or array index such as items.0.name. Large values return a shape. |
 | `path` | `string | array` | Required | min length 1; min items 1 | One file path or an array of file paths, absolute or relative to the working directory. |
+
+### `tools.inspect_video`
+
+Remote roles: `artificer`.
+
+| Contract field | Value |
+|---|---|
+| Canonical name | `inspect_video` |
+| Tool reference token | `tools.inspect_video` |
+| Provider callable name | Resolved from this token against the actual issued surface. |
+| Access | `read` |
+| Batchable input | No |
+| Parallel calls | No |
+| System-prefetch capable | No |
+
+Read duration, codecs, dimensions, frame rate and audio via ffprobe. Set frame_seconds for one scaled visual preview.
+
+| Parameter | Type | Requirement | Constraints | Description |
+|---|---|---|---|---|
+| `frame_seconds` | `number` | Optional | min 0; max 600 |  |
+| `path` | `string` | Required | min length 1; max length 1024 | Scoped MP4, MOV, WebM, MKV or AVI. Up to 256 MiB and ten minutes. |
 
 ### `tools.install_dependencies`
 
@@ -1034,6 +1152,26 @@ Assessor-first review. Fetch ATLAS semantic delta, blast radius, risk findings, 
 | `riskThreshold` | `number` | Optional | min 0; max 100 | Optional risk threshold (0-100). |
 | `toVersion` | `string` | Required | min length 1; max length 512 | Head version ID. |
 
+### `tools.run_repo_command`
+
+Remote roles: `dev`.
+
+| Contract field | Value |
+|---|---|
+| Canonical name | `run_repo_command` |
+| Tool reference token | `tools.run_repo_command` |
+| Provider callable name | Resolved from this token against the actual issued surface. |
+| Access | `write` |
+| Batchable input | No |
+| Parallel calls | No |
+| System-prefetch capable | No |
+
+Run the plan-approved read-only Node generator with --stdout. Supply only its exact approved output path. Requires an available Posse sandbox.
+
+| Parameter | Type | Requirement | Constraints | Description |
+|---|---|---|---|---|
+| `path` | `string` | Required | min length 1; max length 180 |  |
+
 ### `tools.run_scoped_checks`
 
 Remote roles: `assessor`.
@@ -1309,6 +1447,27 @@ Validate an artifact output directory against the configured artifact contract a
 | `min_bytes` | `integer` | Optional |  | Optional minimum byte size for non-manifest output files. |
 | `output_root` | `string` | Optional |  | Artifact output directory to validate. Defaults to the working directory. |
 | `task_mode` | `string` | Optional | values "image", "report", "content", "intake_processing" | Artifact task mode. Default: image. |
+
+### `tools.video_tools`
+
+Remote roles: `artificer`.
+
+| Contract field | Value |
+|---|---|
+| Canonical name | `video_tools` |
+| Tool reference token | `tools.video_tools` |
+| Provider callable name | Resolved from this token against the actual issued surface. |
+| Access | `read` |
+| Batchable input | No |
+| Parallel calls | No |
+| System-prefetch capable | No |
+
+Video inspection, frame preview, editing and generation. Call with {} to discover available operations and schemas, or operation alone for one schema. To execute, pass operation and arguments together.
+
+| Parameter | Type | Requirement | Constraints | Description |
+|---|---|---|---|---|
+| `arguments` | `object` | Optional |  |  |
+| `operation` | `string` | Optional |  |  |
 
 ### `tools.view_image`
 

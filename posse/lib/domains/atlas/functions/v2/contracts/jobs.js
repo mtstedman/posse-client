@@ -50,6 +50,7 @@
 
 /**
  * @typedef {Object} AtlasWarmJobPayload
+ * @property {string} [lease_generation] Verified source and destination identity for lease publications.
  * @property {AtlasWarmPurpose} purpose
  * @property {number} [work_item_id]          Required for WI-keyed warm/snapshot/catch-up operations.
  * @property {string} [branch]                The branch this warm targets. Defaults to "main" for main-* purposes.
@@ -92,6 +93,7 @@
  * @property {number} ledger_entries_appended
  * @property {string | null} view_written     Absolute path of the produced view file, or null if no view was materialized.
  * @property {string | null} view_etag        ViewMeta.built_at or a derived ETag.
+ * @property {number} [wi_publication_ms] Time spent warming and mounting the WI view.
  * @property {boolean} [wi_source_verified]  Post-commit WI source and mounted view were refreshed successfully.
  * @property {number} [wi_source_seq]         Exact ledger sequence containing committed proof, before the live overlay.
  * @property {string} [wi_source_commit]      Commit a verified WI refresh indexed: its commit_sha or a later commit on top of it.

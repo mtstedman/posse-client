@@ -8,7 +8,7 @@ import { resolveManagedPythonRuntimeForProject } from "../../runtime/functions/p
 function request(operation, cwd, { posseRoot, signal, timeoutMs = 120_000, ...params }) {
   const method = TEST_METHODS[operation];
   const payload = { cwd: path.resolve(cwd), ...params };
-  if (["run", "baseline", "refresh"].includes(operation)) {
+  if (["run", "baseline", "refresh"].includes(operation) || (operation === "status" && params.include_baseline === true)) {
     const python = resolveManagedPythonRuntimeForProject({ projectDir: payload.cwd, posseRoot });
     payload.state = managedInstallStateRoot(posseRoot);
     payload.tools = managedToolRoot(posseRoot);
@@ -36,8 +36,8 @@ export class TestRunnerClient {
   }
 
   binary() {
-    return process.env.POSSE_DISABLE_NATIVE_TESTS !== "1" && this.manager.shouldUse("test")
-      ? this.manager.binary("test") : null;
+    return process.env.POSSE_DISABLE_NATIVE_TESTS !== "1" && this.manager.shouldUse("guard")
+      ? this.manager.binary("guard") : null;
   }
 
   /**
@@ -52,6 +52,14 @@ export class TestRunnerClient {
       this.warmed = { manager, ready: this.call("status", cwd, { timeoutMs: 5_000 }).then(settle, () => settle(null)) };
     }
     return this.warmed.ready;
+  }
+
+  async plannerBaseline(cwd) {
+    const state = await this.call("status", cwd, { include_baseline: true, timeoutMs: 2000 }).catch(() => null);
+    const files = state?.green_indexed_files;
+    return state?.running === false && state.in_flight === 0 && Number.isSafeInteger(files) && files > 0
+      ? [`- Saved baseline is green for all indexed tests (${files} ${files === 1 ? "file" : "files"}). Changes still require verification.`]
+      : [];
   }
 
   sync(operation, cwd, options = {}) {

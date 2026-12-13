@@ -1,3 +1,5 @@
+import { REPO_COMMAND_PHASE } from "../../../catalog/tools/repo-command.js";
+import { repoCommandApproval } from "./repo-command.js";
 // lib/plan-approval.js
 //
 // Plan-approval gate for the Planner -> Delegator/Dev boundary. Controlled by
@@ -250,7 +252,12 @@ function operationalCommandQuestion(operationalCommands = []) {
   });
   return [
     "Approve the following exact operational command(s)?",
-    "They will run by direct spawn after implementation and may modify project or local data.",
+    ...(operationalCommands.some(item => item.execution_phase === REPO_COMMAND_PHASE)
+      ? ["Generators run read-only during development. The harness saves stdout to the named file."]
+      : []),
+    ...(operationalCommands.some(item => item.execution_phase !== REPO_COMMAND_PHASE)
+      ? ["Direct commands run after implementation and may modify project or local data."]
+      : []),
     "Approval permits execution only; it is not test evidence and does not approve correctness.",
     ...commandLines,
   ].join("\n\n");
@@ -464,6 +471,16 @@ export function approvePlan(wiId, {
       const jobId = Number(item?.job_id);
       const job = getJob(jobId);
       const jobPayload = parseJobPayload(job);
+      if (item.execution_phase === REPO_COMMAND_PHASE) {
+        let request;
+        try { request = repoCommandApproval(jobPayload); } catch { /* changed after planning */ }
+        if (!request || job?.job_type !== "dev" || job.work_item_id !== wiId || !gatedJobIds.has(jobId)
+          || !gatePayload.requires_interactive_approval || request.command !== item.command || request.command_sha256 !== item.command_sha256) {
+          return { ok: false, reason: "operational_command_contract_changed", jobId };
+        }
+        approvals.push({ job, jobPayload, request });
+        continue;
+      }
       const required = jobPayload?._operational_command_approval_required;
       // Approval has no repository path; the compile-time stamp carries the
       // repository's runner decision for the exact command.
@@ -487,7 +504,7 @@ export function approvePlan(wiId, {
     for (const { job, jobPayload, request } of approvals) {
       updateJobPayload(job.id, JSON.stringify({
         ...jobPayload,
-        _operator_approved_command: {
+        [request.execution_phase === REPO_COMMAND_PHASE ? "_approved_repo_command" : "_operator_approved_command"]: {
           schema_version: 1,
           command_sha256: request.command_sha256,
           gate_job_id: gate.id,

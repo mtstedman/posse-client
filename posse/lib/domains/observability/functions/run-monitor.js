@@ -1,3 +1,4 @@
+import { PROVIDER_TURN_OVERAGE_OBSERVATION_TYPE } from "../../../catalog/observation.js";
 import { isReadNotFoundProbe } from "./read-not-found.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -5,6 +6,7 @@ import os from "node:os";
 import crypto from "node:crypto";
 import Database from "better-sqlite3";
 import { EVENT_TYPES, AGENT_ACTIVITY_PROTOCOL, AGENT_ACTIVITY_KINDS } from "../../../catalog/event.js";
+import { AGENT_HANDOFF_OBSERVATION_TYPES } from "../../../catalog/observation.js";
 import { RUN_MONITOR_EVENTS } from "../../../catalog/run-monitor.js";
 import { scrubSecretText } from "../../../shared/telemetry/functions/logging/scrub-secret-text.js";
 
@@ -83,6 +85,14 @@ export function projectMonitorEntry(stream, row) {
       && !(type === EVENT_TYPES.JOB_CREATED && String(message).startsWith("Created human_input job:"))) return null;
   } else if (stream === "runtime") {
     if (!["warn", "error", "fatal"].includes(level)) return null;
+  } else if (stream === "observations" && type === PROVIDER_TURN_OVERAGE_OBSERVATION_TYPE) {
+    level = "warn";
+    message = `Completed in ${Number(detail.turns_used)} turns against a target of ${Number(detail.max_turns)}`;
+  } else if (stream === "observations" && type === AGENT_HANDOFF_OBSERVATION_TYPES.EVIDENCE_CLEANUP) {
+    const { dropped_selectors = 0, demoted_claims = 0 } = detail;
+    if (!(dropped_selectors > 0 || demoted_claims > 0)) return null;
+    level = "warn";
+    message = `Handoff dropped ${Number(dropped_selectors)} citation(s) and demoted ${Number(demoted_claims)} claim(s)`;
   } else if (stream === "observations") {
     if (!type.startsWith("tool.") || type.endsWith(".started") || detail.phase === "begin" || !failed) return null;
     // Tool summaries can embed command bodies. Keep the operation identity and
@@ -106,7 +116,7 @@ export function projectMonitorEntry(stream, row) {
     const code = monitorText(error.code, 100);
     if (code) decisions.code = code;
   }
-  for (const key of ["duration_ms", "stall_ms", "queue_wait_ms"]) {
+  for (const key of ["duration_ms", "stall_ms", "queue_wait_ms", "dropped_selectors", "demoted_claims"]) {
     const value = detail[key] ?? row[key] ?? (key === "duration_ms" ? detail.durationMs ?? row.durationMs : undefined);
     if (typeof value === "number" && Number.isFinite(value) && value >= 0) decisions[key] = value;
   }

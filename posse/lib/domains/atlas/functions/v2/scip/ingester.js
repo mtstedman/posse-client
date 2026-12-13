@@ -21,7 +21,7 @@ import { normalizeRepoPath, repoRelativeFromAbsolute } from "../paths.js";
 import { languageForPath } from "../parse/language-buckets.js";
 import {
   inspectSampleForMinified,
-  isGeneratedSourceArtifactPath,
+  excludedFromSourceIndex, repositoryIndexExclusions,
   isLikelyMinifiedPath,
   MINIFIED_SAMPLE_BYTES,
   shouldInspectSourceForMinification,
@@ -936,8 +936,9 @@ async function prepareAndMutateDocumentText(index, repoRoot, opts = {}) {
   };
   /** @type {Set<string>} */
   const diskHydratedPaths = new Set();
+  const exclusions = repositoryIndexExclusions(repoRoot);
   for (const doc of docs) {
-    if (await hydrateScipDocument(doc, index, repoRoot)) diskHydratedPaths.add(doc.relative_path);
+    if (await hydrateScipDocument(doc, index, repoRoot, exclusions)) diskHydratedPaths.add(doc.relative_path);
     processed++;
     const docLang = sourceLanguageForDocument(doc);
     if (docLang) langCurrent[docLang] = (langCurrent[docLang] || 0) + 1;
@@ -953,7 +954,7 @@ async function prepareAndMutateDocumentText(index, repoRoot, opts = {}) {
  * @returns {Promise<boolean>} True when the document had no embedded text and
  *   took it from the current file on disk.
  */
-async function hydrateScipDocument(doc, index, repoRoot) {
+async function hydrateScipDocument(doc, index, repoRoot, exclusions) {
   const repoRelPath = canonicalizePath(doc.relative_path, {
     repoRoot,
     projectRoot: index.metadata.project_root,
@@ -964,9 +965,9 @@ async function hydrateScipDocument(doc, index, repoRoot) {
     return false;
   }
   doc.relative_path = repoRelPath;
-  if (isGeneratedSourceArtifactPath(repoRelPath)) {
+  if (excludedFromSourceIndex(repoRelPath, exclusions)) {
     doc.atlas_skip_reason = "generated_artifact_skip";
-    doc.atlas_skip_message = "SCIP document is checked-in generated golden output";
+    doc.atlas_skip_message = "SCIP document is excluded by source index policy";
     return false;
   }
   const abs = resolveDocumentPath(index.metadata.project_root, repoRoot, repoRelPath);

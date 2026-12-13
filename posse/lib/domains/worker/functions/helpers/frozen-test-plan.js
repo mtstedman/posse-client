@@ -243,6 +243,28 @@ function resolveTestPlan(job = {}, payload = {}, { cwd = null } = {}) {
     repositoryPlan = checks.length ? { ...repositoryPlan, checks,
       plan_id: sha256(JSON.stringify(checks)) } : null;
   }
+  // File selections go only to the indexed runner. Do not reinterpret them
+  // as shell commands or drop non-test obligations from the same plan.
+  const paths = [...new Set(payload.tests_to_run || (needsRootTests && rootPayload?.tests_to_run) || [])];
+  if (paths.length && cwd && !declaredCommand) {
+    const capability = discoverUnitTestCapability({ projectDir: cwd });
+    const selected = paths.filter(file => capability.available && capability.files.includes(file));
+    const unresolved = paths.filter(file => !selected.includes(file));
+    // Intake may already have removed one member of the selection. Keep
+    // that gap visible alongside the runnable files without executing it.
+    for (const entry of Array.isArray(payload._pruned_tests) ? payload._pruned_tests : []) {
+      if (entry?.path && !paths.includes(normPath(entry.path))) unresolved.push(normPath(entry.path));
+    }
+    const planId = sha256(JSON.stringify(paths));
+    const label = "Indexed tests " + paths.join(", ");
+    const plan = {
+      schema_version: RECEIPT_SCHEMA_VERSION, source: "planner", intent: "test",
+      command: label, execution_command: label, cwd_relative: null,
+      check_id: "unit_tests:" + planId.slice(0, 16), plan_id: planId, unit_test_paths: selected,
+      verification_eligible: true, validation_error: null,
+    };
+    return withUnresolvedTestSelection(withRepositoryChecks(plan, repositoryPlan), unresolved);
+  }
   if (!repositoryPlan && !declaredCommand) return null;
   const unresolvedSelection = [];
   const command = declaredCommand;

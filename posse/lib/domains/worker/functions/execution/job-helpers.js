@@ -19,30 +19,6 @@ export function artifactTaskSlug(title, fallback = "artifact") {
   return slugify(title || fallback, { fallback, maxLength: 40 });
 }
 
-export function buildIntermediateReportTask(task, artifactDirAbs, desiredOutputs = []) {
-  const outputRoot = String(task?.output_root || artifactDirAbs || "").replace(/\\/g, "/").replace(/\/+$/, "");
-  const reportPath = `${outputRoot}/report.md`;
-  const desiredText = desiredOutputs.length > 0 ? desiredOutputs.join(", ") : "repo";
-  return {
-    ...task,
-    job_type: "artificer",
-    task_mode: "report",
-    output_root: outputRoot,
-    create_roots: [outputRoot],
-    files_to_modify: [],
-    files_to_create: [reportPath],
-    files_to_delete: [],
-    needs_image_generation: false,
-    task_spec: [
-      task?.task_spec || task?.instructions || task?.title || "",
-      "",
-      "This task has no writable repo scope, so treat it as an intermediate verification/reporting step.",
-      `Generate a markdown report at ${reportPath} with the commands run, observations, blockers, and concrete evidence gathered.`,
-      `This report is intermediate context only. The work item still requires terminal output(s): ${desiredText}.`,
-    ].filter(Boolean).join("\n"),
-  };
-}
-
 export function isProviderError(err) {
   return isProviderInfrastructureError(err);
 }

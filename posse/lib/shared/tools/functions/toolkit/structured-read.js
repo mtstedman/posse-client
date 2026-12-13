@@ -35,7 +35,7 @@ function compileReadSearchPattern(pattern) {
   try { return { ok: true, re: new RegExp(source, "i") }; } catch (err) { return { ok: false, message: `Invalid search regex: ${err?.message || String(err)}` }; }
 }
 
-function extractJsonPath(root, jsonPath) {
+export function extractJsonPath(root, jsonPath) {
   let cursor = root;
   for (const segment of String(jsonPath || "").split(".").filter(Boolean)) {
     if (cursor == null) return undefined;

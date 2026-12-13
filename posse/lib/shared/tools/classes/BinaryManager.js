@@ -20,6 +20,8 @@ import {
   ATLAS_VECTOR_NATIVE_ROUTE,
   BINARY_NAMES,
   GIT_READ_ROUTE,
+  TEST_NATIVE_PROTOCOL,
+  TEST_NATIVE_ROUTE,
   REQUIRED_ATLAS_BINARY_NAMES,
   REMOTE_ARTIFACTS_READ_ROUTE,
   VALID_BINARY_NAMES,
@@ -365,14 +367,14 @@ export class BinaryManager {
         ? ATLAS_NATIVE_PROTOCOL
         : name === "vector"
           ? ATLAS_VECTOR_NATIVE_PROTOCOL
-          : `posse.${name}.native.v1`;
+          : name === "guard" ? TEST_NATIVE_PROTOCOL : `posse.${name}.native.v1`;
       const requiredRoute = name === "atlas"
         ? "atlas:methods"
         : name === "git"
           ? GIT_READ_ROUTE
           : name === "vector"
             ? ATLAS_VECTOR_NATIVE_ROUTE
-            : `${name}:methods`;
+            : name === "guard" ? TEST_NATIVE_ROUTE : `${name}:methods`;
       // Git classifies every unknown application method as mutating. Probe it
       // with a real deterministic read method so readiness stays on git:read;
       // an application-level daemon.ping would correctly fail closed.

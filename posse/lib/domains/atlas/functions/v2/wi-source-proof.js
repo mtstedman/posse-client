@@ -9,9 +9,11 @@ const WI_COMMIT_TREE_MAX_BUFFER = 64 * 1024 * 1024;
 /** Reconcile a mounted WI from its checkout, never from the storage root. */
 export async function reconcileWiSource({ repoRoot, worktreePath, workItemId, ledgerPath, viewPath, config, warm, signal = null }) {
   signal?.throwIfAborted();
+  const started = Date.now();
   const commitSha = String(await gitExecAsync(["rev-parse", "HEAD"], worktreePath, { signal })).trim();
   await verifyWiSource({ repoRoot, worktreePath, commitSha, signal });
   const branch = ledgerBranchForWi(workItemId);
+  const queued = Date.now();
   const result = await warm({
     repoRoot, ledgerPath, dbPath: viewPath, branch, config,
     job: {
@@ -24,8 +26,11 @@ export async function reconcileWiSource({ repoRoot, worktreePath, workItemId, le
   if (result?.wi_source_verified !== true) {
     throw new Error(`WI source reconciliation failed: ${JSON.stringify(result?.skipped || [])}`);
   }
-  await verifyWiSource({ repoRoot, worktreePath, commitSha, signal });
-  return result;
+  const completed = Date.now();
+  const { head } = await verifyWiSource({ repoRoot, worktreePath, commitSha, signal });
+  return { ...result, verifiedHead: head === result.wi_source_commit ? head : null,
+    verification_ms: queued - started + (Date.now() - completed), conductor_ms: completed - queued };
+
 }
 
 /**

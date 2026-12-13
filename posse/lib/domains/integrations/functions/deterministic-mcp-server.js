@@ -1,3 +1,7 @@
+import { REPO_COMMAND, TOOL_RUN_REPO_COMMAND } from "../../../catalog/tools/repo-command.js";
+import { approvedRepoCommand, runRepoCommand } from "./deterministic-mcp/repo-command.js";
+import { ARTIFACT_GROUPS, ARTIFICER_SCHEMAS, ARTIFICER_TOOL_NAMES, ARTIFICER_WRITE_TOOLS } from "../../../catalog/tools/artificer.js";
+import { artifactGroupSurface } from "../../../shared/tools/functions/artifact-groups.js";
 import { normalizeReadRange } from "../../../shared/tools/functions/chain-ledger.js";
 import { runLiveScopeHold } from "../../queue/functions/live-scope-hold.js";
 import { PLANNER_CLARIFICATION_TOOL, PLANNER_CLARIFICATION_REVIEW_TYPE } from "../../../catalog/tools/planner-clarification.js";
@@ -15,12 +19,12 @@ import path from "path";
 import { inspect } from "util";
 import { atlasNativeToolIsComplementary, atlasReplacesNativeTool, commandToolKinds } from "../../../catalog/tools/source-navigation.js";
 import { blameWithoutLineText } from "../../git/functions/history.js";
+import { renderCommandEvidence } from "./deterministic-mcp/command-evidence.js";
 import { redactComplementaryReadResult } from "./deterministic-mcp/read-file-redaction.js";
 import { createScopedMutationTools } from "./deterministic-mcp/scoped-mutations.js";
 import { ResearchSessionStore } from "../classes/ResearchSessionStore.js";
 import { redactComplementarySearchRows } from "./deterministic-mcp/search-file-redaction.js";
 import { commandToolCalls, createCommandTool } from "../../../shared/tools/functions/toolkit/command-tool.js";
-import { commandToolCallIsListing } from "../../../shared/tools/functions/command-tool-calls.js";
 import { redactSecrets } from "../../atlas/functions/v2/retrieval/redaction.js";
 import { scrubSecretText } from "../../../shared/telemetry/functions/logging/scrub-secret-text.js";
 import { TOOL_HASH_FILE, TOOL_LIST_FILES, TOOL_READ, TOOL_SEARCH, TOOL_READ_FILE, TOOL_WRITE_FILE, TOOL_EDIT_FILE, TOOL_REQUEST_SCOPE, TOOL_READ_IMAGE_METADATA, TOOL_VALIDATE_ARTIFACT_OUTPUT, TOOL_PRUNE_ARTIFACT_OUTPUT, TOOL_CLEAN_IMAGE, TOOL_EXTRACT_IMAGE_TEXT, TOOL_RUN_UNIT_TEST, TOOL_SEARCH_FILES, TOOL_GIT_HISTORY, TOOL_INSPECT_FILE, TOOL_BASH, TOOL_AGENT_FEEDBACK, TOOL_GET_OPERATOR_FEEDBACK, TOOL_ACK_OPERATOR_FEEDBACK, TOOL_MOVE_FILE, TOOL_COPY_FILE, TOOL_MAKE_DIR, TOOL_CHAIN_READ, TOOL_CHAIN_VERDICT, TOOL_GENERATE_IMAGE, TOOL_GET_BRIEF, buildScopePredicates, createDeterministicToolkit, createBashExecutor, safePath } from "../../../shared/tools/functions/toolkit/index.js";
@@ -1007,9 +1011,14 @@ function buildRemoteToolSurfaceRequest() {
         write: writeEnabled,
         shell: allowBash,
         tests: bootConfig.allowTests === true,
+        ...(roleName === "artificer" && tokenToolAllowlistForSuite("tools")?.has("video_tools") ? {
+          artifact_groups_v1: true,
+          video_generation: tokenToolAllowlistForSuite("tools").has("generate_video"),
+        } : {}),
         image_generation: allowImageGeneration,
         image_inspection: tokenToolAllowlistForSuite("tools")?.has("read_image_metadata") === true,
         artifact_validation: tokenToolAllowlistForSuite("tools")?.has("validate_artifact_output") === true,
+        repo_command_v1: tokenToolAllowlistForSuite("tools")?.has(REPO_COMMAND) === true,
         integrity_verification: tokenToolAllowlistForSuite("tools")?.has("hash_file") === true,
         project_db: projectDbCapabilityGrant,
       },
@@ -1350,6 +1359,9 @@ async function runCommandToolForRole(toolName, args = {}) {
   const issued = args?.[COMMAND_TOOL_ISSUED] || { read: toolName === "read", search: toolName === "search", list: true };
   const complementary = atlasAvailable && atlasNativeToolIsComplementary(toolName, roleName);
   const run = createCommandTool({
+    renderReads: commandReadsSource(toolName, args)
+      ? (parts, suffix) => renderCommandEvidence(parts, { context: nativeHashContext(), scopePredicates: effectiveScopePredicates, suffix })
+      : null,
     readFile: (request) => dedupeReadFile(request),
     listEntries: (request) => execListEntries(request, workspaceCwd, effectiveScopePredicates),
     kinds: {
@@ -1539,7 +1551,7 @@ const TEST_TOOL_NAMES = DETERMINISTIC_TEST_TOOLS;
 // then freeze it within the runtime session; session switches invalidate it.
 /** @type {ReturnType<typeof discoverUnitTestCapability> | null} */
 let unitTestCapability = null;
-// The declared files are part of the question asked of posse-test.
+// The declared files are part of the question asked of posse-guard.
 function currentUnitTestCapabilityKey() {
   return [workspaceCwd, atlasAvailable, ...declaredUnitTestPaths(declaredJobScope)].join("\0");
 }
@@ -1573,7 +1585,18 @@ function legacyToolNamesForUnscopedRole() {
   ];
 }
 
+function generateWithinScope(args) {
+  return runRepoCommand(args, { cwd: workspaceCwd, scope: effectiveScopePredicates, jobId: mcpJobId,
+    workItemId: mcpWorkItemId, write: writeFileWithinScope });
+}
+
 function runtimeToolAvailable(toolName) {
+  if (toolName === REPO_COMMAND) return writeEnabled
+    && (ownerHotGateway && !mcpMessageSessionScoped || roleName === "dev" && !!approvedRepoCommand(mcpJobId, mcpWorkItemId));
+  if (ARTIFICER_TOOL_NAMES.includes(toolName)) {
+    return roleName === "artificer" && tokenToolAllowlistForSuite("tools")?.has(toolName) === true
+      && (!ARTIFICER_WRITE_TOOLS.includes(toolName) || writeEnabled);
+  }
   if (toolName === PLANNER_CLARIFICATION_TOOL) return (ownerHotGateway && !mcpMessageSessionScoped) || hasVerifiedToolContract() || roleName === "planner";
   if (toolName === "setup_environment") return (ownerHotGateway && !mcpMessageSessionScoped) || hasVerifiedToolContract() || roleName === "planner";
   if (ENVIRONMENT_SETUP_TOOLS.includes(toolName)) return writeEnabled && ((ownerHotGateway && !mcpMessageSessionScoped) || hasVerifiedToolContract() || roleName === "dev");
@@ -1696,9 +1719,10 @@ addToolSchema(TOOL_ACK_OPERATOR_FEEDBACK);
 addToolSchema(TOOL_GET_BRIEF);
 addToolSchema(projectDbQuerySchemaForCurrentBoot());
 addToolSchema(TOOL_CUSTOM_TOOLS);
+for (const schema of Object.values(ARTIFICER_SCHEMAS)) addToolSchema(schema);
 for (const name of ["inspect_environment", PLANNER_CLARIFICATION_TOOL, ...ENVIRONMENT_SETUP_TOOLS]) addToolSchema(getToolSchemaForRole(name, roleName));
 if (writeEnabled) {
-  for (const schema of [TOOL_REQUEST_SCOPE, TOOL_WRITE_FILE, TOOL_EDIT_FILE, TOOL_PRUNE_ARTIFACT_OUTPUT, TOOL_MOVE_FILE, TOOL_COPY_FILE, TOOL_MAKE_DIR, TOOL_DOWNLOAD_FILE, TOOL_COMPOSE_SPRITE_SHEET]) {
+  for (const schema of [TOOL_RUN_REPO_COMMAND, TOOL_REQUEST_SCOPE, TOOL_WRITE_FILE, TOOL_EDIT_FILE, TOOL_PRUNE_ARTIFACT_OUTPUT, TOOL_MOVE_FILE, TOOL_COPY_FILE, TOOL_MAKE_DIR, TOOL_DOWNLOAD_FILE, TOOL_COMPOSE_SPRITE_SHEET]) {
     addToolSchema(schema.name === "request_scope" ? getToolSchemaForRole("request_scope", roleName) : schema);
   }
 }
@@ -2326,6 +2350,7 @@ function executeAgentHandoff(args = {}) {
     projectDir: workspaceCwd,
     maxHandoffs: roleName === "planner" ? getIntSetting("planner_max_tasks", 50) : 1,
   });
+  if (receipt.repair) return "Error: " + receipt.repair;
   if (receipt.diagnostics) {
     if (receipt.diagnostics.ignored_field_count > 0) {
       try {
@@ -2432,11 +2457,46 @@ async function executeCustomToolsTool(args = {}) {
   return JSON.stringify(result);
 }
 
+// Even the hot gateway must discover and route only this job's members.
+// The owner filters the outer tools/list after this projection.
+function currentArtifactSurface(allowed) {
+  const token = tokenToolAllowlistForSuite("tools");
+  return artifactGroupSurface([...TOOL_SCHEMA_MAP.values()].filter(({ name }) =>
+    (!token || token.has(name)) && (!allowed || allowed.has(name)) && runtimeToolAvailable(name)));
+}
+
+function attachArtifactTools() {
+  for (const group of Object.keys(ARTIFACT_GROUPS)) {
+    mcpToolRegistry.attach(group, async args => {
+      const result = currentArtifactSurface(await resolveNativeAllowedToolNames()).resolve(group, args);
+      return result.discovery || `Error: ${result.error || "Invalid discovery request."}`;
+    });
+  }
+  for (const name of ARTIFACT_GROUPS.video_tools) {
+    mcpToolRegistry.attach(name, async args => {
+      const { executeVideoTool } = await import("../../../shared/tools/functions/toolkit/video.js");
+      return executeVideoTool(name, args, {
+        cwd: workspaceCwd, scopePredicates: effectiveScopePredicates, outputRoot: bootConfig.artifactOutputRoot,
+        signal: activeSessionToolCall?.controller.signal,
+        reserveCall(limit) {
+          if (mcpJobId) return adjustJobToolUsage(mcpJobId, JOB_TOOL_USAGE_COUNTERS.VIDEO_GENERATION_CALLS, 1, { limit });
+          const state = gatewayScopeState(gateScopeKey);
+          state.videoGenerationCallCount ??= 0;
+          if (state.videoGenerationCallCount >= limit) return false;
+          state.videoGenerationCallCount++;
+          return true;
+        },
+      });
+    });
+  }
+}
+
 // Attach this server's executors to a ToolRegistry seeded with the shared suite
 // metadata, so the MCP runtime's handler set flows through the same registry the
 // embedded OpenAI/Grok runtime builds from. Executors and role gating are
 // unchanged; the registry is the single declaration both runtimes share.
 let mcpToolRegistry = declareToolSuites(new ToolRegistry());
+attachArtifactTools();
 mcpToolRegistry.attach("custom_tools", (args) => executeCustomToolsTool(args || {}));
 mcpToolRegistry.attach("request_scope", (args) => requestScopeWithinJob(args || {}));
 mcpToolRegistry.attach("agent_handoff", (args) => executeAgentHandoff(args || {}));
@@ -2462,6 +2522,7 @@ mcpToolRegistry.attach("ack_operator_feedback", (args) => ackOperatorFeedback(ar
 
 if (writeEnabled) {
   mcpToolRegistry.attach("write_file", (args) => writeFileWithinScope(args || {}));
+  mcpToolRegistry.attach(REPO_COMMAND, generateWithinScope);
   mcpToolRegistry.attach("edit_file", (args) => editFileWithinScope(args || {}));
   mcpToolRegistry.attach("prune_artifact_output", (args) => pruneArtifactOutputForCurrentScope(args || {}));
   mcpToolRegistry.attach("move_file", (args) => moveFileWithinScope(args || {}));
@@ -2647,9 +2708,10 @@ function rebuildNativeToolSchemas() {
   addToolSchema(TOOL_GET_BRIEF);
   addToolSchema(projectDbQuerySchemaForCurrentBoot());
   addToolSchema(TOOL_CUSTOM_TOOLS);
+  for (const schema of Object.values(ARTIFICER_SCHEMAS)) addToolSchema(schema);
   for (const name of ["inspect_environment", PLANNER_CLARIFICATION_TOOL, ...ENVIRONMENT_SETUP_TOOLS]) addToolSchema(getToolSchemaForRole(name, roleName));
   if (writeEnabled) {
-    for (const schema of [TOOL_REQUEST_SCOPE, TOOL_WRITE_FILE, TOOL_EDIT_FILE, TOOL_PRUNE_ARTIFACT_OUTPUT, TOOL_MOVE_FILE, TOOL_COPY_FILE, TOOL_MAKE_DIR, TOOL_DOWNLOAD_FILE, TOOL_COMPOSE_SPRITE_SHEET]) {
+    for (const schema of [TOOL_RUN_REPO_COMMAND, TOOL_REQUEST_SCOPE, TOOL_WRITE_FILE, TOOL_EDIT_FILE, TOOL_PRUNE_ARTIFACT_OUTPUT, TOOL_MOVE_FILE, TOOL_COPY_FILE, TOOL_MAKE_DIR, TOOL_DOWNLOAD_FILE, TOOL_COMPOSE_SPRITE_SHEET]) {
       addToolSchema(schema.name === "request_scope" ? getToolSchemaForRole("request_scope", roleName) : schema);
     }
   }
@@ -2669,6 +2731,7 @@ function rebuildNativeToolSchemas() {
 
 function attachToolExecutorsForCurrentBoot() {
   mcpToolRegistry = declareToolSuites(new ToolRegistry());
+  attachArtifactTools();
   attachEnvironmentTools();
   mcpToolRegistry.attach("custom_tools", (args) => executeCustomToolsTool(args || {}));
   mcpToolRegistry.attach("request_scope", (args) => requestScopeWithinJob(args || {}));
@@ -2695,6 +2758,7 @@ mcpToolRegistry.attach("get_brief", (args) => execGetBrief(args || {}, workspace
 
   if (writeEnabled) {
     mcpToolRegistry.attach("write_file", (args) => writeFileWithinScope(args || {}));
+    mcpToolRegistry.attach(REPO_COMMAND, generateWithinScope);
     mcpToolRegistry.attach("edit_file", (args) => editFileWithinScope(args || {}));
     mcpToolRegistry.attach("prune_artifact_output", (args) => pruneArtifactOutputForCurrentScope(args || {}));
     mcpToolRegistry.attach("move_file", (args) => moveFileWithinScope(args || {}));
@@ -2949,7 +3013,10 @@ const BLOCKING_NATIVE_TOOL_NAMES = new Set([
   "clean_image",
   "copy_file",
   "edit_file",
+  REPO_COMMAND,
   "generate_image",
+  "generate_video",
+  "edit_video",
   "make_dir",
   "move_file",
   "optimize_image",
@@ -2981,18 +3048,19 @@ async function runNativeToolThroughGate(toolName, args, handler) {
   const result = BLOCKING_NATIVE_TOOL_NAMES.has(toolName)
     ? await DETERMINISTIC_TOOL_GATE.write(key, run, { label, waitMs: 120000 })
     : await DETERMINISTIC_TOOL_GATE.read(key, run, { label, waitMs: 30000 });
-  return appendHashRefIfMajor(toolName, result, {
-    args,
-    context: {
-      cwd: workspaceCwd,
-      work_item_id: mcpWorkItemId,
-      job_id: mcpJobId,
-      attempt_id: mcpAttemptId,
-      agent_call_id: mcpAgentCallId,
-    },
-    ...(atlasAvailable && toolName === "read" && !commandToolCallIsListing(args)
-      && atlasNativeToolIsComplementary(toolName, roleName) ? { minChars: 1 } : {}),
-  });
+  if (commandReadsSource(toolName, args)) return result;
+  return appendHashRefIfMajor(toolName, result, { args, context: nativeHashContext() });
+}
+
+function commandReadsSource(toolName, args) {
+  return (toolName === "read" || toolName === "search") && commandToolCalls(args).some(call => call.kind === "read");
+}
+
+function nativeHashContext() {
+  return {
+    cwd: workspaceCwd, work_item_id: mcpWorkItemId, job_id: mcpJobId,
+    attempt_id: mcpAttemptId, agent_call_id: mcpAgentCallId,
+  };
 }
 
 function boundForwardedReadArgs(toolName, args = {}) {
@@ -3201,6 +3269,7 @@ async function completeNativeToolCall({
       extraDetail: {
         ...(atlasLiveBuffer ? { atlas_live_buffer: atlasLiveBuffer } : {}),
         ...(readStats || {}),
+        ...(commandReadsSource(toolName, args) ? { command_read: true } : {}),
         ...(scopedCheckResult?.detail ? { scoped_check_result: scopedCheckResult.detail } : {}),
         ...(unitTestResult?.detail ? { unit_test_result: unitTestResult.detail } : {}),
       },
@@ -3342,7 +3411,9 @@ async function handleRequest(msg) {
         !researcherReadSurface
         || !researcherDietDropsNativeTool(schema.name)
       ));
-    const nativeTools = nativeToolSchemas
+    const visibleSchemas = roleName === "artificer" && hasTokenToolAllowlist()
+      ? currentArtifactSurface(nativeAllowedToolNames).visible : nativeToolSchemas;
+    const nativeTools = visibleSchemas
       .map(buildGatewayNativeToolDescriptor)
       .map((tool) => (researcherReadSurface
         ? applyResearcherTypedNativeToolShape(tool, { direct: researcherDirect })
@@ -3454,6 +3525,17 @@ async function handleRequest(msg) {
     } catch (err) {
       sendRemoteToolCatalogError(id, err, "tools/call");
       return;
+    }
+    // Route before logging, locking and execution so member-specific guards,
+    // budgets, observations and rich content results still use canonical names.
+    if (Object.hasOwn(ARTIFACT_GROUPS, toolName) && args.arguments !== undefined) {
+      const routed = currentArtifactSurface(nativeAllowedToolNames).resolve(toolName, args);
+      if (!routed.operation) {
+        sendMessage(jsonRpcSuccess(id, { isError: true, content: [{ type: "text", text: `Error: ${routed.error}` }] }));
+        return;
+      }
+      toolName = routed.operation;
+      args = routed.input;
     }
     if (toolName === "read" || toolName === "search") toolName = routeCommandToolCall(toolName, args, nativeAllowedToolNames);
     appendToolLog({

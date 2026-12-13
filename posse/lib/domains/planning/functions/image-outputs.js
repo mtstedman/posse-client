@@ -45,7 +45,8 @@ function introducedList(text, clauseEnd) {
 // clause early, so "fetch the data and generate hero.png" does not read as
 // fetching the image. With withList, the clause also covers the list it
 // introduces, so "Download these files:" names the rasters on its item lines.
-function hasVerbClauseNamingImage(text, verbRe, { stopRe = null, withList = false } = {}) {
+// With includeGeneric, a plain "image", "photo" or "picture" counts as well.
+function hasVerbClauseNamingImage(text, verbRe, { stopRe = null, withList = false, includeGeneric = false } = {}) {
   const compact = String(text || "");
   for (const match of compact.matchAll(new RegExp(verbRe.source, "gi"))) {
     const tail = compact.slice(match.index, match.index + 160);
@@ -57,7 +58,8 @@ function hasVerbClauseNamingImage(text, verbRe, { stopRe = null, withList = fals
     }
     const stopMatch = stopRe ? stopRe.exec(localClause) : null;
     if (stopMatch) localClause = localClause.slice(0, stopMatch.index);
-    if (STRONG_IMAGE_OUTPUT_NOUN_RE.test(localClause) || REQUESTED_IMAGE_EXT_RE.test(localClause)) return true;
+    if (STRONG_IMAGE_OUTPUT_NOUN_RE.test(localClause) || REQUESTED_IMAGE_EXT_RE.test(localClause)
+        || (includeGeneric && /\b(?:images?|photos?|pictures?)\b/i.test(localClause))) return true;
   }
   return false;
 }
@@ -213,6 +215,21 @@ export function collectRequestedImageOutputs(task = {}, { includeText = true } =
   return outputs;
 }
 
+// A source URL can be opaque or have a query string. Identify the requested
+// action before generated-image format repair rewrites a source filename.
+export function requestsArtifactDownload(task) {
+  const text = taskImageText(task);
+  if (!text || /\b(?:do not|don't|never|without)\s+(?:download|fetch|retrieve)\b/i.test(text)) return false;
+  const acquisition = hasVerbClauseNamingImage(text, IMAGE_ACQUISITION_VERB_RE, { stopRe: IMAGE_GENERATION_VERB_RE, includeGeneric: true })
+    // "Save" and "copy" also describe writing an output, so they count only
+    // when the address is their source.
+    || /\b(?:download|fetch|retrieve|use the exact)\b[^\n]{0,160}https:\/\/|\b(?:save|copy)\b[^.!?\n]{0,80}\bfrom\s+https:\/\//i.test(text);
+  if (!acquisition) return false;
+  // A reference image can be an input to a genuine request for new art.
+  return NEGATED_IMAGE_GENERATION_RE.test(text)
+    || !hasVerbClauseNamingImage(text, IMAGE_GENERATION_VERB_RE, { includeGeneric: true });
+}
+
 // Wording that sources the task's rasters from somewhere else (downloaded,
 // fetched, scraped, vendored, copied from a source) or disclaims generating
 // them. Absent a structural generation signal, such a task acquires or
@@ -221,7 +238,7 @@ export function disclaimsImageGeneration(task = {}) {
   const text = taskImageText(task);
   if (!text.trim()) return false;
   return NEGATED_IMAGE_GENERATION_RE.test(text)
-    || hasVerbClauseNamingImage(text, IMAGE_ACQUISITION_VERB_RE, { stopRe: IMAGE_GENERATION_VERB_RE, withList: true });
+    || hasVerbClauseNamingImage(text, IMAGE_ACQUISITION_VERB_RE, { stopRe: IMAGE_GENERATION_VERB_RE, withList: true, includeGeneric: true });
 }
 
 export function hasRequestedImageGenerationOutput(task = {}, { pathOnlyIsIntent = true } = {}) {

@@ -36,6 +36,9 @@ export const ATLAS_NATIVE_PARSE_BUFFER_METHOD = "parser.parseBuffer";
 export const ATLAS_NATIVE_RESOLVE_EDGES_METHOD = "resolve-edges";
 export const ATLAS_VECTOR_NATIVE_PROTOCOL = "posse.atlas.vector.native.v1";
 export const ATLAS_VECTOR_NATIVE_ROUTE = "atlas:vector";
+export const SANDBOX_NATIVE_PROTOCOL = "posse.sandbox.native.v1";
+export const SANDBOX_NATIVE_ROUTE = "sandbox:methods";
+export const SANDBOX_METHODS = Object.freeze({ probe: "sandbox.probe", run: "sandbox.run" });
 export const TEST_NATIVE_PROTOCOL = "posse.test.native.v1";
 export const TEST_NATIVE_ROUTE = "test:methods";
 export const TEST_METHODS = Object.freeze({
@@ -258,12 +261,12 @@ function defineBinary(pkg, files, {
   });
 }
 
-// @catalog-sync id=posse.native.artifact_packages role=mirror relation=strict compare=names extract=js-native-packages symbol=NATIVE_BINARIES synced_from=posse-remote@9d2df6797f6440f746b5ce8fe9ed6e79a04554f3 projection_source=posse
+// @catalog-sync id=posse.native.artifact_packages role=mirror relation=strict compare=names extract=js-native-packages symbol=NATIVE_BINARIES synced_from=posse-remote@7ad2d55e79d51708258e57f63fe0c2f03b821f1f projection_source=posse
 // @linked_repos posse-remote:rust/catalog/native_artifact.rs#NATIVE_ARTIFACT_PACKAGES
 export const NATIVE_BINARIES = Object.freeze({
   atlas: defineBinary("posse-atlas", { windows: "posse-atlas.exe", posix: "posse-atlas" }, { workerCapable: true, issuedVersionRequired: true }),
   git: defineBinary("posse-git", { windows: "posse-git.exe", posix: "posse-git" }, { workerCapable: true }),
-  test: defineBinary("posse-test", { windows: "posse-test.exe", posix: "posse-test" }, { workerCapable: true }),
+  guard: defineBinary("posse-guard", { windows: "posse-guard.exe", posix: "posse-guard" }, { workerCapable: true }),
   ml: defineBinary(
     "posse-ml",
     { windows: "posse-ml.exe", posix: "posse-ml" },

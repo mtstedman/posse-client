@@ -83,7 +83,7 @@ import { atlasRuntimeDisabledReasonForRepo, resolveAtlasRepoRoot } from "../func
 import { emitDevCommitted as emitAtlasV2DevCommitted, getAtlasWarmJobCompletion, isAtlasV2EmissionEnabled } from "../../atlas/classes/v2/PipelineHooks.js";
 import { logAttemptSkippedStaleLease as _logAttemptSkippedStaleLease } from "../functions/execution/attempt-logging.js";
 import { assessmentRetryFallbackReads as _assessmentRetryFallbackReads, buildPriorAssessmentFindings as _buildPriorAssessmentFindings, isAssessorParseRetryBudgetExceeded as _isAssessorParseRetryBudgetExceeded, shouldFastPassArtifactAssessment, shouldOverrideArtifactMissingFail } from "../functions/execution/assessment-policy.js";
-import { artifactTaskSlug as _artifactTaskSlug, buildIntermediateReportTask as _buildIntermediateReportTask, isBogusResearchPlaceholderPayload as _isBogusResearchPlaceholderPayload, isProviderError as _isProviderError, latestArtifactText as _latestArtifactText, loadNudges as _loadNudges, normalizePlannerScore as _normalizePlannerScore, resolveCallCostEstimate as _resolveCallCostEstimate } from "../functions/execution/job-helpers.js";
+import { artifactTaskSlug as _artifactTaskSlug, isBogusResearchPlaceholderPayload as _isBogusResearchPlaceholderPayload, isProviderError as _isProviderError, latestArtifactText as _latestArtifactText, loadNudges as _loadNudges, normalizePlannerScore as _normalizePlannerScore, resolveCallCostEstimate as _resolveCallCostEstimate } from "../functions/execution/job-helpers.js";
 import "../functions/execution/display-sync.js";
 import { logBadInputFailure as _logBadInputFailure } from "../functions/execution/bad-input.js";
 import { validateDeclaredOutputContract, filterFileRequestsToOutOfScope } from "../functions/execution/declared-output-contract.js";
@@ -1479,7 +1479,6 @@ export class Worker {
       options: {
         ...options,
         artifactTaskSlug: options.artifactTaskSlug || _artifactTaskSlug,
-        buildIntermediateReportTask: options.buildIntermediateReportTask || _buildIntermediateReportTask,
         isDeepthinkTask: options.isDeepthinkTask || isDeepthinkTaskFromModule,
         logBadInputFailure: options.logBadInputFailure || _logBadInputFailure,
         normalizePlannerScore: options.normalizePlannerScore || _normalizePlannerScore,

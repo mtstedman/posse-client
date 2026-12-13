@@ -18,7 +18,7 @@ export async function runVideoTool(tool, args, signal) {
     return (await operation).stdout;
   } catch (error) {
     signal?.throwIfAborted();
-    if (error.code === "ENOENT") throw new Error("Video continuation requires ffmpeg and ffprobe on PATH. Install FFmpeg, then retry.", { cause: error });
+    if (error.code === "ENOENT") throw new Error("Video processing requires ffmpeg and ffprobe on PATH. Install FFmpeg, then retry.", { cause: error });
     throw new Error(`${tool} failed: ${String(error.stderr || error.message).slice(-4000)}`, { cause: error });
   } finally { await closed; }
 }

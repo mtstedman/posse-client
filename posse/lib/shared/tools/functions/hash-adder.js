@@ -1087,6 +1087,9 @@ function shouldSurfaceHashRef(toolName, result, {
 }
 
 function refStub({ entry, toolName, sizeChars, refRole = "citation" }) {
+  if (toolName === "read" && entry?.metadata?.citable === false && refRole === "citation") {
+    return `\n\n[Inspection only ${entry.ref}. Read the file directly for source citations.]`;
+  }
   const input = {
     ref: entry?.ref || "",
     objectType: entry?.object_type || toolName || "tool_result",
@@ -1486,6 +1489,7 @@ export function appendHashRefIfMajor(toolName, result, {
   searchPaging = null,
   materializeCharCap = DEFAULT_MATERIALIZE_CHAR_CAP,
   meterAtDelivery = false,
+  sourceVersion = null,
 } = {}) {
   const recordSample = (sampleContext, sampleTool, sample) => {
     recordContextMeterSample(sampleContext, sampleTool, { ...sample, deliveryPending: meterAtDelivery });
@@ -1738,10 +1742,11 @@ export function appendHashRefIfMajor(toolName, result, {
         tool: toolName || null,
         materialized,
         ...(sourceMetadata || { line_semantics: "materialized" }),
+        ...(sourceVersion && sourceMetadata?.source_windows ? { source_version: sourceVersion } : {}),
         ...hashRefModelVisibility(hashContext, {
           visibility: "full",
           ranges: initiallyVisibleHashRefRanges(null, sizeChars),
-          issuedAs: "evidence",
+          issuedAs: toolName === "read" && sourceMetadata?.citable === false ? null : "evidence",
         }),
       },
     }, { ownerScope: resolvedOwnerScope });

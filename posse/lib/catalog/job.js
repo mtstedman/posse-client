@@ -341,6 +341,7 @@ export function jobTypeIsNonCompletionBlocking(jobType) {
 // or a respawned tool gateway continues the job's spend.
 export const JOB_TOOL_USAGE_PAYLOAD_KEY = "_tool_usage";
 export const JOB_TOOL_USAGE_COUNTERS = Object.freeze({
+  VIDEO_GENERATION_CALLS: "generate_video_calls",
   IMAGE_GENERATION_CALLS: "generate_image_calls",
   DOWNLOAD_BYTES: "download_file_bytes",
 });

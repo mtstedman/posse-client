@@ -142,7 +142,10 @@ function observationValueFromKeys(input = {}, keys = []) {
   for (const key of keys || []) {
     const value = input?.[key];
     if (Array.isArray(value)) {
-      const first = value.find((item) => item != null && String(item).trim() !== "");
+      // A list holds paths, or request records that name one in `path`.
+      const first = value
+        .map((item) => (item && typeof item === "object" ? item.path ?? item.file_path : item))
+        .find((item) => item != null && String(item).trim() !== "");
       if (first != null) return String(first);
       continue;
     }

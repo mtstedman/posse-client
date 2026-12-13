@@ -119,9 +119,15 @@ function scoredClause(clause) {
 
 function focusTextFor(segments) {
   const clauses = segments.flatMap(splitClauses).map(scoredClause);
+  const seen = new Set();
   const selected = clauses
     .filter((clause) => clause.signalCount > 0)
     .sort((a, b) => b.score - a.score || b.weight - a.weight || a.index - b.index)
+    .filter(({ text }) => {
+      if (seen.has(text)) return false;
+      seen.add(text);
+      return true;
+    })
     .slice(0, MAX_FOCUS_CLAUSES);
   const fallback = selected.length > 0 ? selected : clauses.slice(0, 1);
   return fallback

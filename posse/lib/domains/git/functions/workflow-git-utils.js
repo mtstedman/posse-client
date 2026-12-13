@@ -10,6 +10,15 @@ export function firstGitLine(err) {
     .filter(Boolean)[0] || "unknown git error";
 }
 
+// Git often puts the failing paths below a heading. Keep the startup
+// prompt on one line without discarding those paths or printing a JS stack.
+export function startupGitErrorDetail(err) {
+  const output = String(err?.stderr || err?.stdout || "").trim();
+  if (!output) return firstGitLine(err);
+  const detail = output.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).join(" | ");
+  return detail.length > 2048 ? `${detail.slice(0, 2048)}…` : detail;
+}
+
 export function timedOutMergeCommitLanded({
   head = null,
   preMergeHead = null,

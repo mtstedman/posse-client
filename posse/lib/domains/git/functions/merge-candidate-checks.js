@@ -116,7 +116,7 @@ function runSelectedTests(paths, checkout, timeoutMs) {
     const remaining = end - Date.now();
     if (remaining <= 0) return { ok: false, timed_out: true, output: "Merge verification timed out" };
     const row = testRunner.sync("run", checkout, { paths: [file], timeoutMs: remaining, recorded_by: "merge" })?.results?.[0];
-    if (row?.ok == null) return { ok: false, error_code: "ENOENT", output: row?.reason || "posse-test unavailable" };
+    if (row?.ok == null) return { ok: false, error_code: "ENOENT", output: row?.reason || "posse-guard unavailable" };
     results.push(row);
   }
   const failed = results.find(row => !row.ok);

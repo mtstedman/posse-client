@@ -257,6 +257,9 @@ async function runOne(command, cwd, scopePredicates, options) {
         read = `Error: ${request.path}: ${String(error?.message || error)}`;
       }
       status = /^Error:/.test(read) ? 1 : 0;
+      if (options.renderReads && pipelines.length === 1 && status === 0) {
+        return { request, text: read };
+      }
       outputs.push(read.endsWith("\n") ? read : `${read}\n`);
       readerOutputs += 1;
       continue;
@@ -304,16 +307,20 @@ async function runOne(command, cwd, scopePredicates, options) {
  *   the most lines a piped read of that file may return; 0 for no limit
  */
 export function createCommandTool({
-  env = process.env, spawnSyncImpl = spawnSync, readFile = null, kinds = {}, redactOutput = null, lineCap = null, listEntries = null,
+  renderReads = null, env = process.env, spawnSyncImpl = spawnSync, readFile = null, kinds = {}, redactOutput = null, lineCap = null, listEntries = null,
 } = {}) {
   return async function runCommandTool(args = {}, cwd, scopePredicates = null) {
-    const commands = commandsOf(args);
-    if (commands.length === 0) return "Error: give command (one command line) or commands (a list of them).";
-    if (commands.length > MAX_COMMANDS) return `Error: at most ${MAX_COMMANDS} commands per call.`;
-    if (commands.some((command) => typeof command !== "string")) return "Error: every command must be a string.";
+    const requested = commandsOf(args);
+    if (requested.length === 0) return "Error: give command (one command line) or commands (a list of them).";
+    if (requested.some((command) => typeof command !== "string")) return "Error: every command must be a string.";
+    // A list over the cap runs its first MAX_COMMANDS; the rest are named so
+    // the model can send them in its next call.
+    const commands = requested.slice(0, MAX_COMMANDS);
+    const unrun = requested.slice(MAX_COMMANDS);
     const options = {
       env,
       spawnSyncImpl,
+      renderReads,
       readFile,
       kinds,
       redactOutput,
@@ -323,7 +330,12 @@ export function createCommandTool({
     };
     const results = [];
     for (const command of commands) results.push(await runOne(command, cwd, scopePredicates, options));
-    if (commands.length === 1) return results[0];
-    return commands.map((command, index) => `$ ${command.trim()}\n${results[index]}`).join("\n\n");
+    const suffix = unrun.length === 0 ? "" : `\n\nNot run: a call runs at most ${MAX_COMMANDS} commands. Send these ${unrun.length} in another call:\n${unrun.map((command) => `$ ${command.trim()}`).join("\n")}`;
+    const parts = results.map((result, index) => ({
+      header: requested.length === 1 ? "" : `$ ${commands[index].trim()}\n`,
+      ...(typeof result === "string" ? { text: result, request: null } : result),
+    }));
+    if (renderReads) return renderReads(parts, suffix);
+    return parts.map(({ header, text }) => header + text).join("\n\n") + suffix;
   };
 }

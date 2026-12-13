@@ -53,6 +53,12 @@ export const CATALOG_DETERMINISTIC_TOOL_NAMES = new Set(
     .map((entry) => entry.name)
 );
 
+// A list argument holds paths, or request records that name one in `path`.
+function _pathEntryText(entry) {
+  const value = entry && typeof entry === "object" ? entry.path ?? entry.file_path : entry;
+  return value == null ? "" : String(value).trim();
+}
+
 function _firstInputValue(input = {}, keys = []) {
   for (const key of keys || []) {
     const value = input?.[key];
@@ -87,9 +93,9 @@ function _pathTarget(input = {}, spec = {}) {
   const direct = _firstInputValue(input, spec.pathKeys || []);
   if (direct) return direct;
   for (const key of spec.arrayPathKeys || []) {
-    const values = Array.isArray(input?.[key]) ? input[key].filter(Boolean) : [];
+    const values = Array.isArray(input?.[key]) ? input[key].map(_pathEntryText).filter(Boolean) : [];
     if (values.length === 0) continue;
-    return values.length === 1 ? String(values[0]) : `${values[0]} +${values.length - 1}`;
+    return values.length === 1 ? values[0] : `${values[0]} +${values.length - 1}`;
   }
   return "";
 }

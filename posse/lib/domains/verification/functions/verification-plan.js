@@ -90,7 +90,7 @@ function isCommitted(projectDir, relativePath) {
     });
     if (String(result || "").trim().replace(/\\/g, "/") !== relativePath) return false;
     // The committed text is what was reviewed. An edit made alongside the
-    // change under test is not trusted, matching posse-test.
+    // change under test is not trusted, matching posse-guard.
     adminGitExec(["diff", "--quiet", "HEAD", "--", relativePath], projectDir, { timeoutMs: 5_000 });
     return true;
   } catch {

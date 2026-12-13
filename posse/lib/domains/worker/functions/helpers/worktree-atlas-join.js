@@ -14,6 +14,7 @@ export function isAtlasJoinQueueBusy(error) {
 export async function attachWorktreeAtlas(job, { projectDir, worktreePath, signal = null,
   config = getAtlasIntegrationConfig(), baselineBranch = null, ensureJoin = ensureWorkItemAtlasJoinAsync } = {}) {
   signal?.throwIfAborted();
+  job._atlasLeaseGeneration = null;
   if (job._atlasDisabledForWorkItem) return;
   let joined;
   try {
@@ -25,6 +26,7 @@ export async function attachWorktreeAtlas(job, { projectDir, worktreePath, signa
         code: joined.errorCode || null,
       });
     }
+    job._atlasLeaseGeneration = joined.leaseGeneration || null;
     job._atlasConfig = joined.config || null;
     job._atlasGraphDbPath = joined.graphDbPath || null;
   } catch (error) {

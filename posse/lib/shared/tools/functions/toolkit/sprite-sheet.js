@@ -1,4 +1,4 @@
-import { firstMissingAncestor, removeEmptyDirectories } from "../../../platform/functions/transactional-directories.js";
+import { prepareDestination, writeOutputsAtomically } from "./artifact-destination.js";
 // @ts-check
 //
 // compose_sprite_sheet: the artificer packs scoped images into one PNG atlas
@@ -27,7 +27,6 @@ import {
 } from "../../../../catalog/artifact.js";
 import { recordObservation } from "../../../../domains/observability/functions/observations.js";
 import { guardToolWriteLock } from "../../../../domains/queue/functions/write-lock-guard.js";
-import { protectedMutablePathReason, relativePathFromCwd } from "../../../../domains/runtime/functions/protected-paths.js";
 import { normalizeDisplaySlashes, toDisplayPath } from "../../../format/functions/display-paths.js";
 import {
   convertImageFileToPngExplicit,
@@ -38,7 +37,7 @@ import {
   resampleRgba,
   resolveExplicitImageConverters,
 } from "./image-codec.js";
-import { isSensitiveEnvFileOrTargetPath, resolveDeterministicReadableFile, safePath } from "./path-policy.js";
+import { resolveDeterministicReadableFile, safePath } from "./path-policy.js";
 
 const TOOL_NAME = "compose_sprite_sheet";
 const ACCEPTED_LABEL = "PNG, JPEG, WebP, or GIF";
@@ -207,35 +206,6 @@ function parseArgs(args) {
   };
 }
 
-// The destination rule download_file and write_file share: create scope, plus
-// the edit grant to replace an existing file, never .env or protected paths.
-function prepareDestination(cwd, displayPath, key, { scopePredicates, writeGuard }) {
-  let absolute;
-  try {
-    absolute = safePath(cwd, displayPath, scopePredicates);
-  } catch (error) {
-    return { error: `${key} blocked - ${error?.message || error}` };
-  }
-  if (isSensitiveEnvFileOrTargetPath(absolute)) return { error: `${key} blocked - .env files cannot be written` };
-  const protectedReason = protectedMutablePathReason(relativePathFromCwd(cwd, absolute));
-  if (protectedReason) return { error: `${key} blocked - ${displayPath} is protected: ${protectedReason}` };
-  let existing = null;
-  try {
-    existing = fs.lstatSync(absolute);
-  } catch {
-    existing = null;
-  }
-  if (existing && !existing.isFile() && !existing.isSymbolicLink()) {
-    return { error: `${key} blocked - ${displayPath} exists and is not a file` };
-  }
-  if (!scopePredicates?.canCreate?.(absolute) || (existing && !scopePredicates?.canEdit?.(absolute))) {
-    return { error: `${key} blocked - ${displayPath} is outside the allowed creation scope` };
-  }
-  const guardError = writeGuard(absolute, displayPath);
-  if (guardError) return { error: String(guardError).replace(/^Error:\s*/, "") };
-  return { absolute, display: toDisplayPath(cwd, absolute) };
-}
-
 function sha256(bytes) {
   return crypto.createHash("sha256").update(bytes).digest("hex");
 }
@@ -329,37 +299,6 @@ function fillBackground(atlas, background) {
 }
 
 
-
-// Write every output to a temp file beside it, then rename them all into
-// place. On failure nothing new is left: temps are removed, an output already
-// renamed in this call is removed, and directories this call created go too.
-function writeOutputsAtomically(outputs) {
-  const staged = [];
-  const landed = [];
-  try {
-    for (const output of outputs) {
-      const directory = path.dirname(output.absolute);
-      const createdRoot = firstMissingAncestor(directory);
-      fs.mkdirSync(directory, { recursive: true });
-      const temp = path.join(directory, `.${path.basename(output.absolute)}.${process.pid}.${crypto.randomUUID()}.part`);
-      staged.push({ ...output, directory, createdRoot, temp });
-      fs.writeFileSync(temp, output.bytes, { flag: "wx" });
-    }
-    for (const entry of staged) {
-      fs.renameSync(entry.temp, entry.absolute);
-      landed.push(entry);
-    }
-  } catch (error) {
-    for (const entry of staged) {
-      try { fs.rmSync(entry.temp, { force: true }); } catch { /* best effort */ }
-    }
-    for (const entry of landed) {
-      try { fs.rmSync(entry.absolute, { force: true }); } catch { /* best effort */ }
-    }
-    for (const entry of [...staged].reverse()) removeEmptyDirectories(entry.directory, entry.createdRoot);
-    throw error;
-  }
-}
 
 function failure(message, problems = []) {
   const lines = problems.map((problem) => `- ${problem.path || "(empty)"}: ${problem.error}`);

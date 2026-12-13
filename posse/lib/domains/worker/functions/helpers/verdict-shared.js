@@ -261,7 +261,10 @@ export function capVerdictForVerificationInfrastructure(verdict, testRun = null,
   if (!unavailableRuns.length) return verdict;
   return { ...verdict, verification_notes: [...new Set([
     ...(verdict?.verification_notes || []),
-    ...unavailableRuns.map((run) => `Verification unavailable (${run.reason || run.status})${run.paths?.length ? `: ${run.paths.join(", ")}` : ""}; the reviewer verdict is retained.`),
+    ...unavailableRuns.map((run) => (run === post && run.reason === "no_declared_tests" && changed?.status === "passed"
+      // The job declared no test command, but the tests it changed did run.
+      ? `No test command was declared for this job; the tests it changed passed${changed.paths?.length ? `: ${changed.paths.join(", ")}` : ""}.`
+      : `Verification unavailable (${run.reason || run.status})${run.paths?.length ? `: ${run.paths.join(", ")}` : ""}; the reviewer verdict is retained.`)),
   ])] };
 }
 

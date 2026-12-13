@@ -47,7 +47,8 @@ import {
 } from "../../functions/v2/ledger/scip-monikers.js";
 import { languageForPath } from "../../functions/v2/parse/language-buckets.js";
 import { ATLAS_PARSER_VERSION } from "../../functions/v2/parser/version.js";
-import { ATLAS_SOURCE_INDEX_POLICY_VERSION } from "../../functions/v2/parser/index-filters.js";
+import { isProcessAlive } from "../../../../shared/platform/functions/process-liveness.js";
+import { ATLAS_SOURCE_INDEX_POLICY_VERSION, repositoryIndexExclusions } from "../../functions/v2/parser/index-filters.js";
 import { sha256Hex } from "../../functions/v2/hash.js";
 import { inspectViewMaterialization, removeSqliteFile } from "../../functions/v2/view-health.js";
 
@@ -65,6 +66,27 @@ const GRAPH_DERIVED_SIGNATURE_META_KEY = "graph_derived_input_signature";
 const SCIP_VIEW_BINDING_VERSION = "scip-view-binding-v1-moniker-paths";
 const TREE_DERIVED_SIGNATURE_META_KEY = "tree_derived_input_signature";
 const TREE_COMPRESSION_SIGNATURE_META_KEY = "tree_compression_input_signature";
+
+// Only remove abandoned files created by temporaryViewBuildPath in the
+// destination directory. A live or unverifiable owner always wins.
+/** @param {string} outPath */
+export function pruneAbandonedViewBuilds(outPath) {
+  const dir = path.dirname(outPath);
+  const prefix = "." + path.basename(outPath) + ".";
+  let files;
+  try { files = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const file of files) {
+    if (!file.isFile() || !file.name.startsWith(prefix)) continue;
+    const owner = /^(\d+)\.[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\.building$/.exec(file.name.slice(prefix.length));
+    if (!owner || isProcessAlive(Number(owner[1])) !== false) continue;
+    const build = path.join(dir, file.name);
+    try {
+      const stat = fs.lstatSync(build);
+      if (!stat.isFile() || Date.now() - stat.mtimeMs < 24 * 60 * 60 * 1000) continue;
+      for (const candidate of [...sqliteSidecars(build), build]) fs.unlinkSync(candidate);
+    } catch { /* A racing cleanup or a busy file can wait for a later build. */ }
+  }
+}
 
 /** @param {string} outPath */
 function temporaryViewBuildPath(outPath) {
@@ -99,6 +121,7 @@ export function viewFingerprintForOptions(options = {}) {
     parser_contract: ATLAS_PARSER_VERSION,
     resolver_contract: ATLAS_RESOLVER_VERSION,
     source_index_policy: ATLAS_SOURCE_INDEX_POLICY_VERSION,
+    excluded_paths: repositoryIndexExclusions(options.repoRoot),
     scip_rows_spec: ATLAS_SCIP_ROWS_SPEC_VERSION,
     scip_view_binding: SCIP_VIEW_BINDING_VERSION,
     layer_merge: options.layerMerge === true,
@@ -152,6 +175,7 @@ export class ViewBuilder {
     const viewFingerprint = viewFingerprintForOptions(options);
 
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    pruneAbandonedViewBuilds(outPath);
     const buildPath = temporaryViewBuildPath(outPath);
     /** @type {ViewMeta | null} */
     let builtMeta = null;

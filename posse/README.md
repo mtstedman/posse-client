@@ -1007,6 +1007,45 @@ batch; web findings, reports, and nominated source snapshots have durable refs.
 The planner reconciles findings and carries supporting refs into its plan.
 There is no separate automatic synthesis pass across batches.
 
+## Indexed tests and generated files
+
+The native test worker warms Git-visible tests in a detached checkout at boot.
+It reuses passing results while their recorded inputs remain valid. The planner
+receives a one-line saved baseline summary only when the worker can verify a
+nonempty, fully passing inventory. The message covers indexed tests in that
+checkout. It does not waive verification of changes.
+
+Every development code task needs a writable scope. Attach existing test paths
+as `tests_to_run` on the implementation task. Adding or editing a regression
+test counts as implementation work. Use `inspect_file` on one JSON file to see
+its shape, then pass a `jsonPath` such as `items.0.name` to inspect a value.
+
+A development task can declare a tracked Node generator in `repo_command`.
+
+```json
+{"script":"scripts/build.mjs","inputs":["data","scripts/helpers.mjs"],"output":"src/generated.js"}
+```
+
+The operator approves the declaration at the plan gate. Include the output in
+the task's writable files. The developer calls `run_repo_command` with that
+exact output as `path`. The one-shot generator mode of `posse-guard` requires a
+`sandbox:methods` heartbeat grant. This is opt-in for existing and new keys.
+Boot probes execution after native artifact reconciliation. The planner sees
+availability and the developer receives the tool only for an approved job
+with an available sandbox.
+
+Linux uses Landlock, seccomp and resource limits from a systemd user manager.
+Windows uses a low-privilege AppContainer and a Job Object. macOS requires
+`sandbox-exec`. If the host cannot enforce the policy, generation is unavailable.
+
+The generator reads a private snapshot of the tracked
+script and declared inputs. Include every helper and data file, or declare
+their tracked directories. Computed imports must resolve inside that snapshot.
+Installed `node_modules` and test dependency traces do not grant access.
+The script must print one nonempty
+UTF-8 result of at most 4 MiB with `--stdout`. Only the harness writes the
+result, after rechecking approval and scope. There is no unsandboxed fallback.
+
 ## Repository Map
 
 - `orchestrator.js`: CLI entry point and command bootstrap.
@@ -1211,7 +1250,7 @@ existing tests require explicit scope, and another unfinished job's tests
 cannot be claimed. `tests_to_run` grants execution permission only. Test
 creation grants do not create empty placeholder files.
 
-The Rust `posse-test` worker discovers and runs test files. Its signed
+The Rust `posse-guard` worker discovers and runs test files. Its signed
 `test:methods` heartbeat is required for execution. If the worker or grant is
 missing, verification reports the problem. Node keeps the job scope, tool
 permissions, failure guidance and receipts. It cannot retry a file through a
@@ -1226,9 +1265,9 @@ The planner can name non-test checks with `verification_check_ids`. Its old
 `test_command` field cannot schedule a suite. Explicitly pinned task A/B
 commands and operator-approved operations have their own authorization paths.
 
-To run the native integration fixtures, build `posse-test` with
-`cargo build --locked -p posse-test` in the sibling `posse-bin` checkout.
-Set `POSSE_TEST_DEBUG_BINARY` to the absolute debug executable path when
+To run the native integration fixtures, build `posse-guard` with
+`cargo build --locked -p posse-guard` in the sibling `posse-bin` checkout.
+Set `POSSE_GUARD_DEBUG_BINARY` to the absolute debug executable path when
 using a separate task worktree. Fixtures sign short-lived pulses with an
 ephemeral development key and never require production credentials.
 
@@ -1810,6 +1849,23 @@ downloads show percentage, transferred bytes, throughput, and ETA while the
 native Remote client performs resumable transfer and SHA-256 verification.
 Verified bundles are stored below `~/.posse/artifacts/llm-models/`.
 
+## ATLAS repository exclusions
+
+Place `posse.atlas-exclude` at the repository root to exclude generated source
+from indexing. Use a regular UTF-8 file up to 64 KiB with one literal,
+case-sensitive repository-relative file or directory per line. A directory
+matches its descendants. Use forward slashes. A trailing slash is optional.
+Blank lines and lines starting with `#` are ignored. Globs are unsupported.
+
+```text
+# Generated sources
+vendor/generated/
+src/large-table.js
+```
+
+Exclusions affect the view fingerprint. Rebuild views after changing the policy.
+An indexing exclusion does not restrict file access.
+
 ## ATLAS SCIP Languages
 
 `atlas_scip_languages` controls which Posse-managed SCIP indexers are eligible
@@ -2254,12 +2310,49 @@ under `.posse/resources`.
 |------|---------|----------------|
 | `code` | Repo edits | Declared file scope |
 | `report` | Reports, summaries, exports | `artifacts/wi-{id}/` |
-| `content` | Assets and creative deliverables | `artifacts/wi-{id}/` |
+| `content` | Downloads including existing images, videos and creative deliverables | `artifacts/wi-{id}/` |
 | `image` | Generated images | `artifacts/wi-{id}/` |
 | `intake_processing` | Process user-provided inputs | `workspace/wi-{id}/`, `artifacts/wi-{id}/` |
 
 Promote jobs deterministically copy approved artifacts from
 `.posse/resources/artifacts` into repository paths.
+
+### Discovering Artificer tools
+
+On a grouped MCP session, call `image_tools`, `data_tools` or `video_tools`
+with `{}` to list the operations granted to this job. Pass just `operation` to
+inspect one schema. Supply `arguments` on the same group to run it. Older
+clients keep the flat tool list.
+
+For an exact existing image, use a `content` job and the data group's
+`download_file` operation with the source HTTPS URL and destination.
+Keep original artwork in a separate `image` job. A download preserves the
+source bytes and can complete without an image generation call.
+
+For example, a content job with a grant for new footage can call `video_tools`
+with the following input, using a path under its assigned output root.
+
+```json
+{
+  "operation": "generate_video",
+  "arguments": {
+    "prompt": "A sunrise over a still mountain lake, fixed camera",
+    "output_path": "artifacts/wi-42/sunrise.mp4"
+  }
+}
+```
+
+Generation uses the hosted Grok API through the native provider adapter and
+requires `XAI_API_KEY` and `ffprobe`. The default is a five-second 16:9 MP4 at
+480p. Each job can submit up to three paid requests. Request 1–15 seconds
+with `duration_seconds`. Use `needs_video_generation: false` to exclude the
+paid operation from a content job.
+
+Use `inspect_video` with a scoped `path` for metadata and add `frame_seconds`
+for a JPEG preview. Previews and `edit_video` require FFmpeg on PATH. Editing
+supports trimming, cropping, rotation, resizing, frame rate, quality, muting
+and MP4 or WebM output. Inspection and editing accept MP4, MOV, WebM, MKV
+and AVI inputs up to ten minutes and 256 MiB. These operations run locally.
 
 ## Git And Recovery
 

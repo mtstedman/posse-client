@@ -285,11 +285,36 @@ export class DisplayInputController {
   _submitChoice(choiceIndex) {
     if (!this._activeQ) return false;
     const choices = Array.isArray(this._activeQ.choices) ? this._activeQ.choices : [];
+    // The options after the plain choices open a text line for a note that
+    // goes with the choice: "replan with input" says what the replan is for.
+    const inputChoice = (this._activeQ.inputChoices || [])[choiceIndex - choices.length];
+    if (typeof inputChoice === "string" && inputChoice.trim()) {
+      this._activeQ.choiceInput = inputChoice.trim();
+      this._inputBuf = "";
+      return true;
+    }
     const choice = choices[choiceIndex];
     if (typeof choice !== "string" || !choice.trim()) return false;
     this._inputBuf = choice.trim();
     this._submitAnswer(choice.trim());
     return true;
+  }
+
+  // Enter on the note line sends "<choice>: <note>"; an empty note stays on
+  // the line, since the plain choice is its own option.
+  _submitChoiceInput() {
+    const q = this._activeQ;
+    const choice = q?.choiceInput;
+    const note = this._inputBuf.trim();
+    if (!choice || !note) return;
+    q.choiceInput = null;
+    this._inputBuf = `${choice}: ${note}`;
+    this._submitAnswer(choice);
+  }
+
+  _cancelChoiceInput() {
+    if (this._activeQ) this._activeQ.choiceInput = null;
+    this._inputBuf = "";
   }
 
   _skipQuestion() {
@@ -545,6 +570,13 @@ export class DisplayInputController {
     // ── Normal mode ──
     if (this._inputMode === "question") {
       const fixedChoices = Array.isArray(this._activeQ?.choices) ? this._activeQ.choices : [];
+      if (this._activeQ?.choiceInput) {
+        this._handleBufferedInputKeypress(str, key, {
+          onReturn: () => this._submitChoiceInput(),
+          onEscape: () => this._cancelChoiceInput(),
+        });
+        return;
+      }
       // A question may already be active when the operator switches views.
       // Honor Agent View's advertised answer hotkey before closed-choice
       // handling consumes the key as unsupported free-form input.

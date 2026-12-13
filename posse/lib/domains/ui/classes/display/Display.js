@@ -1230,6 +1230,7 @@ export class Display {
 
   askQuestions(jobId, questions, context, workItemId = null, {
     choices = [],
+    inputChoices = [],
     escapeAnswer = null,
     escapeLabel = null,
     promptIdentity = null,
@@ -1249,6 +1250,11 @@ export class Display {
         questions,
         context,
         choices: Array.isArray(choices) ? choices : [],
+        // Choices the operator may also send with a typed note; each gets a
+        // second numbered option that opens a text line (input-controller.js).
+        inputChoices: (Array.isArray(inputChoices) ? inputChoices : [])
+          .filter((choice) => Array.isArray(choices) && choices.includes(choice)),
+        choiceInput: null,
         promptIdentity: promptIdentity && typeof promptIdentity === "object"
           ? promptIdentity
           : null,
@@ -1739,6 +1745,14 @@ export class Display {
 
   _submitChoice(...args) {
     return this._inputController._submitChoice.call(this, ...args);
+  }
+
+  _submitChoiceInput(...args) {
+    return this._inputController._submitChoiceInput.call(this, ...args);
+  }
+
+  _cancelChoiceInput(...args) {
+    return this._inputController._cancelChoiceInput.call(this, ...args);
   }
 
   _skipQuestion(...args) {

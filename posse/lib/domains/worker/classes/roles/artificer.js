@@ -246,7 +246,7 @@ export class ArtificerRole extends BaseRole {
         ? `EXPECTED FILES: ${payload.files_to_create.join(", ")}`
         : null,
       needsImageGeneration
-        ? "REAL IMAGE GENERATION REQUIRED: Call generate_image for the requested visual output. Do not hand-author SVG or substitute text/vector markup."
+        ? "Use the named source for requested downloads. For original raster artwork use the generate_image operation via the image group when available; do not hand-author SVG or substitute text/vector markup. Preserve the requested file set and validate the outputs."
         : null,
       nativeWebFormatGuidance,
       inputRoots.length > 0 ? `INPUT ROOTS (read-only): ${inputRoots.join(", ")}` : null,

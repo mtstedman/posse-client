@@ -15,7 +15,7 @@ import { beginToolInvocation, recordObservation, isResearchInfrastructureFailure
 import { RESEARCH_CITATION_FETCH_GATE_ENABLED, RESEARCH_SYNTHESIS_CURTAIN_CALL_REMAINING_STEPS, RESEARCH_SYNTHESIS_MAX_EXPLORATION_STEPS, RESEARCH_SYNTHESIS_MIN_EXPLORATION_STEPS, RESEARCH_SYNTHESIS_STALE_EXPLORATION_STEPS, buildResearchWorkBudgetExhaustedText, buildResearchWorkBudgetRemainingText, buildResearchCitationFetchGateText, buildResearchCurtainCallText, buildResearchEarlyFetchBatchingText, buildResearchFinalFetchBatchText, buildResearchFinalSlotLimitText, buildResearchSynthesisRequiredText, isResearchAtlasCitationFetchAction, isResearchAtlasExplorationAction, researchSynthesisDecision, researchSynthesisExplorationCeiling, validateResearchWorkBudgetCalls } from "../../../domains/integrations/functions/deterministic-mcp/research-synthesis.js";
 import { resolveAtlasResearchRuntimeGuidance, resolveResearchBudgetVisibility, resolveResearchSynthesisPolicySnapshot } from "../../../domains/integrations/functions/deterministic-mcp/gate-settings.js";
 import { omitAtlasCacheMetadata } from "../functions/atlas-agent-result.js";
-import { listHashRefTraversalsForContext } from "../../../domains/queue/functions/hash-refs.js";
+import { listHashRefTraversalsForContext, materializeHashRefEvidenceForContext } from "../../../domains/queue/functions/hash-refs.js";
 import { atlasDescriptorSchemaForAction } from "../../../domains/atlas/functions/v2/contracts/tool-schemas.js";
 import { describeWithAgentSelectors } from "../../../domains/atlas/functions/v2/contracts/unified-selectors.js";
 import { hashRefToolContext, capString, cloneJson, gatewayGateBindingKey, mcpToolErrorPayload, ownerErrorSummary, toolsListCount, jsonlParseBuffer } from "../functions/mcp-owner-session-support.js";
@@ -1474,6 +1474,17 @@ export class PersistentMcpOwner {
     return { sessionId: id, ...this.endpoint() };
   }
 
+  // The automation owner authorizes a Custom Tools call from the repository
+  // job in the token. An agent-owned session's own token is its lifetime
+  // contract, which names no job; the job it is attached to is in bootConfig.
+  _customToolsToken(session) {
+    if (!session?.agentOwned || !session.bootConfig?.jobId) return session?.token;
+    return mintMcpOAuthTokenForBootConfig(session.bootConfig, {
+      expiresInSeconds: Math.ceil(CUSTOM_TOOLS_AGENT_REQUEST_TIMEOUT_MS / 1000) + 30,
+      jti: `custom-tools-${crypto.randomUUID()}`,
+    });
+  }
+
   _rotateAgentSessionToken(session, now = Date.now()) {
     if (!session?.agentOwned) return null;
     const signedBootConfig = bootConfigFromMcpOAuthClaims(session.claims);
@@ -2430,7 +2441,7 @@ export class PersistentMcpOwner {
           let result;
           try {
             const payload = await new AutomationOwnerClient({
-              token: session.token,
+              token: this._customToolsToken(session),
               timeoutMs: CUSTOM_TOOLS_AGENT_REQUEST_TIMEOUT_MS,
             }).request("tool", toolArgs);
             result = { content: [{ type: "text", text: JSON.stringify(payload) }], isError: false };
@@ -2469,11 +2480,6 @@ export class PersistentMcpOwner {
               )) });
             return;
           }
-          // Asking for review is the agent moving on from the file it edited
-          // last, with its session still open. Refresh that file while the
-          // declared tests run, or the reviewer's handoff waits out the
-          // refresh on its first ATLAS call.
-          void flushSharedAtlasToolExecutorDeferredRefreshes({ sessionId: session?.id || id });
           // Runs the declared tests and a reviewer child of this agent call;
           // the owner's progress heartbeat holds the transport open meanwhile.
           const startedAt = Date.now();
@@ -2484,6 +2490,7 @@ export class PersistentMcpOwner {
           let isError = false;
           let reviewResult = null;
           try {
+            await getSharedAtlasToolExecutor().refreshBeforeReview({ workItemId: boot.workItemId, cwd: boot.cwd });
             const result = await executeFinalReview(toolArgs, {
               context: { agentCallId: session?.bootConfig?.agentCallId },
               signal: requestAbort.signal,
@@ -3067,14 +3074,31 @@ export class PersistentMcpOwner {
     const text = (Array.isArray(result?.content) ? result.content : [])
       .filter((part) => part?.type === "text" && typeof part.text === "string")
       .map((part) => part.text).join("\n");
-    // One command per call is what coverage can attribute: a search row names
-    // its own file, and a numbered read is the one file its command names.
+    // A batch is attributable only through an issued, intact file window.
+    // A prompt-like string or numbered row in the file is never a boundary.
     const calls = commandToolCalls(toolArgs);
     const call = calls.length === 1 ? calls[0] : null;
     const search = call?.kind === "search";
     const hunks = search
       ? ripgrepRowCoverageHunks(text)
       : (call?.kind === "read" && call.whole ? numberedReadCoverageHunks(text, { path: call.path }) : []);
+    if (calls.length > 1) {
+      const context = hashRefToolContext(session);
+      const paths = new Set(calls.filter(item => item.kind === "read" && item.whole).map(item => item.path));
+      const refs = new Set();
+      for (const match of text.matchAll(/\n\n\[evidence_ref (#[a-z0-9]{4,12})\]/gu)) {
+        if (refs.size >= calls.length) break;
+        if (refs.has(match[1])) continue;
+        refs.add(match[1]);
+        const evidence = materializeHashRefEvidenceForContext(context, match[1]);
+        const entry = evidence?.ok ? evidence.entry : null;
+        const window = entry?.metadata?.source_windows?.[0];
+        const file = window?.path ?? window?.repo_rel_path;
+        if (!paths.has(file) || !entry?.payload_text || entry.metadata.tool !== "read"
+            || !text.slice(0, match.index).endsWith(entry.payload_text)) continue;
+        hunks.push(...numberedReadCoverageHunks(entry.payload_text, { path: file }));
+      }
+    }
     if (hunks.length === 0) return null;
     tool = search ? "search" : "read";
     const owner = sourceCoverageOwnerForSession(session, boot);
@@ -4513,7 +4537,7 @@ export class PersistentMcpOwner {
       ...refreshTelemetryContext,
       outcome: scheduled ? (scheduled.ok === false ? "tool_error" : "ok") : "skipped",
       tool_name: requested.name,
-      path: typeof toolArgs?.path === "string" ? capString(toolArgs.path, 240) : null,
+      trigger_path: typeof toolArgs?.path === "string" ? capString(toolArgs.path, 240) : null,
       duration_ms: Date.now() - startedAt,
       scheduled: !!scheduled,
       detail: scheduled ? {

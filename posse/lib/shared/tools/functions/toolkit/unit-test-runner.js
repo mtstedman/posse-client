@@ -7,7 +7,7 @@ import { protectedMutablePathReason, isSensitiveEnvRepoPath } from "../../../../
 
 /**
  * The scoped files a job may ask to run. This authorizes paths only. Which of
- * them are tests is decided by posse-test.
+ * them are tests is decided by posse-guard.
  */
 export function declaredUnitTestPaths(scope = {}) {
   return [...new Set([...(scope.modifyFiles || []), ...(scope.createFiles || [])]
@@ -25,7 +25,7 @@ export function discoverUnitTestCapability({ projectDir, scipAvailable = true, d
   if (!root || !fs.existsSync(root) || !scipAvailable) {
     return Object.freeze({ available: false, reason: !scipAvailable ? "scip_unavailable" : "project_unavailable", files: [], languages: [] });
   }
-  // `declared` in the answer names the scoped files posse-test would accept
+  // `declared` in the answer names the scoped files posse-guard would accept
   // as tests once they exist.
   const native = testRunner.sync("capability", root,
     declaredScope ? { declared_paths: declaredUnitTestPaths(declaredScope) } : {});
@@ -34,7 +34,7 @@ export function discoverUnitTestCapability({ projectDir, scipAvailable = true, d
 }
 
 /**
- * Node authorizes the requested path. Only posse-test chooses a runner.
+ * Node authorizes the requested path. Only posse-guard chooses a runner.
  */
 function permittedPath(projectDir, requestedPath, capability = null, options = {}) {
   const root = path.resolve(String(projectDir || ""));

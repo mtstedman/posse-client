@@ -7,6 +7,7 @@ import { TERMINAL_JOB_STATUSES } from "../../../catalog/job.js";
 import {
   humanGateStateAllowsAnswer,
   humanInputChoicesForPayload,
+  humanGateActionAcceptsFeedback,
   MERGE_FAILURE_RECOVERY_REVIEW_TYPE,
   MERGE_VERIFICATION_REVIEW_TYPE,
   tryHumanGateNameForPayload,
@@ -502,6 +503,9 @@ export class RunDisplayActions {
       const payload = parseJobPayload(gate);
       const workItem = this.getWorkItem?.(gate.work_item_id);
       const choices = humanGateChoices(payload);
+      // A replan can carry the operator's account of what went wrong.
+      const inputChoices = choices.filter((choice) => choice === "replan"
+        && humanGateActionAcceptsFeedback(tryHumanGateNameForPayload(payload), choice));
       const payloadQuestions = Array.isArray(payload.questions)
         ? payload.questions.map((question) => String(question || "").trim()).filter(Boolean)
         : [];
@@ -573,6 +577,7 @@ export class RunDisplayActions {
           gate.work_item_id,
           {
             choices,
+            inputChoices,
             promptIdentity: {
               work_item_id: gate.work_item_id ?? null,
               original_job_id: gateContract?.original_job_id
@@ -597,7 +602,10 @@ export class RunDisplayActions {
       }).then(async (answers) => {
         if (!promptPresented) return null;
         answerSubmitted = true;
-        const answer = firstPromptAnswer(answers);
+        const typed = firstPromptAnswer(answers);
+        const noted = inputChoices.find((choice) => typed.startsWith(`${choice}: `));
+        const answer = noted || typed;
+        const feedback = noted ? typed.slice(noted.length + 2).trim() : "";
         const action = choices.find((choice) => choice === answer)
           || choices.find((choice) => choice.toLowerCase() === answer.toLowerCase());
         const freshGate = this.getJob?.(gate.id);
@@ -616,6 +624,7 @@ export class RunDisplayActions {
           question_id: `gate:${gate.id}:0`,
           question_generation: generation,
           choice_id: action,
+          ...(feedback ? { feedback } : {}),
           source: "tui",
           author: "operator",
         }, {
@@ -631,7 +640,7 @@ export class RunDisplayActions {
           return result;
         }
         this.humanGatePromptSuppressions.delete(gate.id);
-        this.display.addEvent?.(`${this.C.green}Gate #${gate.id} resolved with ${action}.${this.C.reset}`);
+        this.display.addEvent?.(`${this.C.green}Gate #${gate.id} resolved with ${action}${feedback ? " and your input" : ""}.${this.C.reset}`);
         this.refreshWorkItemStatus?.(gate.work_item_id);
         this.refreshDisplaySnapshotsForQueue();
         return result;

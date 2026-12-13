@@ -1,4 +1,6 @@
 // @ts-check
+import fs from "node:fs";
+import path from "node:path";
 //
 // Filters applied before the parser sees a file. The goal is to keep
 // minified, bundled, or otherwise garbage-symbol-dense files out of the
@@ -33,7 +35,7 @@ const GENERATED_GOLDEN_SOURCE_PATHS = [
 // Folded into the view build fingerprint so an installation that gains a new
 // source-artifact policy cannot keep serving an exact-OID view built under the
 // previous inclusion rules.
-export const ATLAS_SOURCE_INDEX_POLICY_VERSION = "source-index-v2-generated-golden";
+export const ATLAS_SOURCE_INDEX_POLICY_VERSION = "source-index-v3-repository-exclusions";
 
 /**
  * True when a tracked, source-extension file is actually checked-in generated
@@ -154,4 +156,27 @@ export const MAX_PARSE_FILE_BYTES = 16 * 1024 * 1024;
  */
 export function isOversizedForParsing(byteSize) {
   return Number.isFinite(Number(byteSize)) && Number(byteSize) > MAX_PARSE_FILE_BYTES;
+}
+
+// Literal, repository-relative files or subtrees. A trailing slash is optional.
+// Keep the grammar identical to atlas_core's SCIP sanitizer.
+/** @param {string | null | undefined} root */
+export function repositoryIndexExclusions(root) {
+  if (!root) return [];
+  const file = path.join(root, "posse.atlas-exclude");
+  try {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.size > 65536) return [];
+    const lines = fs.readFileSync(file, "utf8").split("\n").map(line => line.trim().replace(/\/+$/, ""));
+    return [...new Set(lines.filter(line => line && !line.startsWith("#")
+      && !/[\\*?\0]/.test(line) && line.split("/").every(part => part && part !== "." && part !== "..")))].sort();
+  } catch (error) {
+    if (/** @type {NodeJS.ErrnoException} */ (error).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+/** @param {string} file @param {string[]} exclusions */
+export function excludedFromSourceIndex(file, exclusions) {
+  return isGeneratedSourceArtifactPath(file) || exclusions.some(prefix => file === prefix || file.startsWith(prefix + "/"));
 }

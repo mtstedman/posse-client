@@ -1268,6 +1268,7 @@ export async function setUpWorktreeForJobAsync(worker, job, leaseToken, { signal
     if (isAtlasV2EmissionEnabled() && !job._waitingLaneActivated && !job._subRepository) {
       emitAtlasV2DevLeased({
         payload: {
+          ...(job._atlasLeaseGeneration ? { lease_generation: job._atlasLeaseGeneration } : {}),
           wi_id: Number(wi.id),
           branch: String(branchName || ""),
           worktree_path: String(wtPath || ""),

@@ -613,6 +613,10 @@ export function emitAtlasPipelineEvent({
       trigger_event: eventType,
     };
     if (purpose === "wi") {
+      if (eventType === ATLAS_EVENTS.DEV_LEASED) {
+        const generation = /** @type {DevLeasedPayload} */ (payload).lease_generation;
+        if (generation && /^[a-f0-9]{64}$/.test(generation)) constructed.lease_generation = generation;
+      }
       if (eventType === ATLAS_EVENTS.DEV_COMMITTED) {
         constructed.worktree_path = /** @type {any} */ (payload).worktree_path;
         constructed.commit_sha = /** @type {any} */ (payload).commit_sha;
@@ -698,6 +702,18 @@ export function emitAtlasPipelineEvent({
       );
       eventId = Number(eventInfo.lastInsertRowid);
       if (!enqueueWarmJob) return;
+      // Exact payload comparison excludes path work, combined triggers,
+      // changed source generations and other publication destinations.
+      if (eventType === ATLAS_EVENTS.DEV_LEASED && queuedWarmPayload?.lease_generation
+          && !queuedWarmPayload.paths && !warmJobPayload && workItemId != null) {
+        const running = db.prepare(`SELECT id FROM jobs WHERE job_type = ? AND work_item_id = ?
+          AND status = 'running' AND payload_json = ? LIMIT 1`).get(ATLAS_WARM_JOB_TYPE, workItemId, warmPayloadJson);
+        if (running) {
+          warmJobId = Number(running.id);
+          coalesced = true;
+          return;
+        }
+      }
       const existingWarm = findCoalescableQueuedWarm(db, queuedWarmPayload);
       if (existingWarm) {
         const mergedPayload = mergeWarmPayload(existingWarm.payload, queuedWarmPayload);

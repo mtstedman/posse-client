@@ -26,6 +26,7 @@ import {
   ATLAS_VECTOR_NATIVE_ROUTE,
   GIT_MUTATE_ROUTE,
   GIT_READ_ROUTE,
+  TEST_NATIVE_ROUTE,
   NATIVE_DAEMON_PROTOCOL,
   NATIVE_HEARTBEAT_FAILURE_DIAGNOSTIC_KIND,
   NATIVE_PULSE_COLD_DIAGNOSTIC_KIND,
@@ -467,6 +468,8 @@ export class NativeBinary {
     // Worker-routed git methods are the read-only set; mutating calls thread
     // `git:mutate` explicitly from the invoke boundary.
     if (this.name === "git") return [GIT_READ_ROUTE];
+    // Only tests use the Guard worker. Generators request their own one-shot grant.
+    if (this.name === "guard") return [TEST_NATIVE_ROUTE];
     return [`${this.name}:methods`];
   }
 

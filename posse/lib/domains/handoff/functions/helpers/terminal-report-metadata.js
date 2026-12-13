@@ -1,3 +1,4 @@
+import { normalizeRepoCommand } from "../../../planning/functions/repo-command.js";
 import { exactKeys, plainObject, fail } from "./report-schema.js";
 import { AGENT_HANDOFF_PLANNER_METADATA_ENUMS, AGENT_HANDOFF_PLANNER_REPORT_METADATA_KEYS, AGENT_HANDOFF_PROFILES, AGENT_HANDOFF_RESEARCH_EVIDENCE_VALUES, AGENT_HANDOFF_RESEARCH_QUESTION_CATEGORIES, AGENT_HANDOFF_RESEARCH_USEFULNESS_VALUES, AGENT_HANDOFF_SCOPE_CONFIDENCE_VALUES } from "../../../../catalog/handoff.js";
 import { detectSensitiveAgentHandoffText } from "../agent-handoff-boundaries.js";
@@ -226,6 +227,10 @@ export function normalizePlannerReportMetadata(report, label, profile) {
   // either, since the task would then run without the check it named.
   if (report.test_command != null) out.test_command = boundedString(report.test_command, `${label}.test_command`, 1000, { exact: true });
   if (report.verification_check_ids != null) out.verification_check_ids = stringArray(report.verification_check_ids, `${label}.verification_check_ids`, 128, 80, { exact: true });
+  if (report.repo_command != null) {
+    try { out.repo_command = normalizeRepoCommand(report.repo_command); }
+    catch (error) { fail("AGENT_HANDOFF_SCHEMA_INVALID", error.message); }
+  }
   if (report.tests_to_run != null) out.tests_to_run = stringArray(report.tests_to_run, `${label}.tests_to_run`, 24, 500, { exact: true });
   if (report.write_tests != null) {
     if (typeof report.write_tests !== "boolean") fail("AGENT_HANDOFF_SCHEMA_INVALID", `${label}.write_tests must be a boolean`);

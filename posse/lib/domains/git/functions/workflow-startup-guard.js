@@ -32,7 +32,7 @@ import {
 } from "./worktree.js";
 import { readMergeInProgressMarker, recoverInterruptedSquash, temporaryMergeWorktrees } from "./merge-interrupted-squash.js";
 import { GIT_WORKFLOW_TASK_TIMEOUT_MS } from "./workflow-context.js";
-import { firstGitLine } from "./workflow-git-utils.js";
+import { firstGitLine, startupGitErrorDetail } from "./workflow-git-utils.js";
 import { inspectPreparedWorktreeLockedAsync } from "./prepared-worktree-recovery.js";
 import { gitTopLevelAsync } from "./worktree-path.js";
 import { reconcileSharedTrunkOperations } from "./shared-trunk.js";
@@ -723,12 +723,13 @@ export function createStartupDirtyGuardHelpers(context) {
   // commit policy would embed a clone as a gitlink.
   const notSubRepositoryState = (line) => !isSubRepositoryStatePorcelainLine(projectDir, line, projectRelativePorcelainPath);
 
+  // Preserve both porcelain status columns until staging. " M" needs an
+  // index update, while "M " is already staged.
   function startupDirtyLines() {
     const status = gitStatusPorcelainStartup(projectDir);
     return status
       .split("\n")
       .filter(notSubRepositoryState)
-      .map((line) => line.trim())
       .filter(Boolean)
       .filter((line) => !isRuntimePorcelainLine(line, projectDir));
   }
@@ -739,7 +740,6 @@ export function createStartupDirtyGuardHelpers(context) {
     const lines = status
       .split("\n")
       .filter(notSubRepositoryState)
-      .map((line) => line.trim())
       .filter(Boolean);
     const out = [];
     for (const line of lines) {
@@ -804,7 +804,8 @@ export function createStartupDirtyGuardHelpers(context) {
     ].filter(Boolean).join("\n");
   }
 
-  function dirtyTreeBlockedResult({ reason, dirtyLines, policy }) {
+  function dirtyTreeBlockedResult({ reason, dirtyLines: statusLines, policy }) {
+    const dirtyLines = statusLines.map((line) => line.trim());
     const hasConflicts = dirtyLines.some(isUnmergedPorcelainLine);
     const hasTrackedRuntimePath = dirtyLines.some((line) =>
       isPosseRuntimePath(projectRelativePorcelainPath(porcelainPath(line)))
@@ -824,36 +825,37 @@ export function createStartupDirtyGuardHelpers(context) {
     };
   }
 
-  function stageDirtyLines(dirtyLines) {
-    const paths = [];
-    const seen = new Set();
+  function* startupAddCommands(dirtyLines) {
+    // Explicit add -A can reject a tracked file's ignored parent even after
+    // updating the index. Use -u for tracked edits and deletions, and only
+    // add new paths reported by Git after our runtime and sub-repo filters.
+    const tracked = new Set();
+    const untracked = new Set();
     for (const line of dirtyLines) {
+      if (line[1] === " ") continue; // Index-only, including staged deletions.
+      const paths = line.startsWith("??") ? untracked : tracked;
       for (const filePath of porcelainPathsForGitAdd(line)) {
-        if (!filePath || seen.has(filePath)) continue;
-        seen.add(filePath);
-        paths.push(filePath);
+        paths.add(filePath);
       }
     }
-    for (let index = 0; index < paths.length; index += 100) {
-      gitExec(["add", "-A", "--", ...paths.slice(index, index + 100)], projectDir, { timeoutMs: GIT_OPERATION_TIMEOUT_MS });
+    for (const [mode, paths] of [["-u", [...tracked]], ["-A", [...untracked]]]) {
+      for (let index = 0; index < paths.length; index += 100) {
+        yield ["add", mode, "--", ...paths.slice(index, index + 100)];
+      }
+    }
+  }
+
+  function stageDirtyLines(dirtyLines) {
+    for (const args of startupAddCommands(dirtyLines)) {
+      gitExec(args, projectDir, { timeoutMs: GIT_OPERATION_TIMEOUT_MS });
     }
   }
 
   async function stageDirtyLinesAsync(dirtyLines, { signal = null } = {}) {
     throwIfAborted(signal);
-    const paths = [];
-    const seen = new Set();
-    for (const line of dirtyLines) {
+    for (const args of startupAddCommands(dirtyLines)) {
       throwIfAborted(signal);
-      for (const filePath of porcelainPathsForGitAdd(line)) {
-        if (!filePath || seen.has(filePath)) continue;
-        seen.add(filePath);
-        paths.push(filePath);
-      }
-    }
-    for (let index = 0; index < paths.length; index += 100) {
-      throwIfAborted(signal);
-      await gitExecAsync(["add", "-A", "--", ...paths.slice(index, index + 100)], projectDir, { timeoutMs: GIT_OPERATION_TIMEOUT_MS, signal });
+      await gitExecAsync(args, projectDir, { timeoutMs: GIT_OPERATION_TIMEOUT_MS, signal });
     }
   }
 
@@ -912,7 +914,7 @@ export function createStartupDirtyGuardHelpers(context) {
       emitPhase("committing startup work");
       gitExec(["commit", "-m", String(message || "chore: preserve startup work before posse boot")], projectDir, { timeoutMs: GIT_OPERATION_TIMEOUT_MS });
     } catch (err) {
-      const detail = firstGitLine(err);
+      const detail = startupGitErrorDetail(err);
       return {
         ...dirtyTreeBlockedResult({ reason, dirtyLines, policy: mode }),
         message: `Could not commit startup work: ${detail}`,
@@ -1025,7 +1027,7 @@ export function createStartupDirtyGuardHelpers(context) {
       await gitExecAsync(["commit", "-m", String(message || "chore: preserve startup work before posse boot")], projectDir, { timeoutMs: GIT_OPERATION_TIMEOUT_MS, signal });
     } catch (err) {
       if (isAbortError(err)) throw err;
-      const detail = firstGitLine(err);
+      const detail = startupGitErrorDetail(err);
       return {
         ...dirtyTreeBlockedResult({ reason, dirtyLines, policy: mode }),
         message: `Could not commit startup work: ${detail}`,

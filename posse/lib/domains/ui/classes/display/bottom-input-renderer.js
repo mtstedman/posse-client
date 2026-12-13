@@ -74,9 +74,9 @@ function buildQuestionContextDisplayLines(context, width, maxLines = 6) {
   return lines;
 }
 
-function buildQuestionChoiceDisplayLine(choices, width) {
+function buildQuestionChoiceDisplayLine(choices, width, inputChoices = []) {
   if (!Array.isArray(choices) || choices.length === 0) return null;
-  const normalized = choices
+  const normalized = [...choices, ...inputChoices.map((choice) => `${choice} with input`)]
     .slice(0, 9)
     .map((choice) => _sanitizeDisplayLine(String(choice || "")).trim())
     .filter(Boolean);
@@ -302,7 +302,7 @@ export class DisplayBottomInputRenderer {
       // the input line below a short terminal (gate #230: row 28 of 24).
       const bodyBudget = Math.max(1, maxRows - 2 - (hasChoices ? 1 : 3));
       const maxQuestionBodyLines = Math.min(Math.max(6, Math.min(14, this.rows - 10)), bodyBudget);
-      const choiceLine = buildQuestionChoiceDisplayLine(q.choices, qLineW);
+      const choiceLine = buildQuestionChoiceDisplayLine(q.choices, qLineW, q.inputChoices || []);
       const choiceLines = choiceLine ? [choiceLine] : [];
 
       lines.push("");
@@ -350,13 +350,23 @@ export class DisplayBottomInputRenderer {
       lines.push(...bodyLines);
 
       lines.push("");
+      if (hasChoices && q.choiceInput) {
+        const cursor = this._spinIdx % 2 === 0 ? "\u2588" : "\u258c";
+        const label = ` ${C.green}${C.bold}${q.choiceInput}:${C.reset} `;
+        const maxBuf = Math.max(1, width - q.choiceInput.length - 6);
+        const displayBuf = this._inputBuf.length > maxBuf
+          ? "\u2026" + this._inputBuf.slice(-(maxBuf - 1))
+          : this._inputBuf;
+        lines.push(`${label}${displayBuf}${cursor}  ${C.dim}[Enter] send  [Esc] back to the options${C.reset}`);
+        return lines;
+      }
       if (hasChoices) {
         // A verdict on code advertises the diff it judges (input-controller.js).
         const diffOpen = this._gateReviewDiffView?.questionId === q.id;
         const diffHint = q.reviewDiff
           ? `  ${C.magenta}${C.bold}[d]${C.reset} ${C.dim}${diffOpen ? "close the diff (Esc)" : "view the diff under review"}${C.reset}`
           : "";
-        lines.push(` ${C.green}${C.bold}Choose one option with [1-${Math.min(q.choices.length, 9)}].${C.reset} ${C.dim}Free-form text is not accepted.${C.reset}${diffHint}`);
+        lines.push(` ${C.green}${C.bold}Choose one option with [1-${Math.min(q.choices.length + (q.inputChoices || []).length, 9)}].${C.reset} ${C.dim}${(q.inputChoices || []).length > 0 ? "\"with input\" lets you type what to change." : "Free-form text is not accepted."}${C.reset}${diffHint}`);
         return lines;
       }
       const cursor = this._spinIdx % 2 === 0 ? "\u2588" : "\u258c";

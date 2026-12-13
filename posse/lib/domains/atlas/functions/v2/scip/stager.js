@@ -21,7 +21,7 @@ import { sha256Hex } from "../hash.js";
 import { isCanonicalRepoPath } from "../paths.js";
 import {
   inspectSampleForMinified,
-  isGeneratedSourceArtifactPath,
+  excludedFromSourceIndex, repositoryIndexExclusions,
   isLikelyMinifiedPath,
   MINIFIED_SAMPLE_BYTES,
   shouldInspectSourceForMinification,
@@ -458,6 +458,7 @@ export async function buildScipBatchManifest({
   maxSourceBytes = DEFAULT_SCIP_BATCH_MAX_SOURCE_BYTES,
 }) {
   const root = path.resolve(String(repoRoot || process.cwd()));
+  const exclusions = repositoryIndexExclusions(root);
   const fileLimit = positiveBatchLimit(maxFiles, DEFAULT_SCIP_BATCH_MAX_FILES);
   const byteLimit = positiveBatchLimit(maxSourceBytes, DEFAULT_SCIP_BATCH_MAX_SOURCE_BYTES);
   const orderedPaths = uniqueBytewiseRepoPaths(paths);
@@ -477,7 +478,7 @@ export async function buildScipBatchManifest({
       unavailable.push({ repo_rel_path: repoRelPath, reason: "path_not_canonical" });
       continue;
     }
-    if (isGeneratedSourceArtifactPath(repoRelPath)) {
+    if (excludedFromSourceIndex(repoRelPath, exclusions)) {
       unavailable.push({ repo_rel_path: repoRelPath, reason: "generated_artifact_skip" });
       continue;
     }

@@ -1,4 +1,5 @@
 // @ts-check
+import { ARTIFICER_TOOL_NAMES } from "../tools/artificer.js";
 import { readonlySet } from "../readonly-collections.js";
 
 import { INTERNAL_ATLAS_SURFACE_ACTIONS } from "../internal-tools.js";
@@ -93,11 +94,11 @@ export const TOOL_ROLE_LIBRARY = Object.freeze({
       // provider: edit_file creates each one (empty find, whole content as
       // replace). write_file remains registered for artificer output but is
       // not issued on this surface.
-      write: ["ack_operator_feedback", "read", "search", "git_history", "inspect_file", "request_scope", "edit_file", "move_file", "make_dir", "prune_artifact_output", "read_image_metadata", "validate_artifact_output", "extract_image_text", "run_unit_test", "project_db_query", "inspect_environment", "install_dependencies", "setup_database"],
+      write: ["ack_operator_feedback", "read", "search", "git_history", "inspect_file", "hash_file", "request_scope", "run_repo_command", "edit_file", "move_file", "make_dir", "prune_artifact_output", "read_image_metadata", "validate_artifact_output", "extract_image_text", "run_unit_test", "project_db_query", "inspect_environment", "install_dependencies", "setup_database"],
     }),
     artificer: Object.freeze({
       read: ["ack_operator_feedback"],
-      write: ["ack_operator_feedback", "read", "search", "git_history", "inspect_file", "hash_file", "write_file", "edit_file", "move_file", "make_dir", "prune_artifact_output", "read_image_metadata", "validate_artifact_output", "clean_image", "compose_sprite_sheet", "extract_image_text", "download_file", "bash"],
+      write: ["ack_operator_feedback", "read", "search", "git_history", "inspect_file", "hash_file", "write_file", "edit_file", "move_file", "make_dir", "prune_artifact_output", "read_image_metadata", "validate_artifact_output", "clean_image", "compose_sprite_sheet", "extract_image_text", "download_file", "bash", ...ARTIFICER_TOOL_NAMES],
       imageGeneration: ["generate_image"],
     }),
     // Assessor carries project_db_query on the READ lane so it can verify the
@@ -137,7 +138,7 @@ export const TOOL_ROLE_LIBRARY = Object.freeze({
   }),
   deterministicMcp: Object.freeze({
     read: Object.freeze(["ack_operator_feedback", "read", "search", "git_history", "inspect_file", "hash_file"]),
-    write: Object.freeze(["request_scope", "write_file", "edit_file", "move_file", "make_dir", "prune_artifact_output"]),
+    write: Object.freeze(["run_repo_command", "request_scope", "write_file", "edit_file", "move_file", "make_dir", "prune_artifact_output"]),
     // Read-only image inspection (dev/artificer/assessor). clean_image and
     // compose_sprite_sheet are mutations gated to artificer separately — keep
     // them out of this set.

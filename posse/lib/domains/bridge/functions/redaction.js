@@ -75,7 +75,7 @@ function keySegments(key) {
   return canonical.split("_").filter(Boolean);
 }
 
-function isSensitiveKey(key) {
+export function isSensitiveKey(key) {
   const normalized = String(key || "").trim().toLowerCase();
   const canonical = canonicalKey(key);
   if (!normalized || SAFE_TOKEN_KEYS.has(normalized) || SAFE_TOKEN_KEYS.has(canonical)) return false;

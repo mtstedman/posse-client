@@ -83,7 +83,7 @@ export function atlasWarmWalkEntryDisposition(entry) {
  *
  * @param {string} repoRoot
  * @param {(filename: string, relPath: string) => boolean} accept
- * @param {{ maxPaths?: number, onExcluded?: (skip: { repo_rel_path: string, reason: string, message: string }) => void }} [opts]
+ * @param {{ maxPaths?: number, onProgress?: (current: number, total: number) => Promise<void>, onExcluded?: (skip: { repo_rel_path: string, reason: string, message: string }) => void }} [opts]
  * @returns {Promise<string[]>}
  */
 export async function walkRepoFilesAsync(repoRoot, accept, opts = {}) {
@@ -113,7 +113,14 @@ export async function walkRepoFilesAsync(repoRoot, accept, opts = {}) {
     );
     const paths = Buffer.from(manifest || "").toString("utf8").split("\0").filter(Boolean)
       .sort((left, right) => Buffer.compare(Buffer.from(left, "utf8"), Buffer.from(right, "utf8")));
+    let visited = 0;
+    let lastProgress = 0;
     for (const relPath of paths) {
+      if (opts.onProgress && (visited === 0 || Date.now() - lastProgress >= 250)) {
+        lastProgress = Date.now();
+        await opts.onProgress(visited, paths.length);
+      }
+      visited++;
       if (out.length >= maxPaths) break;
       const filename = path.posix.basename(relPath);
       if (!accept(filename, relPath)) continue;
@@ -134,6 +141,7 @@ export async function walkRepoFilesAsync(repoRoot, accept, opts = {}) {
       if (!disposition.indexable) continue;
       out.push(relPath);
     }
+    await opts.onProgress?.(visited, paths.length);
     return out;
   } catch {
     // A non-Git directory still gets the historical bounded filesystem walk.

@@ -1,6 +1,8 @@
+import { repoSandbox } from "../../../integrations/classes/SandboxClient.js";
 import { buildFollowUpEvidence } from "../../../planning/functions/follow-up-context.js";
 import { subRepositoryPlannerNote } from "../../../planning/functions/repository-split.js";
 import { listProjectSubRepositories } from "../../../git/functions/sub-repositories.js";
+import { testRunner } from "../../../testing/classes/TestRunnerClient.js";
 import { repositoryTestInventory } from "../../../verification/functions/test-command-inventory.js";
 import { effectiveGatePolicy } from "../../../../catalog/approval-policies.js";
 import { getSetting } from "../../../settings/functions/repository-settings.js";
@@ -666,8 +668,13 @@ export class PlannerRole extends BaseRole {
       "PLANNING CAPABILITIES (authoritative for this work item):",
       availableSkillsBlock,
       `Node package manager: ${detectNodePackageManager(plannerReadRoot, { allowUnversioned: true }).manager}. Installer tools enforce the Admin selection for new Node packages, including explicit manager arguments. Existing packageManager declarations and lockfiles in each package directory take precedence; do not migrate an existing project just to match the account preference. To choose a different manager for a new package, the user must change Node package manager in Admin before setup.`,
+      await repoSandbox.available()
+        ? "Repository generators are available with a declared repo_command and interactive approval."
+        : "Repository generators are unavailable. Omit repo_command and identify any necessary operator step.",
       "One-time test intake for code tasks:",
+      ...(knownRedTests.length ? [] : await testRunner.plannerBaseline(plannerReadRoot)),
       ...plannerTestInventoryLines(plannerReadRoot),
+        "- Every code job must change explicit files. Attach verification to its implementation job. Writing or repairing a test is a code change.",
         "- The indexed runner checks added and modified test files at assessment and merge. Include focused regressions in writable scope.",
         "- Use tests_to_run for existing files DEV can run. List explicit non-test checks by verification_check_ids from the committed posse.verification.json.",
         "- Preserve operator verification requirements within the issued tools and authorized workflows.",

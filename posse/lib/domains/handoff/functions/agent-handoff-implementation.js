@@ -484,6 +484,7 @@ function successfulToolReadCandidates(context) {
     if (detail?.phase && detail.phase !== "finish") continue;
     if (detail?.ok === false) continue;
     if (detail?.outcome && detail.outcome !== "succeeded") continue;
+    if (detail.command_read) continue; // Only per-file refs prove delivery.
     const sourcePath = observedToolReadPath(detail, context);
     const start = Number(detail?.offset) || 1;
     const resultLines = Number(detail?.result_lines);
@@ -1194,7 +1195,9 @@ export function materializeAgentHandoffEvidenceSelector(selectorValue, context, 
       ?? entry.metadata?.capability_source_ref);
     fail(
       "AGENT_HANDOFF_EVIDENCE_NOT_CITABLE",
-      `Evidence ${selector.ref} is a non-citable search result view; cite or fetch a source-coordinate slice from ${parentRef || "the parent ref"}`,
+      parentRef && parentRef !== selector.ref
+        ? `Evidence ${selector.ref} is inspection only. Fetch a source-coordinate slice from ${parentRef}.`
+        : `Evidence ${selector.ref} is inspection only. Read the file directly with cat or sed -n and cite its source ref.`,
     );
   }
   const visible = hashRefModelVisibleScope(entry, context);
@@ -1465,6 +1468,15 @@ export function materializeAgentHandoffEvidenceSelector(selectorValue, context, 
   }
   const baseProvenance = evidenceProvenance(entry, context);
   const sourceMetadata = lineage.source_metadata || lineage.content_entry?.metadata || entry?.metadata || {};
+  const root = context?.projectDir || context?.cwd;
+  if (root && selectedPath && /^sha256:[a-f0-9]{64}$/.test(sourceMetadata.source_version)
+      && sourceMetadata.tool === "read" && lineSemantics === "source") {
+    const current = resolveDeterministicReadableFile(root, selectedPath, context.scopePredicates);
+    const currentLines = current.ok ? readLeadingLines(current.path, end, RANGE_READ_MAX_BYTES).lines : [];
+    if (currentLines.length < end || !deliveredSourceExcerptMatches(currentLines.slice(start - 1, end).join("\n"), excerpt)) {
+      fail("AGENT_HANDOFF_EVIDENCE_CHANGED", `Evidence ${selector.ref} no longer matches ${selectedPath}. Read this range again.`);
+    }
+  }
   const provenance = {
     ...baseProvenance,
     ...(sourceMetadata.repository_identity
@@ -1930,74 +1942,7 @@ function validateDependencyGraph(handoffs, { profile, context } = {}) {
   for (const id of ids) visit(id);
 }
 
-const INFERRED_SCOPE_MAX_PATHS = 12;
-const INFERRED_SCOPE_RESEARCH_PACKETS = 4;
-const TASK_TEXT_PATH_PATTERN = /(?:^|[\s"'`(\[{,:<])((?:[\w.-]+\/)+[\w.-]+\.[A-Za-z0-9]{1,8})(?=$|[\s"'`)\]},:;>])/g;
-
-// A dev task the planner left without writable scope is not worth a re-plan:
-// the dev can request more scope at any time, so a reasonable guess from the
-// context the planner already had (its cited evidence, the paths it named,
-// the research seeds for this work item) is enough to start the job.
-function inferWritableScopeForTask(handoff, context) {
-  const projectDir = String(context?.projectDir || "").trim();
-  const existsAsFile = (relative) => {
-    if (!projectDir) return true;
-    try { return fs.statSync(path.join(projectDir, relative)).isFile(); } catch { return false; }
-  };
-  const references = new Set([...(handoff.report?.scope?.key_files || []),
-    ...(handoff.report?.scope?.related_files || [])].map(canonicalSourcePath).filter(Boolean));
-  const seen = new Set();
-  const inferred = [];
-  const add = (candidate, source, { requireExists = true } = {}) => {
-    if (inferred.length >= INFERRED_SCOPE_MAX_PATHS) return;
-    const canonical = canonicalSourcePath(candidate);
-    if (!canonical || seen.has(canonical) || references.has(canonical)) return;
-    if (requireExists && !existsAsFile(canonical)) return;
-    seen.add(canonical);
-    inferred.push({ path: canonical, source });
-  };
-  const report = handoff.report || {};
-  for (const claim of report.claims || []) {
-    for (const evidence of claim?.[1]?.evidence || []) {
-      if (evidence?.path) add(evidence.path, "claim_evidence");
-    }
-  }
-  const text = [
-    handoff.intent,
-    report.summary,
-    ...(report.claims || []).map((claim) => claim?.[0]),
-    ...(report.constraints || []),
-    ...(report.success_criteria || []),
-  ].filter((entry) => typeof entry === "string").join("\n");
-  for (const match of text.matchAll(TASK_TEXT_PATH_PATTERN)) add(match[1], "task_text");
-  const workItemId = positiveInt(context?.workItemId ?? context?.work_item_id);
-  const db = context?.db;
-  if (workItemId && db) {
-    try {
-      const rows = db.prepare(`
-        SELECT materialized_packet_json FROM ${TABLE}
-        WHERE work_item_id = ? AND role = 'researcher' AND status = 'committed'
-        ORDER BY agent_call_id DESC LIMIT ${INFERRED_SCOPE_RESEARCH_PACKETS}
-      `).all(workItemId);
-      for (const row of rows) {
-        let packet;
-        try { packet = JSON.parse(row.materialized_packet_json); } catch { continue; }
-        for (const entry of packet?.handoffs || []) {
-          const priorities = Array.isArray(entry?.report?.research?.planner_file_priorities)
-            ? entry.report.research.planner_file_priorities
-            : [];
-          for (const priority of priorities) if (priority?.path) add(priority.path, "research_seed");
-          for (const keyFile of entry?.report?.scope?.key_files || []) add(keyFile, "research_seed");
-        }
-      }
-    } catch {
-      // Research seeds are a convenience; a lookup failure means no guess.
-    }
-  }
-  return inferred;
-}
-
-function validatePlannerPacketSemantics(packet, { context = null } = {}) {
+function validatePlannerPacketSemantics(packet) {
   if (packet.profile !== AGENT_HANDOFF_PROFILES.PLANNER_PLAN) return;
   if (packet.outcome !== "success") return;
   for (const [index, handoff] of packet.handoffs.entries()) {
@@ -2076,30 +2021,15 @@ function validatePlannerPacketSemantics(packet, { context = null } = {}) {
         );
       }
     } else if (writablePaths.length === 0) {
-      const inferred = inferWritableScopeForTask(handoff, context);
-      if (inferred.length === 0) {
-        // Dev tasks may not declare create_roots, so never suggest them there.
-        const scopeFields = handoff.target?.role === "dev"
-          ? "scope.files_to_modify (existing files, or files a depends_on task creates), "
-            + "scope.files_to_create (new files), or scope.files_to_delete"
-          : "scope.files_to_modify, scope.files_to_create, scope.files_to_delete, or scope.create_roots";
-        fail(
-          "AGENT_HANDOFF_SEMANTIC_INVALID",
-          `planner success handoffs[${index}] task_mode ${taskMode} requires non-empty writable scope; `
-            + `add at least one exact repository path to ${scopeFields}, then retry agent_handoff`,
-        );
-      }
-      const sources = [...new Set(inferred.map((entry) => entry.source))].join(", ");
-      handoff.report.scope = { ...scope, files_to_modify: inferred.map((entry) => entry.path) };
-      handoff.report.constraints = [
-        ...(handoff.report.constraints || []),
-        `Writable scope was inferred by the harness from ${sources} because the plan declared none; `
-          + "use request_scope for any other file.",
-      ];
-      recordHandoffSoftening(`handoffs[${index}].report.scope.files_to_modify`, "scope_inferred", {
-        paths: inferred.map((entry) => entry.path),
-        sources: inferred.map((entry) => entry.source),
-      });
+      const scopeFields = handoff.target?.role === "dev"
+        ? "scope.files_to_modify (existing files or files created by a depends_on task), scope.files_to_create or scope.files_to_delete"
+        : "scope.files_to_modify, scope.files_to_create, scope.files_to_delete or scope.create_roots";
+      fail(
+        "AGENT_HANDOFF_SEMANTIC_INVALID",
+        `planner success handoffs[${index}] task_mode ${taskMode} requires non-empty writable scope. `
+          + `Declare intended edits in ${scopeFields}. Attach tests to the implementation task and retry agent_handoff. `
+          + "Do not create a job solely to run tests or grant write access to references.",
+      );
     }
   }
 }
@@ -3918,7 +3848,7 @@ function materializeAgentHandoffStrict(args, { context = {}, role = "", maxHando
       });
     }
   }
-  validatePlannerPacketSemantics(semanticPacket, { context: materializationContext });
+  validatePlannerPacketSemantics(semanticPacket);
   validatePlannerCompatibilityTasks(semanticPacket);
   validateCitationChildPacketSemantics({ profile, outcome, handoffs });
   const uniqueEvidence = mergeEvidenceCatalog(packetEvidence({ handoffs })).catalog;
@@ -4778,6 +4708,10 @@ export function stageAgentHandoff(args, {
     digest,
     idempotent: false,
     callCount: 1,
+    ...(packet.evidence_chars === 0 && packet.evidence_cleanup?.dropped_selectors > 0
+      && ["planner", "researcher"].includes(effectiveRole) ? {
+      repair: `All ${packet.evidence_cleanup.dropped_selectors} citations were dropped. A partial report is staged. Resubmit agent_handoff once with already visible source refs or exact file:line-line ranges. If none support the claim, resubmit unchanged. Do not call other tools.`,
+    } : {}),
     ...(hasDiagnostics ? { diagnostics } : {}),
   };
 }

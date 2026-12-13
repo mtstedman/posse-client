@@ -1,3 +1,4 @@
+import { ARTIFACT_GROUPS } from "../../../catalog/tools/artificer.js";
 import { ATLAS_TOOL_ACTIONS } from "../../../domains/atlas/functions/v2/contracts/tool-params.js";
 import { cloneJson, mcpToolErrorPayload, stripToolsPrefix } from "./mcp-owner-session-support.js";
 import { stripPosseMcpGatewayPrefix } from "../../../domains/integrations/functions/mcp-gateway.js";
@@ -128,6 +129,9 @@ export function toolAllowedByPolicy(policy, toolName, args = {}) {
         && allowed.has(nested);
     }
     return true;
+  }
+  if (Object.hasOwn(ARTIFACT_GROUPS, requested.name) && args?.operation !== undefined) {
+    return allowed.has(requested.name) && ARTIFACT_GROUPS[requested.name].includes(args.operation) && allowed.has(args.operation);
   }
   return !!requested.name && allowed.has(requested.name);
 }

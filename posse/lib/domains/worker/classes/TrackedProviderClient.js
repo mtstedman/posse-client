@@ -1,3 +1,4 @@
+import { PROVIDER_TURN_OVERAGE_OBSERVATION_TYPE } from "../../../catalog/observation.js";
 import { AGENT_COORDINATION_MODE_VALUES } from "../../../catalog/setting-policy.js";
 import { reserveBudget, attachBudgetCall, settleBudget, isBudgetPaused, budgetPauseError } from "../../queue/functions/admission-budget.js";
 import { BUDGET_PAUSED } from "../../../catalog/admission-budget.js";
@@ -2061,6 +2062,18 @@ export class TrackedProviderClient {
         }),
         model_name: stats.modelName || null,
       });
+
+      if (stats.turnBudgetStatus === "completed_overage") {
+        try {
+          this.deps.recordObservation({
+            work_item_id, job_id, attempt_id: observationContext?.attempt_id ?? null, agent_call_id: agentCallId,
+            observation_type: PROVIDER_TURN_OVERAGE_OBSERVATION_TYPE,
+            summary: `Completed in ${stats.numTurns} turns against a target of ${stats.maxTurns}`,
+            detail: { agent_call_id: agentCallId, turns_used: stats.numTurns, max_turns: stats.maxTurns,
+              role: opts.role, provider: providerName, status: stats.turnBudgetStatus },
+          });
+        } catch { /* An advisory must never change the completion outcome. */ }
+      }
 
       this._recordContextPressureTelemetry({
         agentCallId,

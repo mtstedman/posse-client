@@ -31,6 +31,16 @@ function failureFocusedExcerpt(output) {
   return `${lead}\n…\n${tail}`.slice(0, MAX_OUTPUT_EXCERPT_CHARS + 3);
 }
 
+// The log line states the verdict and the file. The reason, exit code and
+// failure output stay in the observation's error and detail.
+const OUTCOME_LOG_LABEL = Object.freeze({
+  passed: "Passed",
+  product_failed: "Failed",
+  timed_out: "Timed out",
+  infrastructure_error: "Runner error",
+  unavailable: "Not run",
+});
+
 function nonNegativeIntegerOrNull(value) {
   const number = Number(value);
   return value != null && Number.isInteger(number) && number >= 0 ? number : null;
@@ -53,7 +63,7 @@ export function unitTestToolResultObservation({ tool, resultText = "" } = {}) {
     : null;
   const label = `${payload.outcome}${payload.reason ? ` (${payload.reason})` : ""}${exitCode != null ? `, exit ${exitCode}` : ""}`;
   return {
-    summary: `UnitTest: ${testPath} — ${label}`,
+    summary: `Unit Test: ${OUTCOME_LOG_LABEL[payload.outcome]} (${testPath})`,
     error: payload.outcome === "passed" ? null : label,
     detail: {
       path: testPath,

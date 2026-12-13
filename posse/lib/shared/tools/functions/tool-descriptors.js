@@ -1,4 +1,6 @@
+import { TOOL_RUN_REPO_COMMAND } from "../../../catalog/tools/repo-command.js";
 import { TOOL_REQUEST_CLARIFICATION } from "../../../catalog/tools/planner-clarification.js";
+import { ARTIFICER_SCHEMAS, ARTIFICER_WRITE_TOOLS } from "../../../catalog/tools/artificer.js";
 import { TOOL_SETUP_ENVIRONMENT, TOOL_INSPECT_ENVIRONMENT, TOOL_INSTALL_DEPENDENCIES, TOOL_SETUP_DATABASE } from "../../../catalog/tools/environment-setup.js";
 import { stripAtlasPrefixUntrimmed as stripAtlasPrefix } from "./atlas-tool-name.js";
 // @ts-check
@@ -161,6 +163,10 @@ const COMMAND_LISTING_OBSERVATION = Object.freeze({
 });
 
 export const TOOL_CATALOG = {
+  ...Object.fromEntries(Object.entries(ARTIFICER_SCHEMAS).map(([name, schema]) => [name, {
+    schema, access: ARTIFICER_WRITE_TOOLS.includes(name) ? "write" : "read", summary: schema.description,
+    observation: { type: `tool.${name}`, label: name, format: "generic", targetKeys: ["output_path", "path", "operation"] },
+  }])),
   custom_tools: {
     schema: TOOL_CUSTOM_TOOLS,
     access: "read",
@@ -338,6 +344,12 @@ export const TOOL_CATALOG = {
     summary: "Deprecated for code dev/fix: handoff materializes exact create paths before provider execution. Retained for dynamic artifact compatibility.",
     observation: { type: "tool.write", label: "Write", format: "file", pathKeys: ["file_path", "path"], requireTarget: true },
   },
+  run_repo_command: {
+    schema: TOOL_RUN_REPO_COMMAND,
+    access: "write",
+    summary: "Run a plan-approved generator and save text in one scoped file.",
+    observation: { type: "tool.edit", label: "Generate", format: "file", pathKeys: ["path"], requireTarget: true },
+  },
   edit_file: {
     schema: TOOL_EDIT_FILE,
     access: "write",
@@ -451,7 +463,7 @@ export const TOOL_CATALOG = {
     schema: TOOL_RUN_UNIT_TEST,
     access: "shell",
     summary: "Run one discovered unit-test file with a fixed language adapter and normalized pass/fail output.",
-    observation: { type: "tool.run_unit_test", label: "UnitTest", format: "file", pathKeys: ["path"], requireTarget: true },
+    observation: { type: "tool.run_unit_test", label: "Unit Test", format: "file", pathKeys: ["path"], requireTarget: true },
   },
   bash: {
     schema: TOOL_BASH,
@@ -720,6 +732,7 @@ export function getDeterministicMcpToolNames(role, {
   disableSystemTools = false,
   researchInvestigation = false,
   customTools = false,
+  repoCommand = false,
 } = {}) {
   if (role === "subagent") return ["sub_agent_next_input", "agent_handoff"];
   if (!roleUsesDeterministicReadMcp(role)) return [];
@@ -727,12 +740,13 @@ export function getDeterministicMcpToolNames(role, {
   // Experiment roles carry exactly their read list: no handoff, custom tools,
   // Atlas or helper is added for them below.
   if (isExperimentAgentRole(role)) return [...EXPERIMENT_AGENT_READ_TOOLS];
-  const tools = DETERMINISTIC_READ_TOOLS.filter((name) => !["planner", "dev", "fix"].includes(role) || name !== "hash_file");
+  const tools = DETERMINISTIC_READ_TOOLS.filter((name) => role !== "planner" || name !== "hash_file");
   if (customTools) tools.unshift("custom_tools");
   if (roleUsesDeterministicWriteMcp(role)) {
     tools.push(...DETERMINISTIC_WRITE_TOOLS.filter((name) => (
       (role !== "dev" || name !== "write_file")
-      && (role === "dev" || name !== "request_scope")
+      && (role === "dev" || !["request_scope", "run_repo_command"].includes(name))
+      && (name !== "run_repo_command" || repoCommand)
     )));
   }
   if (roleUsesDeterministicImageHelpers(role)) tools.push(...DETERMINISTIC_IMAGE_HELPER_TOOLS);

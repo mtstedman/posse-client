@@ -1,3 +1,4 @@
+import { repoSandbox } from "../../integrations/classes/SandboxClient.js";
 import { testRunner } from "../../testing/classes/TestRunnerClient.js";
 import { ThreadManager } from "../../../shared/concurrency/classes/ThreadManager.js";
 import { startThemeSong } from "../../ui/functions/display/april-fools.js";
@@ -1141,6 +1142,12 @@ export class RunSession {
     try { stopBootMonitor({ final: true }); } catch { /* observational */ }
     if (nativeArtifactsSettled.status === "rejected") throw nativeArtifactsSettled.reason;
     throw nativeDaemonsSettled.reason;
+  }
+  // Probe after reconciliation so a first install can serve the first plan.
+  if (!DRY_RUN) {
+    void repoSandbox.available().then((ready) => {
+      if (!ready) recordRunDiagnostic("sandbox.unavailable", { reason: repoSandbox.unavailableReason });
+    });
   }
   const gitReadyResult = gitReadySettled.status === "fulfilled"
     ? gitReadySettled.value

@@ -2,7 +2,10 @@
 
 
 
+import { ARTIFICER_TOOL_NAMES } from "../tools/artificer.js";
+
 export const TOOLS_SUITE = [
+  ...ARTIFICER_TOOL_NAMES.map(name => ({ name, mutatesWorktree: false, advertise: ["mcp"] })),
   { name: "custom_tools", mutatesWorktree: false, advertise: ["mcp"] },
   // Shared by both runtimes (function + mcp transports).
   { name: "agent_handoff", mutatesWorktree: false, advertise: ["function", "mcp"] },
@@ -24,6 +27,7 @@ export const TOOLS_SUITE = [
   { name: "get_operator_feedback", mutatesWorktree: false, budgetExempt: true, advertise: [] },
   { name: "ack_operator_feedback", mutatesWorktree: false, budgetExempt: true, advertise: ["function", "mcp"] },
   { name: "write_file", mutatesWorktree: true, advertise: ["function", "mcp"] },
+  { name: "run_repo_command", mutatesWorktree: true, advertise: ["mcp"] },
   { name: "edit_file", mutatesWorktree: true, advertise: ["function", "mcp"] },
   { name: "list_files_archived", mutatesWorktree: false, advertise: [] },
   { name: "search", mutatesWorktree: false, advertise: ["function", "mcp"] },

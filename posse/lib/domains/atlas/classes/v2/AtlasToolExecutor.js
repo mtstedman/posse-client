@@ -1,3 +1,4 @@
+import { appendRunTelemetry } from "../../../../shared/telemetry/functions/run-telemetry.js";
 import { stripAtlasPrefix } from "../../../../shared/tools/functions/atlas-tool-name.js";
 // @ts-check
 //
@@ -55,6 +56,11 @@ import {
 import { resolveVendoredSourcePromotions } from "../../functions/v2/retrieval/vendored-dependencies.js";
 import { AtlasToolDispatchCache } from "./AtlasToolDispatchCache.js";
 import fs from "node:fs";
+
+const REFRESH_BARRIER_EXEMPT_ACTIONS = new Set([
+  "memory.store", "memory.get", "memory.feedback", "memory.surface",
+  "agent.feedback.query", "policy.get", "policy.set", "usage.stats",
+]);
 import path from "node:path";
 import { ATLAS_GATEWAY_FAMILIES } from "../../../../catalog/atlas-tools.js";
 import {
@@ -853,7 +859,7 @@ export class AtlasToolExecutor {
   #failedRefreshes = new Map();
   /** @type {Map<string, { paths: Set<string>, waiters: Array<{ resolve: (value: any) => void, reject: (error: any) => void }>, run: ((paths: string[]) => Promise<any>) | null, draining: Promise<void> | null }>} */
   #pendingRefreshes = new Map();
-  /** @type {Map<string, { paths: Set<string>, run: (paths: string[]) => Promise<any>, sessionId: string | null }>} */
+  /** @type {Map<string, { paths: Set<string>, run: (paths: string[]) => Promise<any>, sessionId: string | null, target: string }>} */
   #deferredRefreshes = new Map();
   #now;
 
@@ -938,21 +944,33 @@ export class AtlasToolExecutor {
     // same WI. Release the file refresh held back for this scope, then flush
     // the coalesced pending batch before resolving its view. A failure is
     // reported through #failedRefreshes below, not through this promise.
-    this.#releaseDeferredRefresh(repoKey)?.catch(() => {});
-    const refreshWasPending = !!this.#pendingRefreshes.get(repoKey)?.draining;
-    await this.#flushPendingRefresh(repoKey);
-    // A read which was queued behind a refresh must observe that refresh's
-    // failure, not silently turn itself into the retry. A subsequent read is
-    // the explicit one-shot repair attempt below.
-    if (refreshWasPending && this.#failedRefreshes.has(repoKey)) {
-      throw Object.assign(new Error("ATLAS refresh failed while this read was queued; retry the read to reconcile the edited paths"), {
-        code: "ATLAS_REFRESH_FAILED",
-      });
+    // Memory, policy, usage and feedback answer from the ledger and never
+    // read source, so they do not wait behind a file refresh (a final review's
+    // memory.surface sat 75s behind one on a large index).
+    const readsSource = !REFRESH_BARRIER_EXEMPT_ACTIONS.has(action);
+    if (readsSource) {
+      const started = this.#now();
+      const heldPaths = [...(this.#deferredRefreshes.get(repoKey)?.paths || [])];
+      this.#releaseDeferredRefresh(repoKey)?.catch(() => {});
+      const pending = !!this.#pendingRefreshes.get(repoKey)?.draining;
+      const failed = this.#failedRefreshes.get(repoKey);
+      try {
+        if (pending) {
+          await this.#flushPendingRefresh(repoKey);
+          if (this.#failedRefreshes.has(repoKey)) {
+            throw Object.assign(new Error("ATLAS refresh failed while this read was queued; retry the read to reconcile the edited paths"), {
+              code: "ATLAS_REFRESH_FAILED",
+            });
+          }
+        } else if (failed) await failed.retry();
+      } finally {
+        if (pending || failed) appendRunTelemetry("diagnostics", {
+          kind: "atlas.read_refresh_wait", action, scope: repoKey,
+          trigger_path: args.file || args.path || null, released_paths: heldPaths,
+          refresh_wait_ms: this.#now() - started, failed: this.#failedRefreshes.has(repoKey),
+        });
+      }
     }
-    // A previous write succeeded on disk but its index refresh failed. Retry
-    // that exact dirty path set once before admitting another source read.
-    const failedRefresh = this.#failedRefreshes.get(repoKey);
-    if (failedRefresh) await failedRefresh.retry();
     this.#invalidateMismatchedReadContext(request, repoKey);
     const writeEpoch = this.#writeEpochs.get(repoKey) || 0;
     const dedupeRepoKey = `${this.#dedupeRepoKeyForRequest(request, repoKey)}|writeEpoch=${writeEpoch}`;
@@ -1233,28 +1251,24 @@ export class AtlasToolExecutor {
       }
     };
     return this.#deferRefresh(gateKey, paths, refresh, {
-      branch,
+      branch, target: JSON.stringify([branch, refreshRoot, refreshLedgerPath, refreshViewPath]),
       sessionId: request.source && typeof request.source === "object" ? request.source.sessionId ?? null : null,
     });
   }
 
-  // Edits are refreshed per file, once the agent moves on: repeated writes to
-  // the same file only re-arm its pending refresh, and it runs when a write
-  // touches another file, an ATLAS read of this scope needs a current view, or
-  // the writing session ends. Live case 2026-10-05: fiscal-wizard job 57
-  // edited htdocs/scans.php 26 times in a row and queued 26 incremental warms;
-  // 113 of the run's 172 refreshes repeated the file just refreshed.
-  #deferRefresh(key, paths, run, { branch = null, sessionId = null } = {}) {
+  // A read, final review or session exit publishes the whole edit burst.
+  // Never run one checkout's paths through another session's refresh closure.
+  #deferRefresh(key, paths, run, { branch = null, sessionId = null, target = "" } = {}) {
     const held = this.#deferredRefreshes.get(key);
-    const deferred = { ok: true, deferred: true, action: "index.refresh", path: paths[0], paths, via: "AtlasToolExecutor", branch };
-    if (held && paths.every((repoPath) => held.paths.has(repoPath))) {
+    if (held && held.sessionId === sessionId && held.target === target) {
+      for (const file of paths) held.paths.add(file);
       held.run = run;
-      held.sessionId = sessionId ?? held.sessionId;
-      return deferred;
+    } else {
+      const released = held ? this.#releaseDeferredRefresh(key) : null;
+      this.#deferredRefreshes.set(key, { paths: new Set(paths), run, sessionId, target });
+      if (released) return released;
     }
-    const released = held ? this.#releaseDeferredRefresh(key) : null;
-    this.#deferredRefreshes.set(key, { paths: new Set(paths), run, sessionId });
-    return released || deferred;
+    return { ok: true, deferred: true, action: "index.refresh", path: paths[0], paths, via: "AtlasToolExecutor", branch };
   }
 
   #releaseDeferredRefresh(key) {
@@ -1292,11 +1306,15 @@ export class AtlasToolExecutor {
         const batchWaiters = entry.waiters.splice(0);
         const batchRun = entry.run;
         entry.paths.clear();
+        const started = this.#now();
         try {
           const value = await batchRun(batchPaths);
           for (const waiter of batchWaiters) waiter.resolve(value);
         } catch (error) {
           for (const waiter of batchWaiters) waiter.reject(error);
+        } finally {
+          appendRunTelemetry("diagnostics", { kind: "atlas.write_refresh", scope: key,
+            refreshed_paths: batchPaths, duration_ms: this.#now() - started, failed: this.#failedRefreshes.has(key) });
         }
       }
     }).finally(() => {
@@ -1312,6 +1330,15 @@ export class AtlasToolExecutor {
   async #flushPendingRefresh(key) {
     const entry = this.#pendingRefreshes.get(key);
     while (entry?.draining) await entry.draining;
+  }
+
+  // Final review must also see an already released batch or a prior error,
+  // even if there is no longer a deferred entry for this session.
+  async refreshBeforeReview(scope) {
+    const key = readContextKeyFor(scope);
+    await this.#releaseDeferredRefresh(key);
+    await this.#flushPendingRefresh(key);
+    if (this.#failedRefreshes.has(key)) await this.#failedRefreshes.get(key).retry();
   }
 
   /** Only call after a full, source-verified reconciliation of this scope. */

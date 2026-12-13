@@ -14,8 +14,8 @@ const invoke = promisify(execFile);
 // management command or an explicit development build, never a repo script.
 export function runnerArchiveBinary(posseRoot) {
   if (process.env.POSSE_DISABLE_NATIVE_TESTS === "1") return null;
-  const binary = process.env.POSSE_TEST_BIN || nativeBinaries.binary("test").resolvePath()
-    || path.join(managedToolRoot(posseRoot), "scip", "bin", process.platform === "win32" ? "posse-test.exe" : "posse-test");
+  const binary = process.env.POSSE_GUARD_BIN || process.env.POSSE_TEST_BIN || nativeBinaries.binary("guard").resolvePath()
+    || path.join(managedToolRoot(posseRoot), "scip", "bin", process.platform === "win32" ? "posse-guard.exe" : "posse-guard");
   try { return path.isAbsolute(binary) && fs.statSync(binary).isFile() ? binary : null; }
   catch { return null; }
 }
@@ -28,7 +28,7 @@ function args(action, projectDir, posseRoot, extra) {
 
 export async function syncRunnerArchive({ projectDir, posseRoot, dryRun, timeoutMs, onProgress }, extra = []) {
   const binary = runnerArchiveBinary(posseRoot);
-  if (!binary) return [{ runner: "archive", status: "failed", ok: false, message: "Install posse-test to manage test runners" }];
+  if (!binary) return [{ runner: "archive", status: "failed", ok: false, message: "Install posse-guard to manage test runners" }];
   onProgress?.("Checking the native test runner archive");
   try {
     const { stdout } = await invoke(binary, args(dryRun ? "plan" : "ensure", projectDir, posseRoot, extra),

@@ -84,7 +84,7 @@ import { runSqliteWrite } from "../../../../shared/concurrency/functions/sqlite-
 import { invalidateStorageCacheNativeAsync } from "../../functions/v2/native/storage.js";
 import {
   inspectSampleForMinified,
-  isGeneratedSourceArtifactPath,
+  excludedFromSourceIndex, repositoryIndexExclusions,
   isOversizedForParsing,
   isLikelyMinifiedPath,
   MAX_PARSE_FILE_BYTES,
@@ -1221,11 +1221,13 @@ export class ParseEngine {
             // that the mount below would leave unused.
             const mountedViewPath = worktreeViewPath(sourceRoot);
             const mountedIsCurrent = !payload.out_view_path && !!this.#currentViewMeta(mountedViewPath, branch);
+            const publicationStarted = nowMs();
             await this.#warmWi(mountedIsCurrent ? { ...payload, out_view_path: mountedViewPath } : payload, base);
             const mounted = await this.mountForWorktreeAsync({ workItemId: payload.work_item_id, ledgerBranch: branch, worktreePath: sourceRoot });
             // An unchanged mount published nothing: the view #warmWi wrote, and
             // stamped view_etag from, stays the one reported.
             if (mounted.from !== "none") base.view_written = mounted.viewPath;
+            base.wi_publication_ms = nowMs() - publicationStarted;
             base.wi_source_verified = true;
           } else {
             await this.#warmWi(payload, base);
@@ -2257,16 +2259,20 @@ export class ParseEngine {
     });
     /** @type {Set<string>} */
     const walkExcludedPaths = new Set();
+    const exclusions = repositoryIndexExclusions(this.#repoRoot);
     const paths = await walkRepoFilesAsync(this.#repoRoot, (filename, relPath) => {
       const ext = path.extname(filename).toLowerCase();
       if (!ext || !(/** @type {ParserAdapter} */ (this.#parser)).supports(ext)) return false;
-      if (isGeneratedSourceArtifactPath(relPath)) return false;
+      if (excludedFromSourceIndex(relPath, exclusions)) return false;
       return true;
     }, { onExcluded: (skip) => walkExcludedPaths.add(String(skip?.repo_rel_path || "")) });
     // A path the walk now excludes still exists on disk, so the missing-file
     // sweep below would report it unchanged. Route the ones the previous
     // generation indexed through the incremental warm so their contributions
     // are removed instead of surviving under the next exact OID.
+    for (const repoRelPath of snapshot.keys()) {
+      if (excludedFromSourceIndex(repoRelPath, exclusions)) walkExcludedPaths.add(repoRelPath);
+    }
     for (const repoRelPath of walkExcludedPaths) {
       if (snapshot.has(repoRelPath)) rememberChanged(repoRelPath);
     }
@@ -2885,13 +2891,19 @@ export class ParseEngine {
     await this.#emitStage("walking", `scanning repository for ${branch}`);
     /** @type {Set<string>} */
     const walkExcludedPaths = new Set();
+    const exclusions = repositoryIndexExclusions(this.#repoRoot);
     const walkedPaths = await walkRepoFilesAsync(this.#repoRoot, (filename, relPath) => {
       const ext = path.extname(filename).toLowerCase();
       if (!ext || !(/** @type {ParserAdapter} */ (this.#parser)).supports(ext)) return false;
-      if (isGeneratedSourceArtifactPath(relPath)) return false;
+      if (excludedFromSourceIndex(relPath, exclusions)) return false;
       return true;
     }, {
       maxPaths: MAX_FULL_WARM_PATHS,
+      onProgress: async (current, total) => {
+        await this.#emitStage("walking", `checking source paths ${current}/${total}`, {
+          progress_current: current, progress_total: total,
+        });
+      },
       onExcluded: (skip) => walkExcludedPaths.add(String(skip?.repo_rel_path || "")),
     });
     let paths = walkedPaths;
@@ -2995,6 +3007,7 @@ export class ParseEngine {
    * @param {{ paths: string[], branch: string, base: AtlasWarmJobResult, sourceRoot?: string, documentIntake?: LanguageLaneDocumentIntake | null, stageScipPaths?: ((paths: string[]) => Promise<unknown>) | null, commitSource?: { root: string, paths: Map<string, string | null> } | null }} args
    */
   async #indexPaths({ paths, branch, base, sourceRoot = this.#repoRoot, documentIntake = null, stageScipPaths = null, commitSource = null }) {
+    const exclusions = repositoryIndexExclusions(this.#repoRoot);
     if (!this.#parser) return;
     await this.#emitStage("snapshot", `loading ${branch} path snapshot`);
     const headSeq = this.#ledger.headSeq(branch);
@@ -3155,7 +3168,7 @@ export class ParseEngine {
           return;
         }
 
-        if (isGeneratedSourceArtifactPath(repo_rel_path)) {
+        if (excludedFromSourceIndex(repo_rel_path, exclusions)) {
           const before = snapshot.get(repo_rel_path);
           if (before) {
             await reportIndexProgress(repo_rel_path, {

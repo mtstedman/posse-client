@@ -58,6 +58,7 @@ export const ATLAS_EVENT_NAMES = Object.freeze(
 
 /**
  * @typedef {Object} DevLeasedPayload
+ * @property {string} [lease_generation] Verified source and destination identity for lease publications.
  * @property {number} wi_id
  * @property {string} branch
  * @property {string} worktree_path           Absolute path to the just-created worktree.

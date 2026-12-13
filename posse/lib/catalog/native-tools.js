@@ -1,3 +1,4 @@
+import { REPO_COMMAND_DECLARATION } from "./tools/repo-command.js";
 import { projectRuntimeHandoffMetadata } from "./handoff-schema.js";
 import { PLANNER_DISPATCH_SETTINGS, PLANNER_RESEARCH_EFFORT_VALUES, RESEARCH_AGENT_TYPES, RESEARCH_CHILD_REQUEST_MODEL_TIERS } from "./planner-dispatch.js";
 import { SETTING_KEYS } from "./settings.js";
@@ -474,6 +475,7 @@ const AGENT_HANDOFF_PLANNER_REPORT_FIELDS = {
       "Set true only on a db task that is the plan's only task, whose statements you already executed successfully yourself in this attempt and then confirmed with a read; Posse then records the task as complete without dispatching it.",
   },
   test_command: { type: "string", minLength: 1, maxLength: 1000 },
+  repo_command: REPO_COMMAND_DECLARATION,
   verification_check_ids: {
     type: "array",
     items: { type: "string", minLength: 1, maxLength: 80 },
@@ -483,7 +485,7 @@ const AGENT_HANDOFF_PLANNER_REPORT_FIELDS = {
     type: "array",
     maxItems: 24,
     items: { type: "string", minLength: 1, maxLength: 500 },
-    description: "Focused repository-relative unit-test files available to DEV. The indexed runner checks added and modified tests.",
+    description: "Focused repository-relative unit-test files to run during verification. The indexed runner checks added and modified tests.",
   },
   write_tests: {
     type: "boolean",

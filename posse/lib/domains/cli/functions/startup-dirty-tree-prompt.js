@@ -1,5 +1,5 @@
 import { stashTargetBranchChangesAsync } from "../../git/functions/worktree-status.js";
-import { firstGitLine } from "../../git/functions/workflow-git-utils.js";
+import { startupGitErrorDetail } from "../../git/functions/workflow-git-utils.js";
 import { ask } from "./input-prompts.js";
 
 // Keep terminal input in the CLI: the guard also runs inside a Git worker.
@@ -18,7 +18,8 @@ export async function resolveStartupDirtyTreeBlock(result, {
   write(`\n  ${projectDir} has ${result.dirtyCount} uncommitted change(s).`);
   for (const line of (result.dirtyLines || []).slice(0, 10)) write(`    ${line}`);
   if (result.dirtyCount > 10) write(`    ... and ${result.dirtyCount - 10} more`);
-  write("  Commit saves all current work; stash saves tracked and untracked work for later.");
+  write("  Commit saves tracked changes and new files (??). Ignored new files stay out.");
+  write("  Stash saves tracked and untracked work for later.");
 
   let choice;
   while (true) {
@@ -43,6 +44,6 @@ export async function resolveStartupDirtyTreeBlock(result, {
     write(`  ${saved.message}`);
     return await guardStartupDirtyTree({ reason: "run start", policy: "block" });
   } catch (error) {
-    return { ...result, message: `Could not save startup work: ${firstGitLine(error)}` };
+    return { ...result, message: `Could not save startup work: ${startupGitErrorDetail(error)}` };
   }
 }

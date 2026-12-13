@@ -90,6 +90,16 @@ function capabilitiesFromPacket(packet = {}, providerName = null, customToolsAva
   const scopedPaths = [...(packet.files_to_modify || []), ...(packet.files_to_create || []), ...(packet.related_files || []),
     ...(assessment.allowed_files || []), ...(assessment.files_committed || []),
     ...(assessment.manifest?.files || []).map(file => file?.path).filter(Boolean)];
+  const grouped = role === "artificer" && tools.artifact_groups_v1 !== false;
+  // Editing an existing video or naming an MP4 output alone does not need a paid model.
+  const videoIntent = packet._raw_payload?.needs_video_generation ?? packet.needs_video_generation;
+  const videoRequested = videoIntent === true || (videoIntent == null && grouped && (!taskMode || taskMode === "content")
+    && [packet.title, packet._raw_payload?.task_spec, packet.instructions].some(value => {
+      const text = String(value || "");
+      // A prohibition counts only when its own clause names video.
+      return !/\b(?:do not|don't|never|without)\s+(?:video generation\b|(?:generat|creat|mak|produc|render|synthesiz|us)(?:e|ing)\b[^.!?\n]{0,60}\b(?:videos?|footage|clips?|mp4|video generation)\b)/i.test(text)
+        && /\bvideo generation\b|\b(?:generate|create|make|produce|render|synthesize)\b[^.!?\n]{0,100}\b(?:videos?|footage|clips?|mp4)\b/i.test(text);
+    }));
   const imageInspection = imageGenerationAvailable || taskMode === "intake_processing" || tools.image_inspection === true
     || scopedPaths.some((file) => IMAGE_INSPECTION_EXTENSIONS.includes(String(file).split(".").at(-1).toLowerCase()));
   const artifactValidation = ARTIFACT_TASK_MODE_VALUES.includes(taskMode) || tools.artifact_validation === true
@@ -103,10 +113,14 @@ function capabilitiesFromPacket(packet = {}, providerName = null, customToolsAva
       write: tools.write !== false && taskMode !== "db",
       shell: tools.shell !== false,
       tests: tools.tests !== false && taskMode !== "db",
+      ...(grouped ? { artifact_groups_v1: true, video_generation: narrowBoolCapability(tools.video_generation, videoRequested) } : {}),
       image_generation: narrowBoolCapability(tools.image_generation, imageGenerationAvailable),
       ...(imageInspection && tools.image_inspection !== false ? { image_inspection: true } : {}),
       ...(artifactValidation && tools.artifact_validation !== false ? { artifact_validation: true } : {}),
-      ...(tools.integrity_verification === true ? { integrity_verification: true } : {}),
+      ...(tools.integrity_verification === true || (["dev", "fix"].includes(role) && taskMode !== "db" && tools.integrity_verification !== false)
+        ? { integrity_verification: true } : {}),
+      ...(packet.sandbox_available === true && role === "dev" && packet._raw_payload?._approved_repo_command
+        && tools.repo_command_v1 !== false ? { repo_command_v1: true } : {}),
       project_db: ["read", "write"].includes(projectDbCapability) ? projectDbCapability : "none",
       // Only the local owner probe may establish availability; payload flags narrow it.
       environment_setup_v1: tools.environment_setup_v1 !== false,

@@ -4,6 +4,7 @@
 export const ATLAS_MUTATION_PATH_FIELDS = Object.freeze({
   write_file: ["path"],
   edit_file: ["path"],
+  run_repo_command: ["path"],
   move_file: ["source", "destination"],
   copy_file: ["destination"],
 });
@@ -13,6 +14,7 @@ export const ATLAS_MUTATION_PATH_FIELDS = Object.freeze({
 export const RUNTIME_WRITE_ACTIVITY_TOOL_NAMES = Object.freeze([
   "write_file",
   "edit_file",
+  "run_repo_command",
   "move_file",
   "copy_file",
 ]);

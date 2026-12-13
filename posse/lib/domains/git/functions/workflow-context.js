@@ -88,13 +88,13 @@ export function createGitWorkflowContext({
         : GIT_WORKFLOW_TASK_TIMEOUT_MS;
     const routes = gitWorkflowTaskRoutes(task);
     const verify = task === "gitMergeToTarget";
-    const nativeRuntime = await nativeBinaries.prepareWorkerRuntime(verify ? ["git", "test"] : ["git"], {
-      routesByBinary: { git: routes, ...(verify ? { test: [TEST_NATIVE_ROUTE] } : {}) },
+    const nativeRuntime = await nativeBinaries.prepareWorkerRuntime(verify ? ["git", "guard"] : ["git"], {
+      routesByBinary: { git: routes, ...(verify ? { guard: [TEST_NATIVE_ROUTE] } : {}) },
     });
     const lease = new WorkerPulseLease(nativeBinaries.binary("git"), routes);
-    const testLease = verify ? new WorkerPulseLease(nativeBinaries.binary("test"), [TEST_NATIVE_ROUTE]) : null;
+    const testLease = verify ? new WorkerPulseLease(nativeBinaries.binary("guard"), [TEST_NATIVE_ROUTE]) : null;
     lease.start(nativeRuntime.binaries.git?.pulses);
-    testLease?.start(nativeRuntime.binaries.test?.pulses);
+    testLease?.start(nativeRuntime.binaries.guard?.pulses);
     try {
       return await GIT_WORKFLOW_THREAD_MANAGER.run(GIT_WORKFLOW_WORKER_URL, {
         label: `git workflow ${task}`,

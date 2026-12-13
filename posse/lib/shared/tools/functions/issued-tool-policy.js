@@ -1,3 +1,4 @@
+import { ARTIFICER_WRITE_TOOLS } from "../../../catalog/tools/artificer.js";
 import { deepFreezeJson } from "../../format/functions/freeze-json.js";
 import { ENVIRONMENT_SETUP_TOOLS } from "../../../catalog/tools/environment-setup.js";
 // @ts-check
@@ -31,8 +32,10 @@ const KNOWN_ISSUED_ROLES = new Set([
 const TEST_TOOL_NAMES = DETERMINISTIC_TEST_TOOLS;
 const WRITE_TOOL_NAMES = new Set([
   ...ENVIRONMENT_SETUP_TOOLS,
+  ...ARTIFICER_WRITE_TOOLS,
   "write_file",
   "edit_file",
+  "run_repo_command",
   "move_file",
   "copy_file",
   "make_dir",

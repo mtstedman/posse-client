@@ -214,6 +214,11 @@ export async function dispatchProvider(request, {
   const dispatchCapabilities = verifyCapabilities
     ? verifyProviderDispatchCapabilitiesSync(request.provider, { manager })
     : null;
+  if (request.video != null && verifyCapabilities && !dispatchCapabilities?.requestFields?.includes("video")) {
+    throw new ProviderDispatchError("Update the native posse-remote binary to use hosted video generation", {
+      code: "provider_dispatch_incompatible", classification: "incompatible_native_version",
+    });
+  }
   const expectedAdapterVersion = dispatchCapabilities?.adapterVersions?.[request.provider] || null;
 
   const binary = manager.binary("remote");

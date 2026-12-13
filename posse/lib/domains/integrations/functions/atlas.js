@@ -93,6 +93,9 @@ export { computeAtlasLayerReadiness, summarizeAtlasReadiness } from "../../atlas
 export { enqueueAtlasSelfRepair } from "../../atlas/functions/v2/self-repair.js";
 import { enqueueAtlasSelfRepair as enqueueAtlasSelfRepairSync } from "../../atlas/functions/v2/self-repair.js";
 
+// How long a worktree join waits for the ledger before it requeues the job.
+const ATLAS_FORK_BRANCH_WAIT_MS = 120_000;
+
 const ATLAS_V2_BOOT_WORKER_URL = new URL("./atlas-v2-boot-worker.js", import.meta.url);
 // Boot-time main-view freshness checks run in a worker thread so their
 // synchronous repo-walk / better-sqlite3 work never blocks the CLI event loop
@@ -1911,20 +1914,26 @@ async function v2JoinResultAsync(args = {}) {
   let ledger = null;
   try {
     signal?.throwIfAborted();
+    const opening = Date.now();
     ledger = await Ledger.open({ dbPath: ctx.ledgerDbPath });
+    const opened = Date.now();
     signal?.throwIfAborted();
     if (!ledger.getBranch(baselineBranch)) {
       await ledger.ensureRootBranch(baselineBranch, { label: "atlas.ensureBaselineBranch" });
     }
     if (ledgerBranch && !ledger.getBranch(ledgerBranch)) {
+      // The fork is one small write. A boot-time index of main can hold the
+      // ledger for over a minute, and failing here costs a requeue delay and
+      // a second setup, so wait longer than the default before giving up.
       await ledger.forkBranch(ledgerBranch, baselineBranch, ledger.headSeq(baselineBranch), {
-        label: "atlas.forkBranch",
+        label: "atlas.forkBranch", waitMs: ATLAS_FORK_BRANCH_WAIT_MS,
       });
     }
     // Fork metadata is not source freshness. Reconcile against the actual WI
     // checkout after any handoff/rebase, before publishing a readable view.
     await ledger.closeNative();
     ledger = null;
+    const forked = Date.now();
     const refreshed = await reconcileWiSource({
       repoRoot: ctx.repoRoot, worktreePath: args.worktreePath,
       workItemId, ledgerPath: ctx.ledgerDbPath, viewPath: ctx.viewDbPath,
@@ -1936,6 +1945,19 @@ async function v2JoinResultAsync(args = {}) {
     // write hold. Mounting again here races the next sibling refresh.
     const mount = { from: "warmed", viewPath: refreshed.view_written || ctx.viewDbPath };
     const mounted = !!(mount.viewPath && fs.existsSync(mount.viewPath));
+    const view = openMountedView(mount.viewPath || ctx.viewDbPath);
+    const meta = view?.metaLocal?.();
+    // Live checkout and reusable view are different destinations. A lease
+    // can share only another publication of this exact verified generation.
+    const leaseGeneration = refreshed.verifiedHead && mounted && meta?.branch === ledgerBranch
+      && meta?.view_fingerprint && Number.isInteger(meta?.ledger_seq) && Number.isInteger(refreshed.wi_source_seq)
+      ? sha256Hex(JSON.stringify([ctx.repoRoot, args.worktreePath, ctx.ledgerDbPath, ctx.warmedViewDbPath,
+        ledgerBranch, refreshed.verifiedHead, refreshed.wi_source_seq, meta.ledger_seq, meta.layer_revision,
+        meta.layer_row_count, meta.view_fingerprint])) : null;
+    appendRunTelemetry("diagnostics", { kind: "atlas.worktree_join", work_item_id: workItemId,
+      ledger_open_ms: opened - opening, fork_and_close_ms: forked - opened,
+      source_verification_ms: refreshed.verification_ms, conductor_ms: refreshed.conductor_ms,
+      publication_within_conductor_ms: refreshed.wi_publication_ms ?? null, lease_generation: leaseGeneration });
     return {
       attempted: true,
       skipped: null,
@@ -1951,7 +1973,7 @@ async function v2JoinResultAsync(args = {}) {
       backend: "atlas-v2",
       mounted,
       mount,
-      view: openMountedView(mount.viewPath || ctx.viewDbPath),
+      view, leaseGeneration,
     };
   } catch (err) {
     signal?.throwIfAborted();
@@ -2202,7 +2224,10 @@ export async function probeAtlasGraphReadiness(opts = {}) {
   if (ledgerOk && meta) {
     let ledger = null;
     try {
-      ledger = await Ledger.open({ dbPath: graphDbPath });
+      // The probe only reads the branch head. The read-write open revalidates
+      // the whole ledger (13s on a 10 GB store), so it is the fallback for a
+      // ledger the read-only open cannot use yet.
+      try { ledger = Ledger.openReadOnly({ dbPath: graphDbPath }); } catch { ledger = await Ledger.open({ dbPath: graphDbPath }); }
       freshness = viewFreshness(meta, ledger, { layerMerge: config?.viewLayerMerge === true });
     } catch (err) {
       freshness = {

@@ -42,7 +42,7 @@ export function assertHandoffScopePreflight(packet) {
   if (!isZeroEditCodeTask(packet)) return;
   const label = packet.title ? ` "${packet.title}"` : "";
   const error = new Error(
-    `handoff preflight failed: ${packet.job_type} code task${label} has no writable scope; reroute this verification-only work to artificer/report`
+    `handoff preflight failed: ${packet.job_type} code task${label} has no writable scope; attach verification to the implementation task`
   );
   error.code = "HANDOFF_ZERO_WRITABLE_SCOPE";
   error.handoffNeedsReplan = true;
