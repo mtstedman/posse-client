@@ -22,6 +22,8 @@ import { SETTING_KEYS, SHARED_TRUNK_DEFAULTS } from "../../../catalog/settings.j
 import { MERGE_TARGET_COMPARISON_OUTCOMES } from "../../../catalog/verification.js";
 import { getAccountRepoSetting } from "../../settings/functions/account-settings.js";
 import { getDb } from "../../../shared/storage/functions/index.js";
+import { SESSION_PUBLISH_MODES } from "../../../catalog/session-sync.js";
+import { getLivePairingState } from "../../pairing/functions/state.js";
 
 // Merged without verification: unavailable on the target too, or waived
 // while unverified. The push offer reports these as unverified, not as debt.
@@ -88,6 +90,15 @@ export function createPushWorkflowHelpers(context, { auditWorktreeState, askSing
     gitExec = nativeGitExec,
     resolveSharedTrunkConfigRuntime: resolveSharedTrunkRuntime = resolveSharedTrunkConfigRuntime,
   } = context;
+
+  // A live session this process hosts, set to push merged work unasked.
+  function sessionDeploysAutomatically() {
+    try {
+      const session = getLivePairingState();
+      return session?.role === "host" && session.phase === "active"
+        && session.deploy_mode === SESSION_PUBLISH_MODES.AUTO;
+    } catch { return false; }
+  }
 
   function workItemForBranch(branchName) {
     const branch = String(branchName || "").trim();
@@ -488,9 +499,11 @@ export function createPushWorkflowHelpers(context, { auditWorktreeState, askSing
     }
   }
 
-  // Wrap-up never asks. Merged work that can be pushed is recorded as the
-  // push-offer gate (the phone's gate, and what unlocks `posse deploy` and
-  // the run screen's deploy key) and named in one line.
+  // Wrap-up asks once, at the terminal, when merged work can be pushed. The
+  // push-offer gate is recorded first (the phone's gate, and what unlocks
+  // `posse deploy` and the run screen's deploy key), so a run nobody can
+  // answer still leaves the work ready. A session on auto deploy publishes
+  // merged work itself and is not asked.
   async function offerPush(mergedCount) {
     let refreshed;
     try {
@@ -501,10 +514,15 @@ export function createPushWorkflowHelpers(context, { auditWorktreeState, askSing
       return;
     }
     const state = refreshed?.state;
-    const ready = refreshed?.ok === true || refreshed?.reason === "previously_declined";
-    if (ready && state?.pushBranch) {
+    if (refreshed?.ok === true && process.stdin.isTTY && !nonInteractive) {
+      if (!sessionDeploysAutomatically()) {
+        await runDeploy();
+        return;
+      }
+      console.log(`  ${C.dim}Auto deploy is on: the session pushes ${state.pushBranch} to ${state.effectiveRemote || "origin"} as merged work lands.${C.reset}`);
+    } else if ((refreshed?.ok === true || refreshed?.reason === "previously_declined") && state?.pushBranch) {
       const ahead = Number.isFinite(state.aheadCount) && state.aheadCount > 0 ? `${state.aheadCount} commit(s)` : "Merged work";
-      console.log(`  ${C.dim}${ahead} on ${state.pushBranch} ready to deploy to ${state.effectiveRemote || "origin"}: ${C.reset}${C.cyan}posse deploy${C.reset}${C.dim} (review first: posse deploy --diff)${C.reset}`);
+      console.log(`  ${ahead} on ${state.pushBranch} ready to deploy to ${state.effectiveRemote || "origin"}: ${C.cyan}posse deploy${C.reset}${C.dim} (review first: posse deploy --diff)${C.reset}`);
     }
     printSubRepositoryPushes(state);
     console.log("");

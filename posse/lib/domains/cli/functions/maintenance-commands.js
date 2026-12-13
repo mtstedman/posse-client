@@ -162,7 +162,7 @@ export function createMaintenanceCommands({
     initArtifactRoots(projectDir);
     const pruneMsg = pruned > 0 ? `; ${pruned} empty dir(s) pruned` : "";
     const lockMsg = prunedLocks > 0 ? `; ${prunedLocks} stale lock file(s) removed` : "";
-    console.log(`\n  ${C.green}Queue cleared.${C.reset} ${getRuntimeDbPath(projectDir)}\n  ${C.dim}(artifact files, event log, and agent call history preserved; ${cleanupFailures ? `Git cleanup incomplete, recovery artifact #${recovery.id}` : "git branches cleaned"}${pruneMsg}${lockMsg})${C.reset}\n`);
+    console.log(`\n  ${C.green}Queue cleared.${C.reset}\n  ${C.dim}(artifact files, event log, and agent call history preserved; ${cleanupFailures ? `Git cleanup incomplete, recovery artifact #${recovery.id}` : "git branches cleaned"}${pruneMsg}${lockMsg})${C.reset}\n`);
   }
 
   async function prune(argv = process.argv) {
