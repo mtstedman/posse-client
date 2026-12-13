@@ -210,6 +210,16 @@ function withAtlasFreshnessDeferral(payload = {}, nextCount = 0) {
   };
 }
 
+// A main warm running under a live lease is making progress, and everything
+// this job would do next (worktree join, ledger fork) queues behind that same
+// warm. Waiting for it here is bounded by the warm's own lease and costs no
+// worker setup; a warm that is only queued, or whose lease lapsed, is not.
+function atlasMainWarmInProgress(pendingWarmJobs = []) {
+  const now = Date.now();
+  return pendingWarmJobs.some((warmJob) => (warmJob?.status === "leased" || warmJob?.status === "running")
+    && Date.parse(String(warmJob?.lease_expires_at || "")) > now);
+}
+
 function atlasFreshnessGateDelayMs(config = {}) {
   const configured = Number(config?.viewWaitMs);
   const fallback = Number.isFinite(configured) && configured > 0
@@ -1293,10 +1303,16 @@ export class Worker {
       .map((warmJob) => Number(warmJob?.id))
       .filter((id) => Number.isFinite(id));
 
-    if (gate.action === "defer" && priorDeferrals < ATLAS_FRESHNESS_GATE_MAX_DEFERRALS) {
-      const nextDeferrals = priorDeferrals + 1;
-      job.payload_json = JSON.stringify(withAtlasFreshnessDeferral(payload, nextDeferrals));
-      updateJobPayload(job.id, job.payload_json);
+    // The deferral budget bounds a wait on a refresh nobody is working yet.
+    // Behind a warm that is running, proceeding would only spend worker setup
+    // to block on that warm's ledger gate, so that wait is not charged to it.
+    const warmInProgress = atlasMainWarmInProgress(gate.pendingWarmJobs);
+    if (gate.action === "defer" && (warmInProgress || priorDeferrals < ATLAS_FRESHNESS_GATE_MAX_DEFERRALS)) {
+      const nextDeferrals = warmInProgress ? priorDeferrals : priorDeferrals + 1;
+      if (nextDeferrals !== priorDeferrals) {
+        job.payload_json = JSON.stringify(withAtlasFreshnessDeferral(payload, nextDeferrals));
+        updateJobPayload(job.id, job.payload_json);
+      }
 
       const delayMs = atlasFreshnessGateDelayMs(config);
       const readyAt = new Date(Date.now() + delayMs).toISOString();
@@ -1321,6 +1337,7 @@ export class Worker {
           action: gate.action || null,
           target_branch: gate.targetBranch || null,
           pending_warm_job_ids: pendingIds,
+          warm_in_progress: warmInProgress,
           request: gate.request || null,
           readiness: gate.readiness || null,
         }),

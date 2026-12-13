@@ -460,6 +460,13 @@ function validationErrorCodeForAction(action, errors = []) {
   return "invalid_params";
 }
 
+// code.window's execution selectors and the agent-facing fields that fold onto
+// them (unified-selectors); the model's schema only carries the latter.
+const CODE_WINDOW_AGENT_SELECTOR_FIELDS = Object.freeze({
+  identifiersToFind: "names",
+  symbolId: "symbols",
+});
+
 export function validationFailureForAction(action, call, errors = []) {
   const invalidOpaqueId = errors.some((error) => error?.path === "$.symbolId" && error?.code === "pattern");
   if (["symbol.get", "symbol.card", "symbol.callers"].includes(action) && invalidOpaqueId) {
@@ -475,6 +482,11 @@ export function validationFailureForAction(action, call, errors = []) {
     };
   }
   const sentFields = Object.keys(call || {}).filter((field) => field !== "action").sort();
+  // The call arrives folded, so the message echoes the two execution selectors
+  // under the agent-facing names the model was issued and typed.
+  const sentAgentFields = [...new Set(
+    sentFields.map((field) => CODE_WINDOW_AGENT_SELECTOR_FIELDS[field] || field),
+  )].sort();
   const symbolId = typeof call?.symbolId === "string" ? call.symbolId : "";
   const validSymbolId = /^[0-9a-f]{64}:[0-9]+$/u.test(symbolId);
   const hasIdentifiers = Array.isArray(call?.identifiersToFind) && call.identifiersToFind.length > 0;
@@ -500,7 +512,7 @@ export function validationFailureForAction(action, call, errors = []) {
     ? "symbols takes a symbol from an Atlas result; send a name in names with file."
     : "Choose the nearest accepted shape and add its missing fields.";
   return {
-    message: `Invalid ATLAS parameters for code.window: ${correction} Accepted shapes: ${acceptedShapes.join(" or ")} You sent: ${sentFields.join(", ") || "no fields"}; nearest shape needs: ${[...new Set(missingFields)].join(", ") || "field corrections shown below"}.`,
+    message: `Invalid ATLAS parameters for code.window: ${correction} Accepted shapes: ${acceptedShapes.join(" or ")} You sent: ${sentAgentFields.join(", ") || "no fields"}; nearest shape needs: ${[...new Set(missingFields)].join(", ") || "field corrections shown below"}.`,
     details: {
       errors,
       acceptedShapes,

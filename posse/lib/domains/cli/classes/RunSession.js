@@ -170,6 +170,7 @@ export class RunSession {
       Scheduler,
       primeProviderUsageAuth,
       primeProviderUsageAuthAsync,
+      primeProviderDispatchCapabilities,
       getProviderHealth,
       PROJECT_DIR,
       checkRemotePromptBundleReadiness,
@@ -635,6 +636,13 @@ export class RunSession {
   // the start and fill in as each step runs.
   boot.seedChecklist();
 
+  // Provider readiness asks posse-remote which adapters it serves, and the
+  // synchronous form of that probe holds the event loop for the whole spawn.
+  // Start it off the loop now; the provider chips below wait for the answer.
+  const providerDispatchPrime = typeof primeProviderDispatchCapabilities === "function"
+    ? primeProviderDispatchCapabilities()
+    : null;
+
   // Pre-populate the per-language matrix with `waiting` rows so the user
   // sees from t=0 which languages will be indexed once Phase 1 (git +
   // cleanup + readiness) resolves. The filesystem scan inside
@@ -715,6 +723,7 @@ export class RunSession {
   const providerWarmups = [];
   if (typeof getProviderHealth === "function") {
     try {
+      await providerDispatchPrime;
       for (const row of getProviderHealth() || []) {
         const providerName = normalizeProviderStepName(row?.provider || row?.name);
         // "-images" capability rows are folded into the base provider chip by

@@ -78,12 +78,15 @@ function isPlainObject(value) {
 export function callEngagementMethodSync(method, payload, { manager = nativeBinaries, timeoutMs = ENGAGEMENT_SYNC_TIMEOUT_MS } = {}) {
   if (!manager.shouldUse("remote")) throw engagementError("unavailable", "posse-remote is unavailable");
   const envelope = buildRemoteNativeRequest(method, payload);
-  const result = manager.binary("remote").runSync(method, [], {
+  return engagementMethodData(method, manager.binary("remote").runSync(method, [], {
     input: `${JSON.stringify(envelope)}\n`,
     json: true,
     timeoutMs,
     localPolicy: true,
-  });
+  }));
+}
+
+function engagementMethodData(method, result) {
   if (!result.ok) {
     throw engagementError("call-failed", String(result.stderr || result.error?.message || `${method} failed`).trim());
   }
@@ -124,8 +127,16 @@ function probeProviderDispatchContract(opts) {
   try {
     capabilities = callEngagementMethodSync(ENGAGEMENT_CAPABILITIES_METHOD, null, opts);
   } catch (error) {
-    return { failure: { reason: error?.reason || "call-failed", message: String(error?.message || error) } };
+    return providerDispatchProbeFailure(error);
   }
+  return providerDispatchProbe(capabilities);
+}
+
+function providerDispatchProbeFailure(error) {
+  return { failure: { reason: error?.reason || "call-failed", message: String(error?.message || error) } };
+}
+
+function providerDispatchProbe(capabilities) {
   const dispatch = capabilities.providerDispatch;
   const toolGateway = dispatch?.toolGateway;
   if (!isPlainObject(dispatch)
@@ -197,6 +208,40 @@ export function verifyProviderDispatchCapabilitiesSync(provider, opts = {}) {
   }
   if (outcome.failure) throw engagementError(outcome.failure.reason, outcome.failure.message);
   return outcome.dispatch;
+}
+
+/**
+ * Answer the provider-dispatch probe off the event loop and store it where
+ * verifyProviderDispatchCapabilitiesSync reads it, so a caller that can wait
+ * (boot) spares the synchronous readers that follow the blocking spawn. A
+ * contract answer still inside its TTL is kept; a failed probe is stored like
+ * any other and never thrown. A handle with no asynchronous runner is left to
+ * the synchronous path.
+ *
+ * @param {{ manager?: import("../../tools/classes/BinaryManager.js").BinaryManager, timeoutMs?: number }} [opts]
+ */
+export async function primeProviderDispatchCapabilities({ manager = nativeBinaries, timeoutMs = ENGAGEMENT_SYNC_TIMEOUT_MS } = {}) {
+  const handle = remoteBinaryHandle(manager);
+  if (typeof handle?.run !== "function") return;
+  const identity = engagementBinaryIdentity(manager);
+  const cached = providerDispatchCapabilityProbes.get(handle);
+  const ageMs = cached ? Date.now() - cached.probedAt : -1;
+  if (cached?.identity === identity && cached.dispatch
+    && ageMs >= 0 && ageMs < PROVIDER_DISPATCH_CAPABILITIES_TTL_MS) return;
+  let probe;
+  try {
+    if (!manager.shouldUse("remote")) throw engagementError("unavailable", "posse-remote is unavailable");
+    const envelope = buildRemoteNativeRequest(ENGAGEMENT_CAPABILITIES_METHOD, null);
+    probe = providerDispatchProbe(engagementMethodData(ENGAGEMENT_CAPABILITIES_METHOD, await handle.run(ENGAGEMENT_CAPABILITIES_METHOD, [], {
+      input: `${JSON.stringify(envelope)}\n`,
+      json: true,
+      timeoutMs,
+      localPolicy: true,
+    })));
+  } catch (error) {
+    probe = providerDispatchProbeFailure(error);
+  }
+  providerDispatchCapabilityProbes.set(handle, { ...probe, identity, probedAt: Date.now() });
 }
 
 /**

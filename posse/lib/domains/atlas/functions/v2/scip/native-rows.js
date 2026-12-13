@@ -153,9 +153,14 @@ function scipFilesetHash(documents) {
   const pairs = documents.map((document) => {
     const repoPath = String(document?.relative_path || document?.relativePath || "");
     const bytes = document?.source_bytes ?? document?.sourceBytes;
-    const content = bytes && (Array.isArray(bytes) || ArrayBuffer.isView(bytes))
-      ? Buffer.from(/** @type {any} */ (bytes))
-      : Buffer.from(String(document?.text || ""), "utf8");
+    const hasBytes = bytes && (Array.isArray(bytes) || ArrayBuffer.isView(bytes));
+    const text = String(document?.text || "");
+    // A document with neither bytes nor text (its file left the tree after the
+    // index was staged) has no content identity. The native session commits
+    // it with an empty hash, so hashing the empty string here would make
+    // finalize reject every index that names a deleted file.
+    if (!hasBytes && !text) return [repoPath, ""];
+    const content = hasBytes ? Buffer.from(/** @type {any} */ (bytes)) : Buffer.from(text, "utf8");
     return [repoPath, createHash("sha256").update(content).digest("hex")];
   }).sort((left, right) => Buffer.compare(Buffer.from(left[0]), Buffer.from(right[0])));
   return createHash("sha256").update(pairs.map(([repoPath, hash]) => `${repoPath}\0${hash}`).join("\n")).digest("hex");

@@ -26,6 +26,12 @@ export async function prepareFinalReviewWrapUp({ job, cwd, committedHash, commit
   // is still pending, so the deterministic audit runs it (once, on the
   // committed tree) before the review's verdict stands.
   if ((evidence.declared_plan?.deferred_checks || []).some((check) => check?.runs_at === "assessment")) return null;
+  // The review ran the changed test files once, on the candidate tree, with
+  // no run at the lineage base. A failure there may predate the change (an
+  // edited suite runner fails for its other files), and only the assessed
+  // commit's audit attributes it, so a failed run is never reused as the
+  // receipt.
+  if (evidence.changed_tests?.status === "failed") return null;
   const revision = committedHash || await currentCommit(cwd);
   const verificationIdentity = () => finalReviewVerificationIdentity(cwd, { payload, commit: revision });
   if (review?.outcome !== "pass" || !evidence?.identity || !Object.hasOwn(evidence, "scoped_checks")

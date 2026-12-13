@@ -46,21 +46,22 @@ export function runSqliteWrite(dbPath, fn, options = {}) {
  * its work. `fn` receives `release()`; the gate is released at the first of
  * release() or fn settling, while the returned promise still settles with
  * fn's own outcome. Only the gated prefix waits behind earlier writers.
+ * `gateInfo` is the gate's own acquisition record, as runSqliteWrite passes it.
  *
  * @template T
  * @param {string} dbPath
- * @param {(context: { release: () => void }) => T | Promise<T>} fn
+ * @param {(context: { release: () => void, gateInfo: Record<string, any> }) => T | Promise<T>} fn
  * @param {Record<string, any>} [options]
  * @returns {Promise<T>}
  */
 export async function runSqliteWriteUntilReleased(dbPath, fn, options = {}) {
   /** @type {Promise<T> | null} */
   let task = null;
-  await runSqliteWrite(dbPath, async () => {
+  await runSqliteWrite(dbPath, async (gateInfo = {}) => {
     /** @type {() => void} */
     let release = () => {};
     const released = new Promise((resolve) => { release = () => resolve(undefined); });
-    task = Promise.resolve().then(() => fn({ release }));
+    task = Promise.resolve().then(() => fn({ release, gateInfo }));
     await Promise.race([released, task.then(() => undefined, () => undefined)]);
   }, options);
   return /** @type {Promise<T>} */ (task);

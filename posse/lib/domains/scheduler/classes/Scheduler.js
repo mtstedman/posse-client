@@ -24,7 +24,7 @@ import { WORK_ITEM_ORDER_WAIT_REASON } from "../../queue/functions/work-item-ord
 import { getDb } from "../../../shared/storage/functions/index.js";
 import { getAttempts } from "../../queue/functions/attempts.js";
 import { C } from "../../../shared/format/functions/colors.js";
-import { primeProviderUsageAuthAsync } from "../../providers/functions/provider.js";
+import { primeProviderDispatchCapabilities, primeProviderUsageAuthAsync } from "../../providers/functions/provider.js";
 import { log } from "../../../shared/telemetry/functions/logging/logger.js";
 import { recordRunDiagnostic, startRunHeartbeat } from "../../../shared/telemetry/functions/run-diagnostics.js";
 import { maybeRunRuntimeRetention } from "../../ui/functions/admin/retention.js";
@@ -1020,6 +1020,9 @@ export class Scheduler {
       if (typeof onBootEvent !== "function") return;
       try { onBootEvent({ label, ...patch }); } catch { /* observational */ }
     };
+    // Boot may have installed another posse-remote since the last answer, and
+    // the liveness read would otherwise re-ask it with a blocking spawn.
+    await primeProviderDispatchCapabilities();
     const providerLiveness = providerAuthLivenessProbe({ projectDir: this.projectDir, primeAuth: false });
     this._log(`Boot: provider auth liveness: ${formatProviderAuthLivenessProbe(providerLiveness)}`, providerLiveness.ok ? "green" : "yellow");
     for (const h of providerLiveness.providers) {

@@ -2469,6 +2469,11 @@ export class PersistentMcpOwner {
               )) });
             return;
           }
+          // Asking for review is the agent moving on from the file it edited
+          // last, with its session still open. Refresh that file while the
+          // declared tests run, or the reviewer's handoff waits out the
+          // refresh on its first ATLAS call.
+          void flushSharedAtlasToolExecutorDeferredRefreshes({ sessionId: session?.id || id });
           // Runs the declared tests and a reviewer child of this agent call;
           // the owner's progress heartbeat holds the transport open meanwhile.
           const startedAt = Date.now();

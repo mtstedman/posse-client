@@ -1215,9 +1215,17 @@ export class ParseEngine {
                 throw new Error("WI live overlay did not index every eligible path");
               }
             }
-            await this.#warmWi(payload, base);
+            // Live edits usually reconcile the mounted view before the commit
+            // lands. When it already holds this ledger head, check it in place
+            // (as the worktree join does) instead of building a parked copy
+            // that the mount below would leave unused.
+            const mountedViewPath = worktreeViewPath(sourceRoot);
+            const mountedIsCurrent = !payload.out_view_path && !!this.#currentViewMeta(mountedViewPath, branch);
+            await this.#warmWi(mountedIsCurrent ? { ...payload, out_view_path: mountedViewPath } : payload, base);
             const mounted = await this.mountForWorktreeAsync({ workItemId: payload.work_item_id, ledgerBranch: branch, worktreePath: sourceRoot });
-            base.view_written = mounted.viewPath;
+            // An unchanged mount published nothing: the view #warmWi wrote, and
+            // stamped view_etag from, stays the one reported.
+            if (mounted.from !== "none") base.view_written = mounted.viewPath;
             base.wi_source_verified = true;
           } else {
             await this.#warmWi(payload, base);
@@ -1945,6 +1953,34 @@ export class ParseEngine {
   }
 
   /**
+   * Meta of the view at `viewPath` when it is the current materialization of
+   * `branch` at its ledger head under this engine's build mode; null when it
+   * is missing, unreadable, or stale.
+   *
+   * @param {string} viewPath
+   * @param {string} branch
+   * @returns {import("../../functions/v2/contracts/schemas.js").ViewMeta | null}
+   */
+  #currentViewMeta(viewPath, branch) {
+    if (!fs.existsSync(viewPath)) return null;
+    let meta = null;
+    try {
+      const view = View.mount({ dbPath: viewPath });
+      try { meta = view.metaLocal(); }
+      finally { view.close(); }
+    } catch {
+      // Corrupt / partial file: the caller rebuilds from the ledger.
+      return null;
+    }
+    return meta
+      && meta.branch === branch
+      && meta.ledger_seq === this.#ledger.headSeq(branch)
+      && this.#viewMetaMatchesBuildMode(meta)
+      ? meta
+      : null;
+  }
+
+  /**
    * Build a view file for a WI based on current ledger state. The view
    * file is parked at out_view_path (typically the warmed slot). At
    * mount time, the worktree-lifecycle pipeline hook either renames it
@@ -1981,23 +2017,9 @@ export class ParseEngine {
         const checkBranch = this.#ledger.getBranch(branchForFreshness)
           ? branchForFreshness
           : this.#defaultBranch;
-        const headSeqNow = this.#ledger.headSeq(checkBranch);
-        /** @type {{ ledger_seq: number, built_at: string, branch: string } | null} */
-        let existingMeta = null;
-        try {
-          await this.#emitStage("view", `checking existing view ${path.basename(outPath)}`);
-          const existing = View.mount({ dbPath: outPath });
-          try { existingMeta = existing.metaLocal(); }
-          finally { existing.close(); }
-        } catch {
-          // Corrupt / partial file — fall through and rebuild from ledger.
-          existingMeta = null;
-        }
-        const stale = !existingMeta
-          || existingMeta.branch !== checkBranch
-          || existingMeta.ledger_seq !== headSeqNow
-          || !this.#viewMetaMatchesBuildMode(existingMeta);
-        if (!stale && existingMeta) {
+        await this.#emitStage("view", `checking existing view ${path.basename(outPath)}`);
+        const existingMeta = this.#currentViewMeta(outPath, checkBranch);
+        if (existingMeta) {
           base.view_written = outPath;
           base.view_etag = existingMeta.built_at;
           await this.#emitStage("embeddings", `checking embeddings for ${path.basename(outPath)}`);

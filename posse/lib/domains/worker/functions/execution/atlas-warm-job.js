@@ -27,7 +27,7 @@ import {
 } from "../../../queue/functions/index.js";
 import { parseJobPayload } from "../../../queue/functions/payload.js";
 import { ATLAS_WARM_JOB_POLICY } from "../../../atlas/functions/v2/contracts/jobs.js";
-import { runSqliteWrite } from "../../../../shared/concurrency/functions/sqlite-gate.js";
+import { runSqliteWriteUntilReleased } from "../../../../shared/concurrency/functions/sqlite-gate.js";
 import { appendRunTelemetry } from "../../../../shared/telemetry/functions/run-telemetry.js";
 import { recordWaitingLaneTelemetry } from "../../../observability/functions/waiting-lane-telemetry.js";
 import { resolveTargetBranchAsync } from "../../../git/functions/target-branch.js";
@@ -832,11 +832,14 @@ export function deferAtlasWarmAfterGateBusy(worker, job, attemptId, startTime, l
 /**
  * Delegate the warm to the persistent Atlas-Conductor daemon, which hosts a
  * `ParseEngine` over warm Ledger/View handles for the whole session (no per-job
- * thread spawn or DB reopen). The parent still holds the process-wide SQLite
- * write gate (`runSqliteWrite`) for the ledger path across the call, so no other
- * main-thread writer races the conductor; the conductor serializes its own ops
- * internally on its write-queue semaphore. ParseEngine writes the merged view
- * itself from the job's `out_view_path`.
+ * thread spawn or DB reopen). The parent holds the process-wide SQLite write
+ * gate for the ledger path until the warm's ledger/view work is durable, so no
+ * other main-thread writer races the conductor; the conductor serializes its
+ * own ops internally on its write-queue semaphore. The deferred embedding flush
+ * that follows writes only the embedding store, so the gate is released before
+ * it: holding it across that encode timed out worktree joins waiting on the
+ * ledger. ParseEngine writes the merged view itself from the job's
+ * `out_view_path`.
  *
  * Progress is coarser than the old per-job worker: the Daemon transport is
  * strict request/response, so ParseEngine's per-stage `onProgress` lines are not
@@ -945,9 +948,9 @@ async function runRealWarmer({ payload, branch, paths, worker, jobId, baselineBr
       }, { label: `${label} embedding store` });
     };
     try {
-      const executeWarm = (sourceProof = null, sourceLockHeld = false) => runSqliteWrite(
+      const executeWarm = (sourceProof = null, sourceLockHeld = false) => runSqliteWriteUntilReleased(
         ledgerPath,
-        async (gateInfo = {}) => {
+        async ({ release, gateInfo }) => {
           const conductorStartedAt = nowMs();
           logAtlasWarmTelemetry("atlas.warm.conductor_start", {
             ...warmTelemetry,
@@ -973,7 +976,7 @@ async function runRealWarmer({ payload, branch, paths, worker, jobId, baselineBr
               // The conductor gets its OWN full runtime budget, measured from
               // gate acquisition — gate-wait is bounded separately by waitMs
               // below and must not be charged against the conductor deadline.
-              { signal: abortSignal, timeoutMs: budgetMs, onProgress },
+              { signal: abortSignal, timeoutMs: budgetMs, onProgress, onSourceIntakeDone: release },
             );
             if (result.generation_proof_reason === "durable_generation_publication_failed") {
               logAtlasWarmTelemetry("atlas.main_generation.not_published", {

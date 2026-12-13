@@ -491,10 +491,18 @@ export function createConductorDaemon(opts = {}) {
     // DB/view mutation and ANN flush are separate target-scoped holds. This
     // releases the reader latch between them and lets unrelated WI reads run
     // throughout the long encode/save phase.
-    const result = await targetLocalWarm(opts, reqOpts);
+    //
+    // `onSourceIntakeDone` fires between the two: ledger intake, the view, and
+    // any generation publication are durable, and the flush that follows
+    // writes only the embedding store. Callers release their ledger gate there.
+    const { onSourceIntakeDone = null, ...daemonOpts } = reqOpts || {};
+    const result = await targetLocalWarm(opts, daemonOpts);
     const flushKey = String(result?.embedding_flush_key || "");
     if (!flushKey) return result;
-    return flushEmbeddings({ repoRoot: opts?.repoRoot, flushKey }, reqOpts);
+    if (typeof onSourceIntakeDone === "function") {
+      try { onSourceIntakeDone(result); } catch { /* the flush still settles the warm */ }
+    }
+    return flushEmbeddings({ repoRoot: opts?.repoRoot, flushKey }, daemonOpts);
   };
   const warm = (opts, reqOpts) => {
     const purpose = String(opts?.job?.purpose || "");

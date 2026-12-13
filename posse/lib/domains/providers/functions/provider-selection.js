@@ -22,6 +22,7 @@ import { providerPauseSettingKey, readProviderPauseRecord, writeProviderPause } 
 import { providerRegistry, optionalProvidersMissingModule, reloadOptionalProvider } from "../classes/registry-singleton.js";
 import { providerRuntimeState } from "../classes/runtime-state-singleton.js";
 import { verifyProviderDispatchCapabilitiesSync } from "../../../shared/native/functions/engagement-client.js";
+export { primeProviderDispatchCapabilities } from "../../../shared/native/functions/engagement-client.js";
 import { getDefaultTierModel, PROVIDER_OPTIONS } from "./model-catalog.js";
 import { isProviderEnabledByCatalog } from "./model-catalog-store.js";
 import { resolveEffectiveTierModel } from "./model-catalog-validate.js";
