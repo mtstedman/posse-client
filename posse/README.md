@@ -1040,8 +1040,11 @@ Windows uses a low-privilege AppContainer and a Job Object. macOS requires
 
 The generator reads a private snapshot of the tracked
 script and declared inputs. Include every helper and data file, or declare
-their tracked directories. Computed imports must resolve inside that snapshot.
-Installed `node_modules` and test dependency traces do not grant access.
+their tracked directories. Input names may contain spaces and Unicode. Hidden
+entries and `node_modules` are excluded. A directory with no eligible files
+or an unsupported visible path stops the command before launch. Computed
+imports must resolve inside the snapshot. Test dependency traces do not grant
+access.
 The script must print one nonempty
 UTF-8 result of at most 4 MiB with `--stdout`. Only the harness writes the
 result, after rechecking approval and scope. There is no unsandboxed fallback.
