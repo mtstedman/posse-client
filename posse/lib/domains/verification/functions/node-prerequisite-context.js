@@ -1,3 +1,6 @@
+import { nodeToolEnvironment } from "../../environments/functions/node-package-manager-runtime.js";
+import { findCommandOnPath } from "../../../shared/platform/functions/command-launch.js";
+import { inspectWorkspaceInstall } from "../../system/functions/workspace-install.js";
 import { resolvePackageManagerContext, splitPlannerTestInvocation } from "./planner-test-command.js";
 import { NODE_PACKAGE_MANAGER_EXECUTABLES } from "../../../catalog/node-package-managers.js";
 import fs from "node:fs";
@@ -73,13 +76,22 @@ export function nodePrerequisiteContext(projectDir, command, receipt = null) {
   return {
     projectDir: installRoot,
     importer,
+    ...(executable === "pnpm" || executable === "pnpm.cmd" || /\bspawn(?:Sync)? pnpm(?:\.cmd)? ENOENT\b/i.test(output)
+      ? { requiresPnpm: true } : {}),
     missingPackage: missingPackage || declaredPackage,
     ...(declaredPackage ? { packageDirectoryOnly: true } : {}),
   };
 }
 
-export function nodePrerequisiteReady(context) {
-  if (!context?.missingPackage) {
+export function nodePrerequisiteReady(context, { env = process.env, posseRoot = null } = {}) {
+  if (!context?.projectDir) return false;
+  try {
+    const workspace = inspectWorkspaceInstall(context.projectDir);
+    if (workspace.missing.length) return false;
+    if ((workspace.inputs.length || context.requiresPnpm)
+      && !findCommandOnPath("pnpm", { env: nodeToolEnvironment(env, { posseRoot }) })) return false;
+  } catch { return false; }
+  if (!context.missingPackage) {
     try { return fs.statSync(path.join(context.projectDir, "node_modules")).isDirectory(); } catch { return false; }
   }
   if (context.packageDirectoryOnly) {

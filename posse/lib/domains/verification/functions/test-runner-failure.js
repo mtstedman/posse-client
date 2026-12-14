@@ -86,12 +86,19 @@ export function classifyNestedRunnerInfrastructureFailure(command, result, { pro
   };
   const packageManager = NODE_PACKAGE_MANAGER_EXECUTABLES
     .includes(executable);
-  const nestedExecutableMissing = packageManager && (
+  const nodeWrapper = ["node", "node.exe"].includes(executable);
+  const missingManager = /^\s*(?:Error:\s*)?spawn(?:Sync)?\s+(\S+)\s+ENOENT\b/im.exec(output)?.[1];
+  const nestedNodeSetup = nodeWrapper
+    && !/^(?:\s*(?:ℹ|#) (?:fail (?:[2-9]|[1-9]\d+)|pass [1-9]\d*)|.*\berror TS\d+:|\s*AssertionError[^\n]*expected|\s*FAIL\s+)/im.test(output)
+    && (NODE_PACKAGE_MANAGER_EXECUTABLES.includes(missingManager?.toLowerCase())
+      || (/\bnode_modules missing\b/i.test(output)
+        && /^\s*(?:spawn ENOENT\b|(?:\/bin\/)?(?:ba)?sh:\s*(?:\d+:\s*)?[^\n]+:\s*(?:command )?not found\s*$)/im.test(output)));
+  const nestedExecutableMissing = nestedNodeSetup || (packageManager && (
     /\bspawn\s+ENOENT\b/i.test(output)
     || /\bnode_modules missing\b/i.test(output)
     || /(?:^|\n)(?:\/bin\/)?(?:ba)?sh:\s*\d*:\s*[^\n]+:\s*(?:not found|command not found)\b/i.test(output)
     || /is not recognized as an internal or external command/i.test(output)
-  );
+  ));
   // `composer test` in a worktree without vendor/ ends with
   // `sh: 1: vendor/bin/phpunit: not found` and exit 127. Composer and PHP
   // pass a script's 127 through; it means a runner is missing, not a failure.

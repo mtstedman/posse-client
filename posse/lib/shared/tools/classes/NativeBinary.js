@@ -1,3 +1,4 @@
+import { nodeToolEnvironment } from "../../../domains/environments/functions/node-package-manager-runtime.js";
 import { NATIVE_AUTH_CONTEXT_MISSING_CODE, NATIVE_AUTH_CONTEXT_MISSING_DIAGNOSTIC_KIND } from "../../../catalog/binary.js";
 import { latestWorkerPulses } from "../../native/functions/worker-pulse.js";
 // @ts-check
@@ -1994,7 +1995,10 @@ export class NativeBinary {
    * @returns {NodeJS.ProcessEnv}
    */
   #childEnv(optsEnv) {
-    const base = optsEnv || buildRuntimeEnv();
+    // Guard can start a Node wrapper that itself invokes the package manager.
+    // Use the same managed shims as direct verification, including daemon starts.
+    const runtime = optsEnv || buildRuntimeEnv();
+    const base = this.name === "guard" ? nodeToolEnvironment(runtime) : runtime;
     if (!this.keyGated) return base;
     const env = { ...base };
     // Native helpers never receive the raw Posse API key — not in argv, env,

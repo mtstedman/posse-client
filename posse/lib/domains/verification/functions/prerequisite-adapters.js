@@ -774,7 +774,7 @@ export async function repairVerificationPrerequisites({
       const adapter = VERIFICATION_PREREQUISITE_ADAPTERS[ecosystem];
       const dependencyRoot = ecosystem === "node" ? nodeContext.projectDir : root;
       const verify = () => ecosystem === "node"
-        ? nodePrerequisiteReady(nodeContext)
+        ? nodePrerequisiteReady(nodeContext, { env, posseRoot })
         : adapter.verify({ projectDir: dependencyRoot, env, posseRoot });
       if (ecosystem === "node" && linkFromPrimary) {
         let link;

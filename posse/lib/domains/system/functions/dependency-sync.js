@@ -35,6 +35,8 @@ import { commandSpawnSpec, findCommandOnPath } from "../../../shared/platform/fu
 import { glibcFloorProblem, runtimeGlibcVersion } from "../../../shared/platform/functions/native-runtime-floor.js";
 import { filterProcessEnv, isUnboundedCommandTimeout } from "../../../shared/platform/functions/process-env.js";
 import { managedInstallStateRoot, managedToolRoot } from "../../../shared/platform/functions/managed-install-state.js";
+import { inspectWorkspaceInstall } from "./workspace-install.js";
+import { nodeToolEnvironment } from "../../environments/functions/node-package-manager-runtime.js";
 import { npmInstalledPackageDirs } from "./node-lock-validation.js";
 import { repairPosseNodeTreeUnlocked } from "./posse-node-repair.js";
 
@@ -182,8 +184,8 @@ function nodeManifestFiles(root) {
   ].filter(fileExists);
 }
 
-function nodeManifestHash(root) {
-  const files = nodeManifestFiles(root);
+function nodeManifestHash(root, workspaceInputs = []) {
+  const files = [...nodeManifestFiles(root), ...workspaceInputs.filter(fileExists)];
   if (files.length === 0) return "";
   const payload = files.map((file) => {
     const rel = path.relative(root, file).replace(/\\/g, "/");
@@ -402,7 +404,9 @@ function inspectNodeProject(root) {
   const missingLocked = (manager === "npm" ? npmInstalledPackageDirs(root) : [])
     .filter((relative) => !dirExists(path.join(root, ...relative.split("/"))));
   const missingNodeModules = !dirExists(nodeModules);
-  const manifestHash = nodeManifestHash(root);
+  const workspace = manager === "pnpm" ? inspectWorkspaceInstall(root) : null;
+  if (workspace) missingRequired.push(...workspace.missing);
+  const manifestHash = nodeManifestHash(root, workspace?.inputs);
   const installedManifestHash = readNodeManifestStamp(root);
   const stale = Boolean(installedManifestHash && manifestHash && installedManifestHash !== manifestHash);
   const needsStamp = Boolean(!missingNodeModules && manifestHash && !installedManifestHash);
@@ -767,11 +771,20 @@ async function ensurePosseNodeTree(entry, opts) {
 }
 
 async function ensureNodeProject(entry, opts) {
-  const before = inspectNodeProject(entry.root);
+  let before;
+  try { before = inspectNodeProject(entry.root); }
+  catch (error) {
+    return { label: entry.label, root: entry.root, ok: false, status: "failed", action: "inspect", message: error.message };
+  }
   if (!before.present) return before;
   const command = packageManagerCommand(before.manager);
   const args = installArgsForPackageManager(before.manager, entry.root, opts);
   const installLabel = `${before.manager} ${args[0] || "install"}`;
+  const nodeEnv = nodeToolEnvironment(dependencyInstallEnv(), { posseRoot: opts.posseRoot });
+  const available = findCommandOnPath(command, { env: nodeEnv });
+  if (!available && before.manager === "pnpm") {
+    return { ...before, label: entry.label, ok: false, status: "failed", action: "install", message: "pnpm is not available on PATH" };
+  }
   if (before.status === "ok" && opts.forceNodeInstall !== true) {
     return { ...before, label: entry.label, action: "none", message: "node packages ready" };
   }
@@ -804,7 +817,7 @@ async function ensureNodeProject(entry, opts) {
     before.needs_stamp ? "install tree not verified" : "",
   ].filter(Boolean).join(", ");
 
-  if (!commandOnPath(command)) {
+  if (!available) {
     return { ...before, label: entry.label, ok: false, status: "failed", action: "install", message: `${before.manager} is not available on PATH` };
   }
   if (opts.dryRun) {
@@ -814,6 +827,7 @@ async function ensureNodeProject(entry, opts) {
   opts.onProgress?.(`${entry.label}: ${installLabel}`);
   const run = await runCommand(command, args, {
     cwd: entry.root,
+    extraEnv: nodeEnv,
     timeoutMs: opts.timeoutMs,
     onProgress: (line) => opts.onProgress?.(`${entry.label}: ${line}`),
   });
