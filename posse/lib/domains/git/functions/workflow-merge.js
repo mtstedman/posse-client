@@ -1705,6 +1705,7 @@ export function createMergeWorkflowHelpers(context, {
             matched: candidateTests.matched,
             passed: candidateTests.passed,
             failed: candidateTests.failed,
+            unavailable: candidateTests.unavailable,
             tests: candidateTests.results.slice(0, MERGE_GATE_STORED_RESULTS).map((result) => ({
               test_id: result.test?.id || null,
               name: result.test?.name || null,

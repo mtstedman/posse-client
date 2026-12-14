@@ -161,10 +161,22 @@ function indexedMergeResults({ checkout, reset, targetHead, candidateCommit, dea
     })?.results?.[0] : null;
     const debt = compare && isBaselineTestFailure(row, before);
     const ok = row?.ok === true || debt;
+    // The spec reporter can show a synthetic passing file even when node:test
+    // observed zero registered tests. Preserve Guard's verdict and keep the gate closed.
+    const unavailable = !ok && ["unavailable", "infrastructure_error"].includes(row?.outcome);
     const reason = row?.reason || (remaining() < 1000 ? "merge budget exhausted" : "test worker unavailable");
+    const noTests = reason === "no_tests_executed" || reason === "tests_skipped";
+    const summary = reason === "no_tests_executed" && row?.runner === "node_test"
+      && row.execution_evidence?.registered_tests === false
+      ? "No registered node:test cases ran. Register a test or map the file to the repository test runner."
+      : `Required test unavailable (${reason}).`;
     return { ...row, source: "indexed_test", result_source: row?.source, test: { name: file },
-      ok, status: ok ? "passed" : "failed", baseline_status: before?.status || (!modified ? "absent" : row?.ok ? "not_needed" : "unknown"),
-      debt_only: debt, ...(ok ? {} : {
+      ok, status: ok ? "passed" : unavailable ? "unavailable" : "failed",
+      baseline_status: before?.status || (!modified ? "absent" : row?.ok ? "not_needed" : "unknown"),
+      debt_only: debt, ...(ok ? {} : unavailable ? {
+        failure_kind: noTests ? MERGE_CHECK_FAILURE_KINDS.NO_TESTS : MERGE_CHECK_FAILURE_KINDS.MISSING_RUNNER,
+        failure_summary: summary, failure: { message: summary },
+      } : {
         failure_kind: row?.timed_out ? MERGE_CHECK_FAILURE_KINDS.TIMEOUT
           : row?.ok === false ? MERGE_CHECK_FAILURE_KINDS.TEST_FAILURE : MERGE_CHECK_FAILURE_KINDS.SPAWN_ERROR,
         failure: { message: row?.stderr || row?.stdout || reason },
