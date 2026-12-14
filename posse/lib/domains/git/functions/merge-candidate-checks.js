@@ -142,21 +142,28 @@ function indexedMergeResults({ checkout, reset, targetHead, candidateCommit, dea
   if (!changed) throw new Error("Unable to determine changed tests on the merge candidate");
   const remaining = () => Math.min(MERGE_DECLARED_CHECK_TIMEOUT_MS,
     deadlineMs == null ? Infinity : Math.max(0, deadlineMs - Date.now()));
-  return [...changed.added, ...changed.modified].map(file => {
+  // A baseline can only explain a candidate product failure. Run every candidate
+  // first so a slow target suite cannot consume the budget for passing checks.
+  const candidates = [...changed.added, ...changed.modified].map(file => {
     reset();
     const paths = [file];
     const modified = changed.modified.includes(file);
-    const before = modified && remaining() >= 1000 ? testRunner.sync("baseline", checkout, {
-      base: targetHead, paths, timeoutMs: Math.floor(remaining() / 2),
-    })?.results?.[0] : null;
     const row = remaining() >= 1000 ? testRunner.sync("run", checkout, {
       paths, timeoutMs: remaining(), recorded_by: "merge",
     })?.results?.[0] : null;
-    const debt = modified && row?.outcome === "product_failed" && isBaselineTestFailure(row, before);
+    return { file, modified, paths, row };
+  });
+  return candidates.map(({ file, modified, paths, row }) => {
+    const compare = modified && row?.outcome === "product_failed";
+    if (compare && remaining() >= 1000) reset();
+    const before = compare && remaining() >= 1000 ? testRunner.sync("baseline", checkout, {
+      base: targetHead, paths, timeoutMs: remaining(),
+    })?.results?.[0] : null;
+    const debt = compare && isBaselineTestFailure(row, before);
     const ok = row?.ok === true || debt;
     const reason = row?.reason || (remaining() < 1000 ? "merge budget exhausted" : "test worker unavailable");
     return { ...row, source: "indexed_test", result_source: row?.source, test: { name: file },
-      ok, status: ok ? "passed" : "failed", baseline_status: before?.status || (modified ? "unknown" : "absent"),
+      ok, status: ok ? "passed" : "failed", baseline_status: before?.status || (!modified ? "absent" : row?.ok ? "not_needed" : "unknown"),
       debt_only: debt, ...(ok ? {} : {
         failure_kind: row?.timed_out ? MERGE_CHECK_FAILURE_KINDS.TIMEOUT
           : row?.ok === false ? MERGE_CHECK_FAILURE_KINDS.TEST_FAILURE : MERGE_CHECK_FAILURE_KINDS.SPAWN_ERROR,

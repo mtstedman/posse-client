@@ -1,6 +1,8 @@
 import { inheritRequirementContracts } from "../../../../planning/functions/requirement-contract.js";
 import { serializeWidenedScopeOverlaps } from "../../../../planning/functions/plan-scope-overlap.js";
 import { coordinateContractOwnerRepair } from "../../../../queue/functions/contract-owner-repair.js";
+import { scrubSecretText } from "../../../../../shared/telemetry/functions/logging/scrub-secret-text.js";
+import { stripVTControlCharacters } from "node:util";
 import { repairInstructions } from "../test-failure-evidence.js";
 // lib/domains/worker/functions/helpers/verdicts/fail.js
 
@@ -295,9 +297,15 @@ export function repeatedFixQuestion({ job, verdict, proposedTitle, files = [] })
   const reasons = (Array.isArray(verdict?.reasons) ? verdict.reasons : [])
     .map((reason) => String(reason || "").trim()).filter(Boolean);
   const scope = [...new Set(files.map((file) => String(file || "").trim()).filter(Boolean))];
+  // Include the runner's own evidence before the bounded assessor prose.
+  // Strip terminal escapes and redact before truncating any credentials.
+  const evidence = verdict?._deterministic_evidence;
+  const detail = scrubSecretText(stripVTControlCharacters(String(evidence?.failure_summary || evidence?.output_tail || "")))
+    .replace(/\s+/g, " ").trim().slice(0, 600);
   return [
     `The fix for "${String(job?.title || "this job").slice(0, 160)}" keeps failing the same way, so another automatic fix would only repeat it.`,
     "",
+    ...(detail ? [`Test output — ${detail}`, ""] : []),
     reasons.length > 0 ? "What the assessor reports is still wrong:" : "The assessor gave no reasons for the failure.",
     ...reasons.slice(0, 6).map((reason) => `- ${reason.slice(0, 600)}`),
     ...(reasons.length > 6 ? [`- (+${reasons.length - 6} more)`] : []),
