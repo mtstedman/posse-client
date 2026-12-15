@@ -1,6 +1,6 @@
 import { testRunner } from "../../../../domains/testing/classes/TestRunnerClient.js";
 import { resolveArchivedTest } from "../../../../domains/environments/functions/runner-archive.js";
-import { DEFAULT_TIMEOUT_MS, OUTCOME_STATUS } from "../../../../catalog/unit-test-runner.js";
+import { DEFAULT_TIMEOUT_MS, OUTCOME_STATUS, TEST_WORKER_UNAVAILABLE_REASON } from "../../../../catalog/unit-test-runner.js";
 import fs from "fs";
 import path from "path";
 import { protectedMutablePathReason, isSensitiveEnvRepoPath } from "../../../../domains/runtime/functions/protected-paths.js";
@@ -30,7 +30,7 @@ export function discoverUnitTestCapability({ projectDir, scipAvailable = true, d
   const native = testRunner.sync("capability", root,
     declaredScope ? { declared_paths: declaredUnitTestPaths(declaredScope) } : {});
   if (Array.isArray(native?.files)) return Object.freeze(native);
-  return Object.freeze({ available: false, reason: "test_worker_unavailable", files: [], languages: [] });
+  return Object.freeze({ available: false, reason: TEST_WORKER_UNAVAILABLE_REASON, files: [], languages: [] });
 }
 
 /**
@@ -84,7 +84,7 @@ export async function runUnitTestFile({ projectDir, path: requestedPath, capabil
   const discovered = capability || discoverUnitTestCapability({ projectDir, scipAvailable });
   const file = permittedPath(projectDir, requestedPath, discovered, { declaredScope, scipAvailable });
   if (!file) {
-    const reason = discovered.reason === "test_worker_unavailable" ? discovered.reason : "unit_test_path_unavailable";
+    const reason = discovered.reason === TEST_WORKER_UNAVAILABLE_REASON ? discovered.reason : "unit_test_path_unavailable";
     return unitTestResult("unavailable", { reason, path: String(requestedPath || "") });
   }
   const native = await testRunner.call("run", projectDir, {
@@ -93,7 +93,7 @@ export async function runUnitTestFile({ projectDir, path: requestedPath, capabil
   });
   const row = native?.results?.[0];
   return row?.path === file && Object.hasOwn(OUTCOME_STATUS, row.outcome)
-    ? row : unitTestResult("infrastructure_error", { reason: "test_worker_unavailable", path: file });
+    ? row : unitTestResult("infrastructure_error", { reason: TEST_WORKER_UNAVAILABLE_REASON, path: file });
 }
 
 export async function runUnitTestFiles({ projectDir, paths = [], capability = null, timeoutMs = DEFAULT_TIMEOUT_MS, idleTimeoutMs = null, signal: abortSignal = null } = {}) {
@@ -124,9 +124,11 @@ export async function runUnitTestFiles({ projectDir, paths = [], capability = nu
     if (key) repositoryRuns.set(key, result);
     results.push({ ...result, path: testPath, selected_path: testPath, ...(reused ? { reused: true, duration_ms: 0 } : {}) });
   }
-  // A real failure is the actionable result; otherwise anything that did not
-  // run keeps the whole set unverified.
-  const failed = results.find((result) => result.ok === false);
+  // A real failure is the actionable result, ahead of a timeout (a flake)
+  // elsewhere in the set; otherwise anything that did not run keeps the whole
+  // set unverified.
+  const failed = results.find((result) => result.ok === false && result.status !== "timed_out")
+    || results.find((result) => result.ok === false);
   const unavailable = results.find((result) => result.ok == null);
   return {
     ok: failed ? false : unavailable ? null : true,

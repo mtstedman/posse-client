@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 
 import { Worker } from "../../worker/classes/Worker.js";
+import { JobLease } from "../../worker/classes/JobLease.js";
 import { runHumanInputJob } from "../../worker/functions/execution/human-input-job.js";
 import { getDb } from "../../../shared/storage/functions/index.js";
 import { getHumanGate, getJob, getLatestAttempt, supersedeLegacyHumanGate, isMergeFailureRecoveryPayload, mergeVerificationReviewGateState } from "../../queue/functions/index.js";
@@ -41,8 +42,12 @@ function normalizeAnswers(questions, args = {}) {
   }));
 }
 
+function bridgeLeaseSeconds(seconds = DEFAULT_BRIDGE_LEASE_SECONDS) {
+  return Math.max(1, Number(seconds) || DEFAULT_BRIDGE_LEASE_SECONDS);
+}
+
 function leaseExpiry(seconds = DEFAULT_BRIDGE_LEASE_SECONDS) {
-  return new Date(Date.now() + Math.max(1, Number(seconds) || DEFAULT_BRIDGE_LEASE_SECONDS) * 1000).toISOString();
+  return new Date(Date.now() + bridgeLeaseSeconds(seconds) * 1000).toISOString();
 }
 
 function answerText(answer) {
@@ -137,6 +142,7 @@ export async function answerHumanInput(jobId, args = {}, {
   projectDir = process.cwd(),
   allowReviewGateAnswer = false,
   allowChoiceFeedback = false,
+  runJob = runHumanInputJob,
 } = {}) {
   const id = Number(jobId ?? args.job_id ?? args.jobId);
   if (!Number.isInteger(id) || id <= 0) return { ok: false, reason: "invalid_job_id" };
@@ -167,7 +173,7 @@ export async function answerHumanInput(jobId, args = {}, {
       const result = await answerHumanInput(replacement.id, {
         ...args, gate_generation: nextContract.generation,
         answer_metadata: { ...args.answer_metadata, superseded_gate_job_id: id },
-      }, { projectDir, allowReviewGateAnswer, allowChoiceFeedback });
+      }, { projectDir, allowReviewGateAnswer, allowChoiceFeedback, runJob });
       return { ...result, redirected_from_job_id: id, replacement_job_id: replacement.id };
     }
     return {
@@ -343,6 +349,7 @@ export async function answerHumanInput(jobId, args = {}, {
     requestRender: () => {},
     setRunPhase: () => {},
   };
+  let claimLease = null;
   try {
     const worker = new Worker({
       projectDir,
@@ -350,10 +357,21 @@ export async function answerHumanInput(jobId, args = {}, {
       silent: true,
       autoApprove: false,
     });
-    await runHumanInputJob(worker, claim.job, { leaseToken: claim.leaseToken });
+    // Renew the claim while the answer applies: a merge recovery answer can
+    // merge for longer than the claim lasts, and the scheduler reopens a
+    // resolving gate whose lease has expired, mid-merge.
+    claimLease = new JobLease({
+      worker,
+      job: claim.job,
+      leaseToken: claim.leaseToken,
+      leaseSec: bridgeLeaseSeconds(args.lease_seconds),
+    }).start();
+    await runJob(worker, claim.job, { leaseToken: claim.leaseToken });
   } catch (err) {
     releaseBridgeClaim(id, claim.leaseToken);
     throw err;
+  } finally {
+    claimLease?.stop();
   }
 
   const fresh = getJob(id);
@@ -370,10 +388,12 @@ export async function answerHumanInput(jobId, args = {}, {
       : status === "failed" || status === "dead_letter"
         ? "resolution_failed"
         : "answer_not_applied";
-    // A gate that kept itself open records why on the interrupted attempt
-    // (e.g. a recovery gate refusing "accept" for an execution failure).
+    // A gate that kept itself open records why on its last attempt: an
+    // interrupted one (e.g. a recovery gate refusing "accept" for an
+    // execution failure) or a failed one whose action could not be applied
+    // (e.g. a scope approval refused by another job's write lock).
     const latestAttempt = reason === "answer_not_applied" ? getLatestAttempt(id) : null;
-    const message = latestAttempt?.status === "interrupted" && latestAttempt.error_text
+    const message = ["interrupted", "failed"].includes(latestAttempt?.status) && latestAttempt.error_text
       ? String(latestAttempt.error_text).slice(0, 1000)
       : null;
     return {

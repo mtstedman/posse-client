@@ -13,6 +13,7 @@ import {
   snapshotAndResetDirtyWorktree,
   worktreeRootAsync as defaultWorktreeRootAsync,
 } from "../../git/functions/worktree.js";
+import { checkoutKeepReason } from "../../git/functions/checkout-ownership.js";
 import { gitExec } from "../../git/functions/utils.js";
 import { TERMINAL_WORK_ITEM_STATUSES } from "../../queue/functions/common.js";
 import { clearAll, getLiveSchedulerBlockMessage, listWorkItems } from "../../queue/functions/index.js";
@@ -234,6 +235,16 @@ export function createMaintenanceCommands({
     if (candidates.length > 0 && refuseIfSchedulerLive("prune")) return;
 
     for (const candidate of candidates) {
+      try {
+        // Asked before the reset: an unfinished rebase or a lock is not in
+        // any snapshot.
+        const keep = checkoutKeepReason(gitExec, projectDir, candidate.wtPath, { mergeOk: true });
+        if (keep) throw new Error(keep);
+      } catch (err) {
+        failed += 1;
+        console.log(`    ${C.yellow}Leaving ${candidate.entry} in place: ${err.message}${C.reset}`);
+        continue;
+      }
       try {
         snapshotAndResetDirtyWorktree(candidate.wtPath, projectDir, {
           reason: "manual-prune",

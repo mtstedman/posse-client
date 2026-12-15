@@ -11,6 +11,7 @@ import { buildAdminGitDiffFileDetail, buildAdminGitDiffSnapshot } from "../../fu
 import { Worker } from "worker_threads";
 import { purgeRuntimeLogs } from "../../functions/admin/purge-runtime-logs.js";
 import { LocalModelInstallController } from "./local-model-install-controller.js";
+import { GitHubSshController } from "./github-ssh-controller.js";
 import { sanitizeWorkerExecArgv } from "../../../runtime/functions/worker-exec-argv.js";
 import { C } from "../../../../shared/format/functions/colors.js";
 import { AdminSettingsController } from "./settings-controller.js";
@@ -156,6 +157,13 @@ export class AdminTUI {
     this._scipDependencyInstall = null;
     this._localModelInstall = new LocalModelInstallController({
       render: () => { if (this._done) this.requestRender({ force: true }); },
+    });
+    this._githubSsh = new GitHubSshController({
+      projectDir,
+      render: () => {
+        this._invalidateSettingsCache();
+        if (this._done) this.requestRender({ force: true });
+      },
     });
     this._scipDependencyWorker = null;
     this._scipDependencySpinnerTimer = null;
@@ -764,6 +772,11 @@ export class AdminTUI {
       return;
     }
 
+    if (this._githubSsh.prompting) {
+      if (matchesHotkey(str, key, "y")) void this._githubSsh.answer(true);
+      else if (matchesHotkey(str, key, "n") || key?.name === "escape" || isEnterKey(str, key)) void this._githubSsh.answer(false);
+      return;
+    }
     if (this._localModelInstall.prompting) {
       if (matchesHotkey(str, key, "y")) this._localModelInstall.answer(true);
       else if (matchesHotkey(str, key, "n") || key?.name === "escape" || isEnterKey(str, key)) this._localModelInstall.answer(false);

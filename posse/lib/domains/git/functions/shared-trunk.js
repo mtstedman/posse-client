@@ -307,7 +307,7 @@ function refSha(projectDir, ref, { strict = false } = {}) {
   }
 }
 
-// A trunk branch always resolves through refs/heads/: a bare name loses to a
+// A branch always resolves through refs/heads/: a bare name loses to a
 // same-named tag (a clone or a plain `git fetch` brings tags in), and a tag
 // OID would then read as a moved local trunk on every sync.
 function branchSha(projectDir, branch, options) {
@@ -1661,9 +1661,9 @@ export async function mergeToSharedTrunkAsync({
   let sourceShaAtStart = null;
   let coordinated;
   try {
-    sourceShaAtStart = refSha(projectDir, branch, { strict: true });
+    sourceShaAtStart = branchSha(projectDir, branch, { strict: true });
     coordinated = await underMergeLock(() => withWorktreeLockAsync(projectDir, projectDir, async () => {
-    const sourceSha = refSha(projectDir, branch, { strict: true });
+    const sourceSha = branchSha(projectDir, branch, { strict: true });
     if (!sourceSha) return { ok: false, reason: "source_head_unresolved", message: `Cannot resolve ${branch}` };
     const key = String(purposeKey || sourceSha);
     // The journal key is (WI, purpose, purposeKey) and does not name a trunk.

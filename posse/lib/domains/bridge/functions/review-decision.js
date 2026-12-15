@@ -5,6 +5,7 @@ import {
   getJob,
   getWorkItem,
   holdWorkItemForPendingMerge,
+  latestWorkItemReopen,
   hasUnresolvedSharedTrunkMergeOperation,
   listJobsByWorkItem,
   logEvent,
@@ -16,12 +17,15 @@ import {
   workItemFailureRecoveryHint,
 } from "../../queue/functions/index.js";
 import { orphanedReviewIsCurrent, STALE_ORPHANED_REVIEW } from "./orphaned-review.js";
+import { logDurableEvent } from "../../queue/functions/events.js";
 import { withMergeLock } from "../../queue/functions/locks.js";
 import { describePartialWorkJobs, partialWorkToMerge } from "../../queue/functions/partial-work.js";
 import { parseJobPayload } from "../../queue/functions/payload.js";
 import { shouldIncludeWorkItemInApprovalQueue } from "../../queue/functions/reviewable.js";
 import { createGitWorkflowHelpers } from "../../git/functions/workflows.js";
 import { mergeFailureDiagnostics } from "../../git/functions/merge-failure-diagnostics.js";
+import { isStillMergeWork, logSupersededMerge, readMergeSource, settleMergeWork } from "../../git/functions/merge-work.js";
+import { recordMergedSource } from "../../git/functions/merged-source.js";
 import { resolveTargetBranchForAdmin } from "../../git/functions/target-branch.js";
 import { redactBridgeValue } from "./redaction.js";
 import { EVENT_ACTORS, EVENT_TYPES } from "../../../catalog/event.js";
@@ -285,11 +289,11 @@ function scheduleBridgeReviewPushOffer(workflow, wiId) {
   return true;
 }
 
-function scheduleBridgeReviewCleanup(workflow, wi) {
+function scheduleBridgeReviewCleanup(workflow, wi, mergedWork = null) {
   if (!workflow || typeof workflow.cleanupWiBranchAsync !== "function") return false;
   let cleanup;
   try {
-    cleanup = workflow.cleanupWiBranchAsync(wi);
+    cleanup = workflow.cleanupWiBranchAsync(wi, { expectedWork: mergedWork });
   } catch (err) {
     logDeferredCleanupFailure(wi, err?.message || String(err));
     return false;
@@ -420,6 +424,17 @@ export async function finalizeApprovedReview(workItemId, {
     };
   }
 
+  // The work approved: its branch and generation as of the approval, and the
+  // commit the branch holds when the merge starts. The merge refuses other
+  // work, and its outcome is settled on no other (a19aa6899 review D1).
+  let work = { branch: fresh.branch_name, reopenEventId: latestWorkItemReopen(wi.id)?.id ?? null, sourceHead: null };
+  const supersededRefusal = {
+    ok: false,
+    reason: "merge_superseded",
+    message: "The work item was reopened or moved to another branch since it was approved; its newer work is left as it is and needs its own review.",
+    work_item_id: wi.id,
+    review_approved: true,
+  };
   let mergeOutcome;
   let mergeAttempted = false;
   try {
@@ -454,22 +469,63 @@ export async function finalizeApprovedReview(workItemId, {
         };
       }
 
+      if (!isStillMergeWork(wi.id, work)) return { ok: false, staleApproval: true };
+      const { sourceHead, error: sourceError } = await readMergeSource(projectDir, work.branch);
+      if (sourceError) {
+        return { ok: false, deferred: true, branchName: work.branch,
+          message: `Could not read ${work.branch} to merge it: ${sourceError?.message || sourceError}` };
+      }
+      work = { ...work, sourceHead };
+
       mergeAttempted = true;
       const result = await workflow.gitMergeToTargetAsync(
-        lockedWi.branch_name,
+        work.branch,
         projectDir,
-        { wiId: wi.id, retryDeterministicConflict: true, mergeLockAlreadyHeld: true },
+        { wiId: wi.id, retryDeterministicConflict: true, mergeLockAlreadyHeld: true, expectedWork: work },
       );
-      if (!result?.ok) {
-        if (!result?.deferred) markWorkItemMergeFailed(wi.id, mergeFailureDiagnostics(result,
-          { targetBranch: resolveTargetBranchForAdmin(projectDir) }));
-        return { ...result, branchName: lockedWi.branch_name };
-      }
-      return {
-        ...result,
-        branchName: lockedWi.branch_name,
-        settlement: finalizeApprovedWorkItemMerge(wi.id),
-      };
+      // A branch that moved as the merge began did not fail: the approval can
+      // be given again for the commit it holds now.
+      const notStarted = !result?.ok && (result?.deferred || result?.superseded);
+      const targetBranch = result?.targetBranch || resolveTargetBranchForAdmin(projectDir);
+      const mergedWork = { ...work, sourceHead: result?.sourceHead || sourceHead };
+      let settlement = null;
+      const owned = settleMergeWork(wi.id, work, () => {
+        if (!result?.ok) {
+          if (!notStarted) markWorkItemMergeFailed(wi.id, mergeFailureDiagnostics(result, { targetBranch }));
+          return;
+        }
+        settlement = finalizeApprovedWorkItemMerge(wi.id);
+        recordMergedSource({ workItemId: wi.id, ...mergedWork, mergeCommit: result.mergeHash || null });
+        if (settlement.ok && !approvalLogged) {
+          logDurableEvent({
+            work_item_id: wi.id,
+            event_type: EVENT_TYPES.WORK_ITEM_APPROVED,
+            actor_type: EVENT_ACTORS.HUMAN,
+            actor_id: actor,
+            message: "Approved via bridge review gate",
+            event_json: JSON.stringify({
+              approval_type: "bridge",
+              merge_required: true,
+            }),
+          });
+        }
+        const mergeHash = result.mergeHash || "(unknown)";
+        logDurableEvent({
+          work_item_id: wi.id,
+          event_type: EVENT_TYPES.WORK_ITEM_MERGED,
+          actor_type: EVENT_ACTORS.HUMAN,
+          actor_id: actor,
+          message: `Merged ${work.branch} into ${targetBranch} at ${mergeHash}${settlement.ok ? "" : ", but queue settlement failed"}`,
+          event_json: JSON.stringify({
+            branch: work.branch,
+            merge_hash: mergeHash,
+            target_branch: targetBranch,
+            approval_type: "bridge",
+          }),
+        });
+      });
+      if (!owned) logSupersededMerge({ workItemId: wi.id, work, targetBranch, result, actorType: EVENT_ACTORS.HUMAN, actorId: actor });
+      return { ...result, deferred: notStarted, branchName: work.branch, targetBranch, mergedWork, settlement, owned };
     });
   } catch (err) {
     const current = getWorkItem(wi.id);
@@ -483,8 +539,15 @@ export async function finalizeApprovedReview(workItemId, {
         merged: true,
       };
     }
-    if (mergeAttempted) markWorkItemMergeFailed(wi.id, mergeFailureDiagnostics({ message: err?.message || String(err) },
-      { targetBranch: resolveTargetBranchForAdmin(projectDir) }));
+    if (mergeAttempted) {
+      const targetBranch = resolveTargetBranchForAdmin(projectDir);
+      const failure = { ok: false, message: err?.message || String(err) };
+      const owned = settleMergeWork(wi.id, work, () => markWorkItemMergeFailed(wi.id, mergeFailureDiagnostics(failure, { targetBranch })));
+      if (!owned) {
+        logSupersededMerge({ workItemId: wi.id, work, targetBranch, result: failure, actorType: EVENT_ACTORS.HUMAN, actorId: actor });
+        return supersededRefusal;
+      }
+    }
     return {
       ok: false,
       reason: mergeAttempted ? "merge_failed" : "merge_lock_failed",
@@ -531,6 +594,7 @@ export async function finalizeApprovedReview(workItemId, {
       cleanup_pending: cleanupPending,
     };
   }
+  if (result.staleApproval || (!result.ok && result.owned === false)) return supersededRefusal;
   if (!result.ok) {
     const current = getWorkItem(wi.id);
     if (current?.merge_state === "merged") {
@@ -556,24 +620,29 @@ export async function finalizeApprovedReview(workItemId, {
     };
   }
 
-  const targetBranch = result.targetBranch || resolveTargetBranchForAdmin(projectDir);
+  const { targetBranch, settlement } = result;
   const mergeHash = result.mergeHash || "(unknown)";
-  const settlement = result.settlement;
-  if (!settlement.ok) {
-    const mergedBranch = result.branchName || fresh.branch_name;
-    logEvent({
+  if (!result.owned) {
+    // What was approved is on the target. The work item is a follow-up by
+    // now: its state, branch and checkout are its own.
+    scheduleBridgeReviewPushOffer(workflow, wi.id);
+    const followUp = getWorkItem(wi.id) || fresh;
+    return {
+      ok: true,
       work_item_id: wi.id,
-      event_type: EVENT_TYPES.WORK_ITEM_MERGED,
-      actor_type: EVENT_ACTORS.HUMAN,
-      actor_id: actor,
-      message: `Merged ${mergedBranch} into ${targetBranch} at ${mergeHash}, but queue settlement failed`,
-      event_json: JSON.stringify({
-        branch: mergedBranch,
-        merge_hash: mergeHash,
-        target_branch: targetBranch,
-        approval_type: "bridge",
-      }),
-    });
+      status: followUp.status,
+      merge_required: true,
+      merged: true,
+      superseded: true,
+      message: "The approved work was merged. The work item was reopened or moved to another branch meanwhile, so its follow-up stays open.",
+      merge_state: followUp.merge_state,
+      branch_name: followUp.branch_name,
+      target_branch: targetBranch,
+      merge_hash: mergeHash,
+      cleanup_pending: false,
+    };
+  }
+  if (!settlement.ok) {
     return {
       ok: false,
       reason: "queue_settlement_failed",
@@ -585,39 +654,11 @@ export async function finalizeApprovedReview(workItemId, {
       target_branch: targetBranch,
     };
   }
-  const mergedBranch = result.branchName || fresh.branch_name;
-  if (!approvalLogged) {
-    logEvent({
-      work_item_id: wi.id,
-      event_type: EVENT_TYPES.WORK_ITEM_APPROVED,
-      actor_type: EVENT_ACTORS.HUMAN,
-      actor_id: actor,
-      message: "Approved via bridge review gate",
-      event_json: JSON.stringify({
-        approval_type: "bridge",
-        merge_required: true,
-      }),
-    });
-  }
-  logEvent({
-    work_item_id: wi.id,
-    event_type: EVENT_TYPES.WORK_ITEM_MERGED,
-    actor_type: EVENT_ACTORS.HUMAN,
-    actor_id: actor,
-    message: `Merged ${mergedBranch} into ${targetBranch} at ${mergeHash}`,
-    event_json: JSON.stringify({
-      branch: mergedBranch,
-      merge_hash: mergeHash,
-      target_branch: targetBranch,
-      approval_type: "bridge",
-    }),
-  });
-
   // The merge and durable queue settlement are authoritative. Branch cleanup
   // is best-effort and can take minutes on Windows when an editor or scanner
   // briefly holds a worktree file. Do not withhold the approval ACK while it
   // runs; startup GC can retry it without reopening human review.
-  const cleanupPending = scheduleBridgeReviewCleanup(workflow, fresh);
+  const cleanupPending = scheduleBridgeReviewCleanup(workflow, fresh, result.mergedWork);
   scheduleBridgeReviewPushOffer(workflow, wi.id);
   fresh = getWorkItem(wi.id) || fresh;
   return {

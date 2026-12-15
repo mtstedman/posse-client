@@ -27,7 +27,7 @@ import { ACTIVE_LEASE_STATUSES, ACTIVE_LEASE_STATUSES_SQL, DEADLOCK_TERMINAL_STA
 import { flushEventsNow, getEvents, logDurableEvent, logEvent } from "./events.js";
 import { APPLIED_DB_TASKS_KEY, POST_MERGE_DB_HOLD_KEY, appliedDbTaskEntries, hasActivePostMergeDbGate, isDbTaskJob, isPostMergeDbGateJob, isPostMergeDbTaskJob, isPostMergeHeldDbJob, postMergeDbGateJobSpec, postMergeDbHoldRecord, supersededPostMergeDbMessage, supersededPostMergeDbPayload, supersedingPostMergeDbTask } from "./post-merge-db-tasks.js";
 import { findMergeHoldingGate } from "./merge-holding-gate.js";
-import { activeMergeFailureRecoveryGateId, committedJobIdsForWorkItem, mergeFailureRecoveryGateJobSpec, mergeVerificationReviewGateJobSpec, mergeVerificationReviewGateState, mergeVerificationReviewRequirement } from "./merge-verification-review.js";
+import { activeMergeFailureRecoveryGateId, committedJobIdsForWorkItem, lastSentBackMergeFailureRecovery, mergeFailureRecoveryGateJobSpec, mergeVerificationReviewGateJobSpec, mergeVerificationReviewGateState, mergeVerificationReviewRequirement } from "./merge-verification-review.js";
 import { latestImplementationCommit, postChangeReceiptsAtCommit } from "./verification-receipts.js";
 import { activeWorkItemDispositionGates, crossWiUpstreamDispositionGateSpec, crossWiUpstreamEpisode, crossWiUpstreamGateEpisodes, discardedPlanContext, dispositionGateChoicesText, failedLeafJobs, failedWorkItemRestorationPlan, hasWorkItemFailureGateForEpisode, isCrossWiUpstreamDispositionGateJob, operatorCanceledHeldDbTasks, recoverableHeldDbTasks, staleCrossWiUpstreams, supersededFailedGateJobs, unaskedStaleCrossWiUpstreams, workItemFailureDispositionGateSpec, workItemFailureIsRecoverable } from "./work-item-dispositions.js";
 import { getDefaultModelTierForRole, getDefaultReasoningEffortForRole, getIntSetting, getSetting } from "./settings.js";
@@ -36,7 +36,7 @@ import { getQueueWakeGeneration, notifyQueueStateChanged, waitForQueueStateChang
 import { listUnresolvedActionableFailures } from "./failure-actionability.js";
 import { buildJobRecoveryGraph, hasSucceededRecoveryDescendant } from "./job-recovery-graph.js";
 import { releaseJobLocksForStatus, releaseWorkItemFileLocks, releaseWorkItemLocksForMergeState, releaseWorkItemLocksForStatus } from "./file-locks.js";
-import { WORK_ITEM_BRANCH_RESET_KEY, clearCrossWiMergeDependenciesForWorkItem, getWorkItemMergeDependencies, pendingCrossWiMergeUpstreamIds, rollbackPendingCrossWiSyncHandoffsForJob } from "./cross-wi-deps.js";
+import { WORK_ITEM_BRANCH_RESET_KEY, clearCrossWiMergeDependenciesForWorkItem, getWorkItemMergeDependencies, markCrossWiImportsFromSentBackSource, pendingCrossWiMergeUpstreamIds, rollbackPendingCrossWiSyncHandoffsForJob } from "./cross-wi-deps.js";
 import { jobHasLiveLeaseAt } from "./lease-state.js";
 import { __registerRequeueExpiredLeases, consumePendingHumanGateResume as _consumePendingHumanGateResume, graceCutoff as _graceCutoff, leaseNowMs as _leaseNowMs } from "./leases.js";
 import { findDeadlockedJobs, getAllDependencies } from "./dependencies.js";
@@ -84,6 +84,7 @@ export {
   LIVE_SCOPE_WAIT_TIMEOUT_MS,
   grantApprovedScopeEntries,
   jobHasLivePendingScopeRequest,
+  liveScopeRequestParksAttempt,
   scopeRequestBatchEntries,
 } from "./scope-expansion.js";
 
@@ -1380,7 +1381,8 @@ export function authorizeWorkItemAutoMerge(id, { expectedBranch = null, observed
         event_json: JSON.stringify({ branch, previous_merge_state: previousMergeState }),
       });
     }
-    return { ok: true, branch, previousMergeState, workItem: getWorkItem(id) };
+    // The generation authorized: a follow-up reopened after this is not it.
+    return { ok: true, branch, previousMergeState, reopenEventId: latestWorkItemReopen(id)?.id ?? null, workItem: getWorkItem(id) };
   });
 }
 
@@ -1436,6 +1438,7 @@ export function markWorkItemMergeFailed(id, { message = null, targetBranch = nul
       allowWaive: preservePrior
         ? !!incomingHead && incomingHead === prior.integration_gate?.target_head
         : !!integrationGate?.candidate_tree && !!integrationGate?.target_head,
+      sentBack: lastSentBackMergeFailureRecovery(id, db),
     });
     if (existingGateId) {
       // Refresh diagnostics and candidate identity after every failed retry.
@@ -1747,7 +1750,8 @@ function hasDeliveredBranchWork(workItemId, jobs) {
  * carries every edit it had, including cross-WI edits handed off from
  * unmerged upstreams, so the work item keeps its file locks, its cross-WI
  * merge dependencies and its sync records: the reworked branch still merges
- * only after those upstreams.
+ * only after those upstreams. Work items that imported its rejected edits
+ * are marked for revalidation (markCrossWiImportsFromSentBackSource).
  *
  * When the branch is gone (the caller deleted it: TUI and bridge review
  * rejection, rebuild) its content went with it: the locks and merge
@@ -1977,11 +1981,35 @@ export function requeueWorkItemAfterRejection(id, {
         lockReason: "work_item_rejected",
         dependencyReason: "work_item_requeued",
       });
+    } else {
+      // A kept branch keeps its generation, so work items that imported its
+      // rejected bytes are marked for revalidation instead.
+      markCrossWiImportsFromSentBackSource(id, { sourceHead: latestImplementationCommit(id) });
     }
     invalidateSessionLanesForWorkItemInternal(id, "work_item_requeued");
     refreshWorkItemStatus(id);
     return replanJob ? Number(replanJob.id) : true;
   });
+}
+
+/**
+ * The latest durable reopen of a work item (reopenWorkItemForFollowUp): its
+ * event id, which stays, and its time while the event row is kept
+ * (telemetry pruning may drop it). null when it was never reopened.
+ * @returns {{ id: number, atMs: number|null }|null}
+ */
+export function latestWorkItemReopen(id) {
+  const row = getDb().prepare(`
+    SELECT state.id AS id, event.created_at AS created_at
+    FROM queue_event_state state
+    LEFT JOIN events event ON event.id = state.id
+    WHERE state.work_item_id = ? AND state.event_type = ?
+    ORDER BY state.id DESC
+    LIMIT 1
+  `).get(id, EVENT_TYPES.WORK_ITEM_REOPENED);
+  if (!row) return null;
+  const at = Date.parse(String(row.created_at || ""));
+  return { id: Number(row.id), atMs: Number.isFinite(at) ? at : null };
 }
 
 export function reopenWorkItemForFollowUp(id, { status = "planning", reason = "follow_up" } = {}) {

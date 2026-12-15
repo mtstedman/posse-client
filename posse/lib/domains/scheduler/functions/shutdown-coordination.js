@@ -65,6 +65,34 @@ export function coordinateSchedulerStop(scheduler, { activeWorkers = scheduler._
   });
 }
 
+// Before the run loop releases scheduler ownership, wait for merges this
+// process holds the merge lock for: an operator's gate answer runs outside the
+// worker map and may sit in `git commit` behind the repository's hooks. A
+// merge chained behind one that ended registers before the next check. Not
+// bounded here: a forced exit (second signal, the shutdown watchdog) keeps the
+// lock and exits. A scheduler that lost its lock owns nothing to keep.
+export async function awaitInFlightMergesBeforeRelease(scheduler) {
+  const merges = scheduler._inFlightMerges;
+  if (!merges || scheduler._lockLost) return 0;
+  const startedAt = Date.now();
+  let waited = 0;
+  while (!scheduler._lockLost && Number(merges.size) > 0) {
+    waited = Math.max(waited, Number(merges.size));
+    try { await merges.whenIdle(); } catch { break; }
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  if (waited > 0) {
+    try {
+      recordRunDiagnostic("scheduler.merge_drain_before_release", {
+        owner_id: scheduler.ownerId,
+        merges: waited,
+        waited_ms: Date.now() - startedAt,
+      });
+    } catch { /* observational */ }
+  }
+  return waited;
+}
+
 // Drain live dispatch callbacks before the run-loop releases scheduler ownership.
 export async function awaitSchedulerWorkersForShutdown(scheduler, activeWorkers, onKillJob) {
       // Wait for any still-running workers to finish (with timeout)

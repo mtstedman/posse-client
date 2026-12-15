@@ -1,4 +1,4 @@
-import { subRepositoryPushTargets } from "../../queue/functions/push-offer.js";
+import { pushWarningIdentities, subRepositoryPushTargets } from "../../queue/functions/push-offer.js";
 // Bridge-side executor for the `git.push` command: answers a push-offer
 // gate by actually pushing the repo (or declining). Runs in the serve
 // process — no scheduler needed. Push state is re-collected at execution
@@ -157,6 +157,25 @@ export async function executeGitPushGate(jobId, args = {}, context = {}, deps = 
           message: "The push target changed after this offer was created; refresh to authorize the current HEAD",
         };
       }
+      // The approval stands for the warnings the offer showed. One that was
+      // missing then (its evidence could not be read) and is there now, or
+      // one that went away, needs a fresh decision (7f7a234 review F3).
+      const offeredWarnings = pushWarningIdentities(parseJobPayload(liveGate).push_warnings);
+      const currentWarnings = pushWarningIdentities(state.pushWarnings);
+      if (JSON.stringify(offeredWarnings) !== JSON.stringify(currentWarnings)) {
+        closePushOfferGate(jobId, "canceled", {
+          declined: false,
+          superseded: true,
+          reason: "push_warnings_changed",
+          offered: { warnings: offeredWarnings.length },
+          current: { warnings: currentWarnings.length },
+        });
+        return {
+          ok: false,
+          reason: "stale_offer",
+          message: "The push warnings changed after this offer was created; refresh to review them",
+        };
+      }
 
       const aheadCount = Number.isFinite(state.aheadCount) ? state.aheadCount : null;
       if (aheadCount === 0 && !currentSubRepositories.length) {
@@ -173,6 +192,7 @@ export async function executeGitPushGate(jobId, args = {}, context = {}, deps = 
         pushBranch: state.pushBranch,
         expectedHead: currentHead,
         expectedSubRepositories: currentSubRepositories,
+        expectedWarnings: currentWarnings,
         ...(aheadCount === 0 ? { subRepositoriesOnly: true } : {}),
         mergedCount: Number(gatePayload?.merged_count) || 0,
       });

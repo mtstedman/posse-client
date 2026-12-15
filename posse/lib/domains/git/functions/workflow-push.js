@@ -1,18 +1,27 @@
 import { collectSubRepositoryPushes, pushSubRepositories } from "./sub-repository-push.js";
+import { partialLandings } from "./sub-repository-merge.js";
 // lib/domains/git/functions/workflow-push.js
 // Push-offer gate and push execution workflow helpers.
 
-import { listWorkItems, logEvent, withMergeLock } from "../../queue/functions/index.js";
+import { getWorkItem, listWorkItems, logEvent, withMergeLock } from "../../queue/functions/index.js";
+import { landedSquashCommit, markerTargetHead, readMergeInProgressMarkerState } from "./merge-interrupted-squash.js";
+import { mergeEvidenceRecorded } from "./landed-merge-settlement.js";
 import {
   cancelOpenPushOfferGateForTarget,
   cancelOpenPushOfferGates,
   markOpenPushOfferGatePushed,
   upsertPushOfferGate,
   subRepositoryPushTargets,
+  evidencePendingLine,
+  evidenceIncompleteLine,
+  partialLandingLine,
+  pushWarningIdentities,
+  settlementPendingLine,
 } from "../../queue/functions/push-offer.js";
 import { C } from "../../../shared/format/functions/colors.js";
 import { EVENT_TYPES, EVENT_ACTORS } from "../../../catalog/event.js";
 import { runHook } from "./hooks.js";
+import { debtCheckLabel } from "./merge-target-debt-store.js";
 import { adminGitExec } from "./admin-git-exec.js";
 import { gitPushWithGitHubCliFallback } from "./git-push-auth.js";
 import { gitExec as nativeGitExec, resolvePushBranch } from "./utils.js";
@@ -30,26 +39,44 @@ import { getLivePairingState } from "../../pairing/functions/state.js";
 const UNVERIFIED_DEBT_OUTCOMES = new Set([
   MERGE_TARGET_COMPARISON_OUTCOMES.TARGET_UNAVAILABLE,
   MERGE_TARGET_COMPARISON_OUTCOMES.UNVERIFIED,
+  MERGE_TARGET_COMPARISON_OUTCOMES.TIMED_OUT,
 ]);
 
-export function pushEvidenceWarnings(items, unpushedCommits = new Set(), unresolvedGates = []) {
+/**
+ * Warnings for merge evidence still unpublished. A main-repository entry
+ * warns while its commit is among `unpushedCommits`; a nested repository's
+ * entry while its commit is among that repository's unpublished commits
+ * (`subRepositoryUnpushed`, by path), and a legacy one recorded at the main
+ * merge commit while that commit is.
+ * @param {any[]} items
+ * @param {Set<string>} [unpushedCommits]
+ * @param {any[]} [unresolvedGates]
+ * @param {{ subRepositoryUnpushed?: Map<string, Set<string>> }} [options]
+ */
+export function pushEvidenceWarnings(items, unpushedCommits = new Set(), unresolvedGates = [], { subRepositoryUnpushed = new Map() } = {}) {
   const warnings = [];
   const seen = new Set();
+  const unpublished = (debt) => unpushedCommits.has(debt.commit)
+    || (!!debt.repository && !!subRepositoryUnpushed.get(debt.repository)?.has(debt.commit));
   for (const wi of items || []) {
     let metadata = {};
     try { metadata = JSON.parse(wi.metadata_json || "{}"); } catch { /* legacy metadata */ }
     for (const debt of Array.isArray(metadata?.target_debt) ? metadata.target_debt : []) {
       // A later merge whose candidate passed the same check cleared it.
-      if (debt.resolved_by || !unpushedCommits.has(debt.commit)) continue;
-      const key = `${debt.commit}\0${debt.command}\0${debt.failure_fingerprint || ""}`;
+      if (debt.resolved_by || !unpublished(debt)) continue;
+      const key = `${debt.commit}\0${debt.repository || ""}\0${debt.main_check ? "main" : ""}\0${debt.command}\0${debt.failure_fingerprint || ""}`;
       if (seen.has(key)) continue;
       seen.add(key);
+      // A nested repository's check names its repository.
+      const command = debtCheckLabel(debt);
       if (UNVERIFIED_DEBT_OUTCOMES.has(debt.outcome)) {
-        warnings.push({ kind: "unverified", work_item_id: wi.id, commit: debt.commit, command: debt.command });
+        warnings.push({ kind: "unverified", work_item_id: wi.id, commit: debt.commit, command,
+          ...(debt.repository ? { repository: debt.repository } : {}),
+          ...(debt.outcome === MERGE_TARGET_COMPARISON_OUTCOMES.TIMED_OUT ? { reason: "timed_out" } : {}) });
         continue;
       }
       warnings.push({ kind: "target_debt", work_item_id: wi.id, commit: debt.commit,
-        command: debt.command, blocked_work_item_ids: debt.blocked_work_item_ids || [],
+        command, ...(debt.repository ? { repository: debt.repository } : {}), blocked_work_item_ids: debt.blocked_work_item_ids || [],
         ...(debt.waived_by_gate ? { waived_by_gate: debt.waived_by_gate } : {}) });
     }
   }
@@ -63,8 +90,9 @@ export function pushEvidenceWarnings(items, unpushedCommits = new Set(), unresol
 }
 
 // Open recovery gates whose candidate stayed unverified against a target
-// commit in the range being pushed, on the branch being pushed.
-export function openUnverifiedMergeGates({ unpushedCommits = new Set(), pushBranch = null } = {}) {
+// commit in the range being pushed, on the branch being pushed. A failed read
+// is reported to `onError` (the warnings are then incomplete) and gives none.
+export function openUnverifiedMergeGates({ unpushedCommits = new Set(), pushBranch = null, onError = null } = {}) {
   try {
     const rows = getDb().prepare(`
       SELECT work_item_id, payload_json FROM jobs
@@ -81,7 +109,10 @@ export function openUnverifiedMergeGates({ unpushedCommits = new Set(), pushBran
         .filter((result) => result?.target_debt_classification?.outcome === MERGE_TARGET_COMPARISON_OUTCOMES.UNVERIFIED)
         .map((result) => ({ work_item_id: row.work_item_id, command: result.test?.name || result.test?.id || "check" }));
     });
-  } catch { return []; }
+  } catch (error) {
+    onError?.(error);
+    return [];
+  }
 }
 
 export function createPushWorkflowHelpers(context, { auditWorktreeState, askSingleKeyYesNo }) {
@@ -110,6 +141,64 @@ export function createPushWorkflowHelpers(context, { auditWorktreeState, askSing
 
   function collectPushOfferState(mergedCount) {
     const subRepositories = collectSubRepositoryPushes(projectDir, subRepositoryGit);
+    // Nested evidence warns for nested commits not yet pushed, whether or not
+    // the main repository has anything to push.
+    const subRepositoryUnpushed = new Map(subRepositories.filter((repository) => Array.isArray(repository.unpublished))
+      .map((repository) => [repository.path, new Set(repository.unpublished)]));
+    // A landed nested commit whose evidence could not be recorded holds its
+    // repository's push back (collectSubRepositoryPushes); say why.
+    const pendingEvidence = subRepositories.flatMap((repository) => (repository.evidencePending || []).map((pending) => ({
+      kind: "evidence_pending", work_item_id: pending.work_item_id, commit: pending.commit, repository: repository.path,
+      command: `merge evidence in ${repository.path}`, error: pending.error })));
+    // A library that landed without its work item's main commit carries
+    // main checks not yet recorded anywhere (dc381d3 follow-up F5).
+    // Evidence that could not be read never stands in silently for its
+    // warnings: the offer says what is missing, and an approval given without
+    // them does not cover the warnings once they can be read (7f7a234 review F3).
+    const incomplete = [];
+    const unreadable = (what, error) => {
+      if (incomplete.some((warning) => warning.command === what)) return;
+      incomplete.push({ kind: "evidence_incomplete", command: what, error: String(error?.message || error).split("\n")[0] });
+    };
+    let landings = new Map();
+    try { landings = partialLandings(); } catch (error) { unreadable("the landings waiting for their main commit", error); }
+    const partial = subRepositories.flatMap((repository) => (landings.get(repository.path) || [])
+      .filter((landing) => subRepositoryUnpushed.get(repository.path)?.has(landing.commit))
+      .map((landing) => ({ kind: "partial_landing", work_item_id: landing.work_item_id, commit: landing.commit,
+        repository: repository.path, command: `main checks against ${repository.path}`, failed: landing.failed })));
+    // A merge whose commit landed while its evidence is still to be recorded
+    // (its settlement failed, or its process stopped) has only its marker:
+    // its checks' results are nowhere else yet (7f7a234 follow-up F1).
+    // The commit is found on the marker's target branch, whatever branch the
+    // checkout holds (d1958e7 review F1). `unpushedCommits` null: the range
+    // could not be read, and a landed commit is taken as unpublished.
+    const unsettledMerge = (unpushedCommits) => {
+      if (unpushedCommits && unpushedCommits.size === 0) return [];
+      const markerGit = (args, cwd) => String(gitExec(args, cwd, { nativeParity }) || "").trim();
+      try {
+        const found = readMergeInProgressMarkerState(markerGit, projectDir);
+        if (found.state === "absent") return [];
+        if (found.state === "unreadable") throw new Error(found.error);
+        const landed = landedSquashCommit(markerGit, projectDir, found.marker,
+          markerTargetHead(markerGit, projectDir, found.marker).head);
+        if (!landed || (unpushedCommits && !unpushedCommits.has(landed))) return [];
+        const wiId = Number(found.marker.wi_id);
+        const workItem = Number.isSafeInteger(wiId) && wiId > 0 ? getWorkItem(wiId) : null;
+        if (workItem && mergeEvidenceRecorded(workItem, landed)) return [];
+        return [{ kind: "settlement_pending", work_item_id: workItem ? wiId : null, commit: landed, command: "merge evidence" }];
+      } catch (error) {
+        unreadable("the interrupted merge's record", error);
+        return [];
+      }
+    };
+    const evidenceWarnings = (unpushedCommits = new Set(), gates = []) => {
+      const unsettled = unsettledMerge(unpushedCommits);
+      let debts = [];
+      try {
+        debts = pushEvidenceWarnings(listWorkItems(), unpushedCommits || new Set(), gates, { subRepositoryUnpushed });
+      } catch (error) { unreadable("the work items' merge evidence", error); }
+      return [...incomplete, ...unsettled, ...pendingEvidence, ...partial, ...debts];
+    };
     const targetBranch = currentTargetBranch();
     const branch = gitExec(["rev-parse", "--abbrev-ref", "HEAD"], projectDir, { nativeParity }).trim();
     const remotes = (() => {
@@ -142,11 +231,11 @@ export function createPushWorkflowHelpers(context, { auditWorktreeState, askSing
       ? branchRemote
       : (remotes[0] || "");
     const hasRemote = pushRemote.length > 0;
-    if (!hasRemote) return { hasRemote: false, branch, remotes, targetBranch, mergedCount, subRepositories };
+    if (!hasRemote) return { hasRemote: false, branch, remotes, targetBranch, mergedCount, subRepositories, pushWarnings: evidenceWarnings() };
 
     const pushBranchInfo = resolvePushBranch(projectDir, targetBranch, { currentBranch: branch, remote: pushRemote });
     if (!pushBranchInfo.branch) {
-      return { hasRemote: true, branch, remotes, targetBranch, mergedCount, pushBranchInfo, subRepositories };
+      return { hasRemote: true, branch, remotes, targetBranch, mergedCount, pushBranchInfo, subRepositories, pushWarnings: evidenceWarnings() };
     }
 
     const pushBranch = pushBranchInfo.branch;
@@ -181,6 +270,8 @@ export function createPushWorkflowHelpers(context, { auditWorktreeState, askSing
     // null = no upstream ref yet (never pushed) or git error; callers fall
     // back to the merge-count gate in that case.
     let aheadCount = null;
+    // null when it cannot be read: an empty range would read as nothing to
+    // warn about (d1958e7 review F2).
     let unpushedCommits = new Set();
     try {
       const upstreamRef = `${effectiveRemote}/${pushBranch}`;
@@ -193,14 +284,18 @@ export function createPushWorkflowHelpers(context, { auditWorktreeState, askSing
     } catch {
       aheadCount = null;
       try {
-        // No tracking ref means every local commit is still unpublished.
+        // No tracking ref, or a range that failed: every local commit may
+        // still be unpublished.
         unpushedCommits = new Set(gitExec(["rev-list", pushBranch], projectDir,
           { timeoutMs: 5000, nativeParity }).split(/\r?\n/).filter(Boolean));
-      } catch { /* retain the unresolved range instead of guessing */ }
+      } catch (error) {
+        unpushedCommits = null;
+        unreadable("the commits not yet pushed", error);
+      }
     }
 
-    const pushWarnings = pushEvidenceWarnings(listWorkItems(), unpushedCommits,
-      openUnverifiedMergeGates({ unpushedCommits, pushBranch }));
+    const pushWarnings = evidenceWarnings(unpushedCommits, unpushedCommits ? openUnverifiedMergeGates({ unpushedCommits, pushBranch,
+      onError: (error) => unreadable("the open merge recovery gates", error) }) : []);
 
     const dirtyItems = auditWorktreeState();
     const unmergedWIs = dirtyItems
@@ -374,7 +469,21 @@ export function createPushWorkflowHelpers(context, { auditWorktreeState, askSing
   // question on the main thread (executePushAsync does, before offloading).
   // The check reads account settings, which a worker thread may not touch:
   // the bridge's push from the phone died on exactly that read.
-  function executePush({ effectiveRemote, pushBranch, mergedCount = 0, expectedHead = null, sharedTrunkChecked = false, subRepositoriesOnly = false, expectedSubRepositories = null }) {
+  // `expectedWarnings`: the identities of the warnings the operator approved
+  // (pushWarningIdentities). The push re-reads them first, and a change, an
+  // omitted warning that came back included, needs a fresh decision.
+  function executePush({ effectiveRemote, pushBranch, mergedCount = 0, expectedHead = null, sharedTrunkChecked = false, subRepositoriesOnly = false, expectedSubRepositories = null, expectedWarnings = null }) {
+    if (Array.isArray(expectedWarnings)) {
+      let current;
+      try {
+        current = pushWarningIdentities(collectPushOfferState(mergedCount).pushWarnings);
+      } catch (error) {
+        return { ok: false, reason: "push_state_unverifiable", output: `The push warnings could not be read again: ${String(error?.message || error).split("\n")[0]}` };
+      }
+      if (JSON.stringify(current) !== JSON.stringify([...expectedWarnings].sort())) {
+        return { ok: false, reason: "stale_offer", output: "The push warnings changed after approval; review them before pushing" };
+      }
+    }
     const verifySubRepositories = (repositories) => {
       const targets = subRepositoryPushTargets({ subRepositories: repositories });
       if (expectedSubRepositories && JSON.stringify(targets) !== JSON.stringify(expectedSubRepositories)) {
@@ -528,6 +637,26 @@ export function createPushWorkflowHelpers(context, { auditWorktreeState, askSing
     console.log("");
   }
 
+  function printPushWarnings(state, pushBranch) {
+    for (const warning of Array.isArray(state?.pushWarnings) ? state.pushWarnings : []) {
+      if (warning.kind === "evidence_pending") {
+        console.log(`  ${C.yellow}${C.bold}\u26a0 ${evidencePendingLine(warning)}${C.reset}`);
+      } else if (warning.kind === "partial_landing") {
+        console.log(`  ${C.yellow}${C.bold}\u26a0 ${partialLandingLine(warning)}${C.reset}`);
+      } else if (warning.kind === "settlement_pending") {
+        console.log(`  ${C.yellow}${C.bold}\u26a0 ${settlementPendingLine(warning, pushBranch)}${C.reset}`);
+      } else if (warning.kind === "evidence_incomplete") {
+        console.log(`  ${C.yellow}${C.bold}\u26a0 ${evidenceIncompleteLine(warning)}${C.reset}`);
+      } else if (warning.kind === "target_debt") {
+        console.log(`  ${C.red}${C.bold}\u26a0 ${warning.repository || pushBranch} is red: WI#${warning.work_item_id} introduced ${warning.command} failure at ${String(warning.commit).slice(0, 7)}.${C.reset}`);
+      } else if (warning.kind === "unverified" && warning.reason === "timed_out") {
+        console.log(`  ${C.yellow}${C.bold}\u26a0 Merge check timed out for WI#${warning.work_item_id}${warning.commit ? ` at ${String(warning.commit).slice(0, 7)}` : ""} (treated as a flake, unverified): ${warning.command}.${C.reset}`);
+      } else if (warning.kind === "unverified") {
+        console.log(`  ${C.yellow}${C.bold}\u26a0 Merge verification remains unverified for WI#${warning.work_item_id}${warning.commit ? ` at ${String(warning.commit).slice(0, 7)}` : ""}: ${warning.command}.${C.reset}`);
+      }
+    }
+  }
+
   function printSubRepositoryPushes(state) {
     for (const repository of state?.subRepositories || []) {
       if (!repository.remote) {
@@ -567,16 +696,29 @@ export function createPushWorkflowHelpers(context, { auditWorktreeState, askSing
       }
     }
     if ((!state?.hasRemote || state.aheadCount === 0) && pendingSubRepositories.length) {
+      printPushWarnings(state, state?.pushBranch || state?.targetBranch || currentTargetBranch());
       if (!assumeYes) {
         if (!process.stdin.isTTY || nonInteractive) return { pushed: false, reason: "confirmation_required" };
         const answer = await askSingleKeyYesNo("Push these sub-repositories? [y/N] ", { fallbackAsk: askFn });
         if (!["y", "yes"].includes(answer.toLowerCase())) return { pushed: false, reason: "declined" };
       }
-      const outcome = await withMergeLock(() => executePushAsync({ subRepositoriesOnly: true, expectedSubRepositories: subRepositoryPushTargets(state) }), {
+      const outcome = await withMergeLock(() => executePushAsync({ subRepositoriesOnly: true, expectedSubRepositories: subRepositoryPushTargets(state),
+        expectedWarnings: pushWarningIdentities(state.pushWarnings) }), {
         ownerId: `merge-${process.pid}-terminal-git-push`,
       });
       if (outcome.result?.output) console.log(`  ${C.red}${outcome.result.output}${C.reset}`);
       return { pushed: outcome.acquired && outcome.result.ok, reason: outcome.acquired ? outcome.result.reason : "merge_in_progress" };
+    }
+
+    // A nested repository held back for its evidence offers nothing to push.
+    // When nothing else is offered, say why instead of "no remote" or
+    // "nothing to deploy" (dc381d3 follow-up F7).
+    const held = (state?.pushWarnings || []).filter((warning) => warning.kind === "evidence_pending");
+    if (held.length && (!state?.hasRemote || state.aheadCount === 0)) {
+      console.log("");
+      for (const warning of held) console.log(`  ${C.yellow}${C.bold}\u26a0 ${evidencePendingLine(warning)}${C.reset}`);
+      console.log("");
+      return { pushed: false, reason: "evidence_pending" };
     }
 
     if (!state?.hasRemote) {
@@ -629,13 +771,7 @@ export function createPushWorkflowHelpers(context, { auditWorktreeState, askSing
       console.log(`  ${C.yellow}Configured target branch ${C.cyan}${pushBranchInfo.missingBranch}${C.yellow} is not a local branch; using ${C.cyan}${pushBranch}${C.yellow} for push.${C.reset}`);
     }
 
-    for (const warning of Array.isArray(state.pushWarnings) ? state.pushWarnings : []) {
-      if (warning.kind === "target_debt") {
-        console.log(`  ${C.red}${C.bold}\u26a0 ${pushBranch} is red: WI#${warning.work_item_id} introduced ${warning.command} failure at ${String(warning.commit).slice(0, 7)}.${C.reset}`);
-      } else if (warning.kind === "unverified") {
-        console.log(`  ${C.yellow}${C.bold}\u26a0 Merge verification remains unverified for WI#${warning.work_item_id}: ${warning.command}.${C.reset}`);
-      }
-    }
+    printPushWarnings(state, pushBranch);
 
     const workingTreeStatus = String(state.workingTreeStatus || "").trim();
     if (workingTreeStatus) {
@@ -681,7 +817,7 @@ export function createPushWorkflowHelpers(context, { auditWorktreeState, askSing
     console.log(`  ${C.dim}Pushing ${pushBranch} to ${effectiveRemote}...${C.reset}`);
     const pushOutcome = await withMergeLock(async () => {
       const result = await executePushAsync({ effectiveRemote, pushBranch, mergedCount, expectedHead: state.pushHeadHash,
-        expectedSubRepositories: subRepositoryPushTargets(state) }).catch((err) => ({
+        expectedSubRepositories: subRepositoryPushTargets(state), expectedWarnings: pushWarningIdentities(state.pushWarnings) }).catch((err) => ({
         ok: false,
         reason: "push_failed",
         output: err?.message || String(err),

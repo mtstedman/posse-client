@@ -1,5 +1,6 @@
 import { historicalPassingChecks } from "./verification-receipts.js";
 import { mergeCheckFailureSummary } from "../../git/functions/merge-failure-diagnostics.js";
+import { gateBlockingChecks, gateResultBlocks } from "../../git/functions/merge-check-blocking.js";
 // Operator review before auto-merging work whose verification was waived.
 //
 // A planner test command that already fails before the change (baseline debt,
@@ -52,6 +53,10 @@ import {
 } from "../../../catalog/human-input.js";
 import {
   BASELINE_TEST_DEBT_PAYLOAD_KEY,
+  MERGE_CHECK_FAILURE_KINDS,
+  MERGE_GATE_PROMPT_LINE_CHARS,
+  MERGE_GATE_STORED_BLOCKING_CHECKS,
+  MERGE_GATE_STORED_RESULTS,
   MERGE_REVIEW_REFRESH_AUDIT_LIMIT,
   MERGE_TARGET_COMPARISON_OUTCOMES,
   MERGE_TARGET_DEBT_OUTCOMES,
@@ -106,6 +111,54 @@ export function activeMergeFailureRecoveryGateId(workItemId, db = getDb()) {
     LIMIT 1
   `).get(workItemId);
   return row ? Number(row.id) : null;
+}
+
+/**
+ * The work item's last merge-failure recovery gate answered send_back, as
+ * { gate_job_id, recovery } with the failure it recorded, or null. A new
+ * gate compares itself with it to see whether the rework changed anything.
+ */
+export function lastSentBackMergeFailureRecovery(workItemId, db = getDb()) {
+  const row = db.prepare(`
+    SELECT j.id, j.payload_json
+    FROM jobs j
+    JOIN human_gates hg ON hg.gate_job_id = j.id
+    WHERE j.work_item_id = ?
+      AND j.job_type = 'human_input'
+      AND hg.gate_state = 'resolved'
+      AND hg.resolution_action = 'send_back'
+      AND CASE WHEN json_valid(j.payload_json)
+        THEN json_extract(j.payload_json, '$.${MERGE_FAILURE_RECOVERY_KEY}') IS NOT NULL
+        ELSE 0 END
+    ORDER BY j.id DESC
+    LIMIT 1
+  `).get(workItemId);
+  const recovery = row ? parseJobPayload(row)?.[MERGE_FAILURE_RECOVERY_KEY] : null;
+  return recovery ? { gate_job_id: Number(row.id), recovery } : null;
+}
+
+// The checks that closed the gate, as that gate decided (its stamped
+// decision, debt setting included): failed, or made unrunnable by the change.
+// Any other check that could not run, or that timed out, was advisory.
+const failingCheckNames = (integrationGate) => gateBlockingChecks(integrationGate)
+  .map((check) => String(check.name || "required check")).sort();
+
+// Sent back, reworked and merged again onto the same candidate with the same
+// checks failing: nothing the rework did reached the failure (wowiekowie WI
+// 224, gates 2931 and 2934). The candidate is the main tree and the nested
+// checkouts mounted beside it: a rework of an ignored library changes only
+// the latter. Null when anything changed.
+const mountedInputs = (gate) => JSON.stringify(Array.isArray(gate?.sub_repositories) ? gate.sub_repositories : []);
+
+function mergeRecoveryNoProgress(sentBack, integrationGate, failureKind) {
+  const prior = sentBack?.recovery;
+  const tree = integrationGate?.candidate_tree;
+  if (failureKind !== MERGE_FAILURE_KINDS.INTEGRATION_TEST || !tree
+    || prior?.failure_kind !== MERGE_FAILURE_KINDS.INTEGRATION_TEST || prior.integration_gate?.candidate_tree !== tree
+    || mountedInputs(prior.integration_gate) !== mountedInputs(integrationGate)) return null;
+  const failing = failingCheckNames(integrationGate);
+  if (JSON.stringify(failing) !== JSON.stringify(failingCheckNames(prior.integration_gate))) return null;
+  return { since_gate_job_id: sentBack.gate_job_id, candidate_tree: tree, failing_checks: failing };
 }
 
 /** The higher of the planner's risk and the execution policy's risk score. */
@@ -382,7 +435,7 @@ export function mergeVerificationDebtWaiver(workItemId, branchHead) {
 
 export function mergeVerificationDebtWaiverCovers(waiver, candidateTests) {
   if (!waiver || candidateTests?.source !== "job_test_command" || !Array.isArray(candidateTests.results)) return false;
-  return candidateTests.results.every((result) => result.ok || (
+  return candidateTests.results.every((result) => !gateResultBlocks(result, candidateTests) || (
     MERGE_TARGET_DEBT_OUTCOMES.includes(result.target_debt_classification?.outcome)
     && waiver.checks.some((check) => check.command === result.test?.name
       && check.cwd_relative === (result.cwd_relative || null))
@@ -474,14 +527,34 @@ export function mergeFailureRecoveryGateJobSpec(workItem, {
   dirtyFiles = [],
   repairProvenance = null,
   allowWaive = null,
+  sentBack = null,
 } = {}) {
   const label = `WI#${workItem.id}${workItem.title ? ` "${String(workItem.title).slice(0, 80)}"` : ""}`;
   const detail = String(message || "Git could not merge the work-item branch").trim().slice(0, 1000);
+  const noProgress = mergeRecoveryNoProgress(sentBack, integrationGate, failureKind);
   const choices = mergeFailureRecoveryChoices({ integrationGate, allowWaive });
   const canWaive = choices.includes("waive_tests");
-  const failedChecks = (integrationGate?.results || []).filter((result) => !result.ok)
-    .map((result) => `${String(result.test?.name || result.test?.id || "required check").slice(0, 300)}: ${mergeCheckFailureSummary(result)}`);
-  const attribution = (integrationGate?.results || []).filter((result) => !result.ok)
+  const failingNames = noProgress?.failing_checks.join(", ").slice(0, MERGE_GATE_PROMPT_LINE_CHARS);
+  const checkLine = (result) => `${String(result.test?.name || result.test?.id || "required check").slice(0, 300)}: ${mergeCheckFailureSummary(result)}`;
+  const blocking = (integrationGate?.results || []).filter((result) => gateResultBlocks(result, integrationGate));
+  // Stored evidence keeps a bounded number of results, blockers first; any
+  // blocker past that cap is still named, so the operator sees every check
+  // a waiver would cover.
+  const blockingChecks = gateBlockingChecks(integrationGate);
+  const shown = new Set(blocking.map((result) => String(result.test?.name || result.test?.id || "")));
+  const unshown = blockingChecks.filter((check) => !shown.has(String(check.name || "")));
+  const unnamed = Number(integrationGate?.blocking_checks_truncated) || 0;
+  const failedChecks = [
+    ...blocking.map(checkLine),
+    ...(unshown.length || unnamed ? [`${unshown.length + unnamed} more blocking ${unshown.length + unnamed === 1 ? "check is" : "checks are"} not shown (stored evidence keeps ${MERGE_GATE_STORED_RESULTS} results)${unshown.length ? `: ${unshown.map((check) => check.name).join(", ").slice(0, MERGE_GATE_PROMPT_LINE_CHARS)}` : ""}${unnamed ? `; ${unnamed} unnamed past the ${MERGE_GATE_STORED_BLOCKING_CHECKS}-check limit` : ""}.`] : []),
+  ];
+  // Timed out or could not run: recorded on the merge, never what closed it.
+  const advisoryChecks = (integrationGate?.results || []).filter((result) => result && result.ok !== true && !blocking.includes(result))
+    .map((result) => `Not blocking (${result.status === "timed_out" ? "timed out, treated as a flake"
+      : result.failure_kind === MERGE_CHECK_FAILURE_KINDS.SIGNAL ? "ended on a signal, merges unverified"
+        : result.status === "failed" ? `${result.target_debt_classification?.outcome || "target debt"} on the target, proceeds as debt`
+          : "could not run, merges unverified"}): ${checkLine(result)}`);
+  const attribution = blocking
     .map((result) => {
       const debt = result.target_debt_classification;
       const check = result.test?.name || result.test?.id || "required check";
@@ -496,7 +569,8 @@ export function mergeFailureRecoveryGateJobSpec(workItem, {
       return `${check}: ${debt.outcome || "unverified"}${debt.reason ? ` (${debt.reason})` : ""}.`;
     });
   const question = [
-    `${failureKind === MERGE_FAILURE_KINDS.INTEGRATION_TEST ? "Merge candidate checks for" : "Merge of"} ${label}${targetBranch ? ` into ${targetBranch}` : ""} failed${failedChecks.length ? ` (${failedChecks.length} ${failedChecks.length === 1 ? "check" : "checks"})` : ""}.`,
+    `${failureKind === MERGE_FAILURE_KINDS.INTEGRATION_TEST ? "Merge candidate checks for" : "Merge of"} ${label}${targetBranch ? ` into ${targetBranch}` : ""} failed${blockingChecks.length ? ` (${blockingChecks.length + unnamed} ${blockingChecks.length + unnamed === 1 ? "check" : "checks"})` : ""}.`,
+    noProgress ? `No progress since gate #${noProgress.since_gate_job_id} sent it back: the candidate tree is unchanged${failingNames ? ` and ${failingNames} still fail` : ""}. A merge retry reruns them on the same tree, which helps only if they are flaky; another send_back needs a rework that changes what they test${canWaive ? ", or waive_tests" : ""}.` : null,
     "merge: retry checks and merge. send_back: return for fixes. commit: save dirty work; branch edits require validation.",
     canWaive ? "waive_tests: merge despite the recorded failing checks." : null,
     "Leave unanswered to defer. See failure details below.",
@@ -504,6 +578,7 @@ export function mergeFailureRecoveryGateJobSpec(workItem, {
   const context = [
     ...(failedChecks.length ? failedChecks : [detail]),
     ...attribution,
+    ...advisoryChecks,
     dirtyFiles.length ? `Uncommitted files: ${dirtyFiles.join(", ")}` : null,
   ].filter(Boolean).join("\n\n");
   return {
@@ -532,6 +607,7 @@ export function mergeFailureRecoveryGateJobSpec(workItem, {
         previous_failures: previousFailures.slice(-3),
         message: detail,
         integration_gate: integrationGate,
+        ...(noProgress ? { no_progress: noProgress } : {}),
       },
     }),
   };

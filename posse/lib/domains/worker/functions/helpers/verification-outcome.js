@@ -54,10 +54,10 @@ export function verificationOutcome(value = {}, {
   comparison = "not_comparable",
   evidence = null,
 } = {}) {
-  const type = comparison === "regressed" && value?.status === "timed_out"
-    ? "product_failed"
-    : comparison === "persistent" && value?.status === "failed"
-      ? "baseline_debt" : outcomeType(value);
+  // A timeout stays a timeout even where the base run passed: a flake, never
+  // a product failure (Mason 2026-12-14).
+  const type = comparison === "persistent" && value?.status === "failed"
+    ? "baseline_debt" : outcomeType(value);
   const infrastructure = INFRASTRUCTURE_OUTCOMES.has(type);
   const actionability = type === "side_effect_detected"
     ? "repository_cleanup"
@@ -90,16 +90,49 @@ export function isVerificationInfrastructureOutcome(value) {
   return INFRASTRUCTURE_OUTCOMES.has(String(type || ""));
 }
 
+/**
+ * A run that timed out and in which nothing ran and failed outright: a flake
+ * (Mason 2026-12-14). It never blocks, whatever the strictness or the check's
+ * requirement, and is reported as timed out, apart from unavailable runs.
+ */
+export function isTimedOutTestResult(value) {
+  if (value?.status !== "timed_out") return false;
+  const children = value?.check_runs || value?.file_results || value?.results;
+  return !(Array.isArray(children) && children.some((child) => child?.status === "failed" && !isCouldNotRunTestResult(child)));
+}
+
+// What a check that could not produce evidence reports: its runner or a
+// dependency was missing, or nothing applicable ran.
+const COULD_NOT_RUN_OUTCOMES = new Set(["runner_unavailable", "dependency_unavailable", "no_applicable_suite"]);
+
+/**
+ * A check that could not run, in which nothing ran and failed: unverified,
+ * never a stop, whatever its requirement or the repository's strictness
+ * (Mason 2026-12-14). The verdict stands with a note and the merge records the
+ * check as unverified. An invalid recipe, side effects and a real failure are
+ * not this.
+ */
+export function isCouldNotRunTestResult(value) {
+  if (!value || value.status === "passed") return false;
+  const children = value.check_runs || value.file_results || value.results;
+  if (Array.isArray(children) && children.length) {
+    return children.some((child) => child?.status !== "passed")
+      && children.every((child) => child?.status === "passed" || isCouldNotRunTestResult(child) || isTimedOutTestResult(child));
+  }
+  if (isUnrunnableTestReason(value.reason || value.validation_error)) return true;
+  if (value.status === "failed") return false;
+  return COULD_NOT_RUN_OUTCOMES.has(value.verification_outcome?.type || outcomeType(value));
+}
+
 export function isAdvisoryTestResult(value, options = {}) {
-  // A repository-declared required check remains an obligation even when its
-  // environment is unavailable. Optional absence remains visible/advisory.
+  if (isTimedOutTestResult(value) || isCouldNotRunTestResult(value)) return true;
+  // Optional absence remains visible and advisory.
   if (value?.required === false && !["failed", "timed_out"].includes(value.status)) return true;
   if (value?.required === true && value.status !== "passed") return false;
-  if ((value?.check_runs || []).some((child) => child.required === true && child.status !== "passed")) return false;
-  // Undeclared unavailable harnesses retain the existing permissive policy.
-  if (isUnrunnableTestResult(value)) return true;
+  if ((value?.check_runs || []).some((child) => child.required === true && child.status !== "passed"
+    && !isTimedOutTestResult(child) && !isCouldNotRunTestResult(child))) return false;
   const children = value?.check_runs || value?.file_results || value?.results;
-  if (Array.isArray(children) && children.some((child) => child.status === "failed" && !isUnrunnableTestResult(child))) return false;
+  if (Array.isArray(children) && children.some((child) => child.status === "failed" && !isCouldNotRunTestResult(child))) return false;
   if (requiresTestVerification(options)) return false;
   const type = value?.verification_outcome?.type || verificationOutcome(value).type;
   return PERMISSIVE_TEST_OUTCOMES.includes(type);

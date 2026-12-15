@@ -24,7 +24,9 @@ import { sortWorkItemsByCompletion } from "./merge-closeout.js";
 import { mergeFailureDiagnostics } from "./merge-failure-diagnostics.js";
 import { EVENT_TYPES, EVENT_ACTORS } from "../../../catalog/event.js";
 import { CROSS_WI_UPSTREAM_DISPOSITION_REVIEW_TYPE } from "../../../catalog/human-input.js";
-import { gitExecSafeAsync } from "./utils.js";
+import { logDurableEvent } from "../../queue/functions/events.js";
+import { logSupersededMerge, readMergeSource, settleMergeWork } from "./merge-work.js";
+import { recordMergedSource } from "./merged-source.js";
 
 // Merge results carry a message, or at least a reason code; never print "undefined".
 function mergeResultText(result, fallback) {
@@ -135,8 +137,23 @@ export function createAutoMergeWorkflowHelpers(context, {
       const deferredIds = new Set();
       for (const wi of pendingMergeable) {
         const targetBranch = currentTargetBranch();
-        const observedBranchHead = await gitExecSafeAsync(["rev-parse", "--verify", wi.branch_name], projectDir);
-        const authorization = authorizeWorkItemAutoMerge(wi.id, { expectedBranch: wi.branch_name, observedBranchHead });
+        // The commit authorized here is the one merged: the local branch's
+        // own, never a tag's of the same name (a19aa6899 review D5).
+        const { sourceHead, error: sourceError } = await readMergeSource(projectDir, wi.branch_name);
+        if (sourceError) {
+          const why = `could not read ${wi.branch_name} to authorize its merge (${String(sourceError.message || sourceError).split("\n")[0]})`;
+          deferredWorkItemIds.add(wi.id);
+          logEvent({
+            work_item_id: wi.id,
+            event_type: EVENT_TYPES.WORK_ITEM_MERGE_DEFERRED,
+            actor_type: EVENT_ACTORS.SYSTEM,
+            message: `Merge deferred: ${why}`,
+            event_json: JSON.stringify({ branch: wi.branch_name, target_branch: targetBranch, reason }),
+          });
+          say(`  ${C.yellow}[git]${C.reset} WI#${wi.id}: ${why}; deferred`);
+          continue;
+        }
+        const authorization = authorizeWorkItemAutoMerge(wi.id, { expectedBranch: wi.branch_name, observedBranchHead: sourceHead || "" });
         if (!authorization.ok && authorization.reason === "verification_review_required") {
           // Not a stale candidate: the authorization opened (and logged) a review gate.
           say(`  ${C.yellow}[git]${C.reset} WI#${wi.id}: planned verification was waived (baseline debt); merge waits for operator review (gate #${authorization.gate_job_id})`);
@@ -157,6 +174,10 @@ export function createAutoMergeWorkflowHelpers(context, {
           continue;
         }
         const branchName = authorization.branch;
+        // What was authorized. The merge refuses anything else, and its
+        // outcome is settled on nothing else (a19aa6899 review D1).
+        const work = { branch: branchName, reopenEventId: authorization.reopenEventId, sourceHead };
+        const release = () => releaseWorkItemAutoMergeAuthorization(wi.id, authorization.previousMergeState);
         if (typeof display?.setRunPhase === "function") {
           display.setRunPhase(`Merging WI#${wi.id} into ${targetBranch}`);
         }
@@ -166,6 +187,7 @@ export function createAutoMergeWorkflowHelpers(context, {
           result = await gitMergeToTargetAsync(branchName, projectDir, {
             wiId: wi.id,
             mergeLockAlreadyHeld,
+            expectedWork: work,
             onPhase(event = {}) {
               if (event.phase === "commit") {
                 if (typeof display?.setRunPhase === "function") display.setRunPhase(`Committing WI#${wi.id} squash merge`);
@@ -180,15 +202,27 @@ export function createAutoMergeWorkflowHelpers(context, {
             },
           });
         } catch (err) {
-          releaseWorkItemAutoMergeAuthorization(wi.id, authorization.previousMergeState);
+          settleMergeWork(wi.id, work, release);
           throw err;
         }
-        if (result.ok) {
-          deferredWorkItemIds.delete(wi.id);
-          failedWorkItemIds.delete(wi.id);
-          const mergeHash = result.mergeHash || "(unknown)";
+        // The branch moved between the authorization and the merge: nothing
+        // failed, and the commit it holds now needs its own authorization.
+        const notStarted = !result.ok && (result.deferred || result.superseded);
+        const mergeHash = result.mergeHash || "(unknown)";
+        const mergedWork = { ...work, sourceHead: result.sourceHead || sourceHead };
+        const owned = settleMergeWork(wi.id, work, () => {
+          if (!result.ok) {
+            if (notStarted || result.reviewStale) release();
+            else {
+              markWorkItemMergeFailed(wi.id, mergeFailureDiagnostics({
+                ...result,
+                message: mergeResultText(result, "merge failed"),
+              }, { targetBranch }));
+            }
+            return;
+          }
           const autoApproveReason = shouldAutoApproveIterativeWorkItem(wi) && !autoMerge ? "iterate_auto_merge" : "auto_merge";
-          logEvent({
+          logDurableEvent({
             work_item_id: wi.id,
             event_type: EVENT_TYPES.WORK_ITEM_APPROVED,
             actor_type: EVENT_ACTORS.SYSTEM,
@@ -196,7 +230,7 @@ export function createAutoMergeWorkflowHelpers(context, {
             event_json: JSON.stringify({ approval_type: autoApproveReason, reason }),
           });
           if (!result.sharedTrunk) {
-            logEvent({
+            logDurableEvent({
               work_item_id: wi.id,
               event_type: EVENT_TYPES.WORK_ITEM_MERGED,
               actor_type: EVENT_ACTORS.SYSTEM,
@@ -205,6 +239,19 @@ export function createAutoMergeWorkflowHelpers(context, {
             });
           }
           setMergeState(wi.id, "merged");
+          recordMergedSource({ workItemId: wi.id, ...mergedWork, mergeCommit: result.mergeHash || null });
+        });
+        if (!owned) {
+          logSupersededMerge({ workItemId: wi.id, work, targetBranch, result, actorType: EVENT_ACTORS.SYSTEM });
+          if (!result.ok) {
+            say(`  ${C.yellow}[git]${C.reset} WI#${wi.id}: reopened or moved to another branch while its merge ran; its follow-up is left as it is`);
+            updateStep("merge", "skipped", `WI#${wi.id} has newer work`);
+            continue;
+          }
+        }
+        if (result.ok) {
+          deferredWorkItemIds.delete(wi.id);
+          failedWorkItemIds.delete(wi.id);
           updateStep("merge", "done", `${targetBranch} ${mergeHash.slice(0, 8)}`);
           // ATLAS reindex is never a blocking step on the review/approval or
           // wrap-up path: enqueue the merge replay on the background warm
@@ -238,10 +285,12 @@ export function createAutoMergeWorkflowHelpers(context, {
             updateStep("atlas", "failed", err?.message || String(err));
             say(`  ${C.yellow}[git]${C.reset} WI#${wi.id}: ATLAS merge replay enqueue failed after merge: ${err?.message || err}`);
           }
-          let cleanupOk = false;
-          try {
+          // A follow-up's branch and checkout are its own work.
+          let cleanupOk = !owned;
+          if (!owned) updateStep("cleanup", "skipped", `WI#${wi.id} has newer work`);
+          else try {
             updateStep("cleanup", "running", `WI#${wi.id}`);
-            cleanupOk = await cleanupWiBranchAsync(wi);
+            cleanupOk = await cleanupWiBranchAsync(wi, { expectedWork: mergedWork });
             updateStep("cleanup", cleanupOk ? "done" : "failed", cleanupOk ? `WI#${wi.id}` : "branch cleanup failed");
           } catch (err) {
             updateStep("cleanup", "failed", err?.message || String(err));
@@ -250,14 +299,13 @@ export function createAutoMergeWorkflowHelpers(context, {
           const postMergeSuffix = cleanupOk && atlasFollowupOk
             ? ""
             : ` ${C.yellow}(post-merge follow-up needs attention)${C.reset}`;
-          say(`  ${C.green}[git]${C.reset} WI#${wi.id}: merged ${branchName} (${mergeHash.slice(0, 8)})${postMergeSuffix}`);
+          say(`  ${C.green}[git]${C.reset} WI#${wi.id}: merged ${branchName} (${mergeHash.slice(0, 8)})${owned ? "" : "; it was reopened meanwhile, so its follow-up stays open"}${postMergeSuffix}`);
           if (typeof display?.setRunPhase === "function") {
             display.setRunPhase(`Merged WI#${wi.id}`);
           }
           mergedCount++;
           mergedThisPass++;
-        } else if (result.deferred) {
-          releaseWorkItemAutoMergeAuthorization(wi.id, authorization.previousMergeState);
+        } else if (notStarted) {
           deferredIds.add(wi.id);
           deferredWorkItemIds.add(wi.id);
           logEvent({
@@ -276,16 +324,11 @@ export function createAutoMergeWorkflowHelpers(context, {
           // The operator approved an earlier branch commit (a refresh that
           // resolved content, or new commits). Nothing failed: ask for review
           // of the current commit instead of opening a merge-failure gate.
-          releaseWorkItemAutoMergeAuthorization(wi.id, authorization.previousMergeState);
           const review = holdForCurrentMergeVerificationReview(wi.id, result.branchHead);
           say(`  ${C.yellow}[git]${C.reset} WI#${wi.id}: branch changed since its merge review; merge waits for review of the current commit${review?.gate_job_id ? ` (gate #${review.gate_job_id})` : ""}`);
           updateStep("merge", "skipped", `WI#${wi.id} waits for merge review`);
         } else {
           failedWorkItemIds.add(wi.id);
-          markWorkItemMergeFailed(wi.id, mergeFailureDiagnostics({
-            ...result,
-            message: mergeResultText(result, "merge failed"),
-          }, { targetBranch }));
           logEvent({
             work_item_id: wi.id,
             event_type: EVENT_TYPES.WORK_ITEM_MERGE_FAILED,
@@ -295,7 +338,7 @@ export function createAutoMergeWorkflowHelpers(context, {
           });
           // Jobs are done; the worktree is no longer useful. Snapshot any dirt and
           // remove the directory, but keep the branch so a manual retry is possible.
-          await snapshotAndRemoveWorktreeOnlyAsync(wi, "merge-failed");
+          await snapshotAndRemoveWorktreeOnlyAsync(wi, "merge-failed", { expectedWork: work });
           say(`  ${C.red}[git]${C.reset} WI#${wi.id}: ${mergeResultText(result, "merge failed")}`);
           updateStep("merge", "failed", `WI#${wi.id} merge failed; review required`);
         }

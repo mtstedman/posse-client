@@ -7,7 +7,8 @@ import { nestedRepositoryFolder } from "../../../shared/scope/functions/nested-r
 import { SETTING_KEYS } from "../../../catalog/settings.js";
 import { EVENT_TYPES, EVENT_ACTORS } from "../../../catalog/event.js";
 import { classifyAutoApprovableScopeRequest, isTestDirectoryPath, isTestCollateralPath } from "../../../shared/policies/functions/scope-auto-approval.js";
-import { acquireAdditionalJobWritePaths } from "./file-locks.js";
+import { acquireAdditionalJobWritePaths, additionalJobWritePathsHolder, recordFileLaneWait } from "./file-locks.js";
+import { SCOPE_OWNERSHIP_DEFERRED } from "../../../catalog/scope-requests.js";
 import {
   dependentSiblingScopeApproval,
   LIVE_SCOPE_WAIT_TIMEOUT_MS,
@@ -87,7 +88,78 @@ export function createScopeExpansionOperations({
         const summary = reason.length > 160 ? `${reason.slice(0, 159)}…` : reason;
         return `${entry.access}: ${entry.path}${summary ? ` — ${summary}` : ""}`;
       }),
+      ...entries.filter((entry) => entry.held_by?.work_item_id).map((entry) => (
+        `${entry.held_by.path || entry.path} is held by WI#${entry.held_by.work_item_id}: if approved, job #${job.id} stops and requeues without spending an attempt, and takes the path at its next lease once WI#${entry.held_by.work_item_id} releases it.`
+      )),
     ].join("\n");
+  }
+
+  // The other work item holding a requested path while this job runs, as
+  // recorded on the request entry so the gate can say so before an answer.
+  function foreignHolderForEntry(job, path) {
+    try {
+      const holder = additionalJobWritePathsHolder(job.id, [path]);
+      return holder?.work_item_id && Number(holder.work_item_id) !== Number(job.work_item_id)
+        ? { work_item_id: holder.work_item_id, ...(holder.job_id ? { job_id: holder.job_id } : {}), path: holder.path || path }
+        : null;
+    } catch {
+      return null; // The note is advisory; the decision re-checks ownership.
+    }
+  }
+
+  // Another work item owns an approved path while the job holds its live
+  // lease. Ownership moves only at lease time (the scheduler's cross-WI
+  // release or reviewed transfer), so the approval is recorded with its
+  // ownership deferred: the live waiter stops the agent, and the attempt-end
+  // settle requeues the job without an attempt charge to take the path there.
+  function liveOwnershipDeferral(job, pending, ownership) {
+    const holder = ownership?.holder;
+    if (ownership?.code !== "scope_write_lock_blocked" || !holder?.work_item_id) return null;
+    if (Number(holder.work_item_id) === Number(job.work_item_id)) return null;
+    if (pending?.live_wait !== true || pending.execution_settled === true || job.status !== "running") return null;
+    return {
+      work_item_id: holder.work_item_id,
+      job_id: holder.job_id || null,
+      path: holder.path || pending.path || null,
+      message: String(ownership.message || "").slice(0, 500),
+      deferred_at: now(),
+    };
+  }
+
+  function ownershipDeferredResult(job, request) {
+    const owner = request.ownership_deferred || {};
+    const paths = scopeRequestBatchEntries(request).map((entry) => entry.path);
+    return {
+      ok: false,
+      approved: false,
+      live: true,
+      paused: true,
+      code: SCOPE_OWNERSHIP_DEFERRED,
+      request_id: request.id || null,
+      path: owner.path || request.path || null,
+      holder_work_item_id: owner.work_item_id ?? null,
+      holder_job_id: owner.job_id ?? null,
+      message: `Writable scope for ${paths.join(", ") || "the requested path"} was approved, but ${owner.path || "a requested path"} is held by WI#${owner.work_item_id}. Stop editing now and end this attempt as BLOCKED, naming WI#${owner.work_item_id}; your work is preserved and job #${job.id} requeues without spending an attempt to take the path when it can.`,
+    };
+  }
+
+  // The requeued job now waits on the holder's work-item lock. Record it like
+  // a lease-time lane wait so the work-item wait graph sees the edge at once.
+  function recordDeferredOwnershipWait(job, request) {
+    const owner = request.ownership_deferred;
+    if (!owner?.work_item_id || !owner.path) return;
+    try {
+      recordFileLaneWait({
+        waiter_job_id: job.id,
+        waiter_work_item_id: job.work_item_id,
+        holder_type: "work_item",
+        holder_job_id: owner.job_id || null,
+        holder_work_item_id: owner.work_item_id,
+        path: owner.path,
+        lock_kind: "file",
+        wait_state: { reason: SCOPE_OWNERSHIP_DEFERRED, approval_job_id: request.approval_job_id || null },
+      });
+    } catch { /* the scheduler records the same wait when the lease is refused */ }
   }
 
   function scopeRequestDeniedError(request = {}) {
@@ -178,6 +250,11 @@ export function createScopeExpansionOperations({
       let pending = payload._pending_scope_request && typeof payload._pending_scope_request === "object"
         ? payload._pending_scope_request
         : null;
+      // An approval whose ownership waits for the next lease stops this
+      // attempt: no further write may proceed without the deferred path.
+      if (pending?.decision === "approved" && pending.ownership_deferred && current.status === "running") {
+        return ownershipDeferredResult(current, pending);
+      }
       // A decision that arrived after the live hold expired has no waiter
       // left to consume it, and a retained decided request would bounce every
       // later request with scope_request_decided until the attempt ends.
@@ -380,11 +457,13 @@ export function createScopeExpansionOperations({
               : `Job #${normalizedJobId} is already paused for a scope decision on ${pending.path || "another path"}.`,
           };
         }
+        const heldBy = foreignHolderForEntry(current, normalizedPath);
         const entry = {
           path: normalizedPath,
           access: normalizedAccess,
           operation: normalizedOperation,
           reason: String(reason || "").trim(),
+          ...(heldBy ? { held_by: heldBy } : {}),
         };
         const batch = [...scopeRequestBatchEntries(pending), entry];
         const updatedPending = { ...pending, batch };
@@ -437,11 +516,13 @@ export function createScopeExpansionOperations({
         live_wait: liveWait === true,
         workspace_cwd: workspaceCwd,
       };
+      const heldBy = foreignHolderForEntry(current, normalizedPath);
       request.batch = [{
         path: normalizedPath,
         access: normalizedAccess,
         operation: normalizedOperation,
         reason: request.reason,
+        ...(heldBy ? { held_by: heldBy } : {}),
       }];
       const humanJob = createJob({
         work_item_id: current.work_item_id,
@@ -616,11 +697,16 @@ export function createScopeExpansionOperations({
         // batch contents: appends update it in the same transaction as the
         // gate payload, and it reflects every path the answer covers.
         const entries = scopeRequestBatchEntries(pending);
+        let ownershipDeferred = null;
         if (pending.workspace_cwd && original.status !== "succeeded") {
           const ownership = acquireAdditionalJobWritePaths(original.id, entries.map((entry) => entry.path));
-          if (!ownership.ok) return ownership;
+          if (!ownership.ok) {
+            ownershipDeferred = liveOwnershipDeferral(original, pending, ownership);
+            if (!ownershipDeferred) return ownership;
+          }
         }
         nextPayload._pending_scope_request.created_files = [];
+        if (ownershipDeferred) nextPayload._pending_scope_request.ownership_deferred = ownershipDeferred;
         nextPayload._scope_grants = [...(payload._scope_grants || []).filter((grant) => grant.approval_job_id !== humanJob.id),
           { approval_job_id: humanJob.id, paths: entries.map((entry) => entry.path), used: false,
             unused_recorded: original.status === "succeeded" }];
@@ -657,13 +743,17 @@ export function createScopeExpansionOperations({
           job_id: original.id,
           event_type: EVENT_TYPES.JOB_SCOPE_REQUEST_APPROVED,
           actor_type: actorType,
-          message: `Approved scope for ${entries.map((entry) => entry.path).join(", ")}`,
-          event_json: JSON.stringify({ request, approval_job_id: humanJob.id, answer: String(answer || "").slice(0, 300) }),
+          message: `Approved scope for ${entries.map((entry) => entry.path).join(", ")}${ownershipDeferred
+            ? `; ${ownershipDeferred.path} is held by WI#${ownershipDeferred.work_item_id}, so job #${original.id} requeues to take it at its next lease`
+            : ""}`,
+          event_json: JSON.stringify({ request, approval_job_id: humanJob.id, answer: String(answer || "").slice(0, 300),
+            ...(ownershipDeferred ? { ownership_deferred: ownershipDeferred } : {}) }),
         });
         return {
           ok: true,
           approved: true,
           live: liveActive,
+          ...(ownershipDeferred ? { ownership_deferred: ownershipDeferred } : {}),
           requeued,
           remains_failed: original.status === "failed" && !requeued,
           job: getJob(original.id),
@@ -799,8 +889,17 @@ export function createScopeExpansionOperations({
 
         const entries = scopeRequestBatchEntries(freshPending);
         if (freshPending.decision === "approved") {
+          // A deferred-ownership approval stays pending: the attempt-end
+          // settle consumes it and requeues the job to take the path.
+          if (freshPending.ownership_deferred) return ownershipDeferredResult(freshJob, freshPending);
           const ownership = acquireAdditionalJobWritePaths(freshJob.id, entries.map((entry) => entry.path));
-          if (!ownership.ok) return ownership;
+          if (!ownership.ok) {
+            const ownershipDeferred = liveOwnershipDeferral(freshJob, freshPending, ownership);
+            if (!ownershipDeferred) return ownership;
+            freshPayload._pending_scope_request = { ...freshPending, ownership_deferred: ownershipDeferred };
+            updateJobPayload(freshJob.id, JSON.stringify(freshPayload));
+            return ownershipDeferredResult(freshJob, freshPayload._pending_scope_request);
+          }
         }
         delete freshPayload._pending_scope_request;
         updateJobPayload(freshJob.id, JSON.stringify(freshPayload));
@@ -1008,7 +1107,8 @@ export function createScopeExpansionOperations({
       if (settled.decision === "approved") {
         delete nextPayload._pending_scope_request;
         updateJobPayload(original.id, JSON.stringify(nextPayload));
-        updateJobStatus(original.id, "queued", { expectedStatuses: ["waiting_on_human"], force: true });
+        const requeued = updateJobStatus(original.id, "queued", { expectedStatuses: ["waiting_on_human"], force: true });
+        if (requeued && settled.ownership_deferred) recordDeferredOwnershipWait(getJob(original.id), settled);
         return { ok: true, decision: "approved", finalized: true, job: getJob(original.id), request: settled };
       }
       if (settled.decision === "rejected") {

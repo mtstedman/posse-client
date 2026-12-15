@@ -1,5 +1,5 @@
 import { ENVIRONMENT_SETUP_APPROVAL_TIMEOUT_MS, ENVIRONMENT_SETUP_RESUME_WAIT_MAX_MS } from "../../../catalog/tools/environment-setup.js";
-import { MUTATING_JOB_TYPES, DEV_ROLE_JOB_TYPES, EXECUTING_JOB_STATUSES } from "../../../catalog/job.js";
+import { MUTATING_JOB_TYPES, DEV_ROLE_JOB_TYPES, EXECUTING_JOB_STATUSES, AWAITING_ANSWER_GATE_JOB_STATUSES } from "../../../catalog/job.js";
 import { parseJobPayload } from "./payload.js";
 
 export const LIVE_SCOPE_WAIT_TIMEOUT_MS = ENVIRONMENT_SETUP_APPROVAL_TIMEOUT_MS;
@@ -35,6 +35,20 @@ export function jobHasLivePendingScopeRequest(job, {
   const ageMs = Number(nowMs) - requestedAtMs;
   return ageMs >= -LIVE_SCOPE_WAIT_EXEMPTION_SLACK_MS
     && ageMs <= Math.max(0, Number(maxAgeMs) || 0);
+}
+
+/**
+ * Whether an ended provider attempt parks its live scope request instead of
+ * finishing: a BLOCKED handoff while the gate is still open keeps the exact
+ * approval actionable, and an approval whose path another work item owns
+ * (ownership deferred to the next lease) requeues the job without an attempt
+ * charge whatever the agent reported.
+ */
+export function liveScopeRequestParksAttempt(pending, { completionStatus = null, gateStatus = null } = {}) {
+  if (pending?.live_wait !== true) return false;
+  if (pending.decision === "approved" && pending.ownership_deferred) return true;
+  return completionStatus === "BLOCKED" && !pending.decision
+    && AWAITING_ANSWER_GATE_JOB_STATUSES.includes(gateStatus);
 }
 
 export function grantApprovedScopeEntries(result, scopePredicates) {

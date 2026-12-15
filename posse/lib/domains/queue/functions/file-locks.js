@@ -1560,6 +1560,48 @@ export function verifyOrAcquireJobWriteLockForPath(jobId, filePath, { source = "
   });
 }
 
+// Who owns paths a leased job asks to add, by the rules the addition is
+// acquired under. `holder` names the owning work item (a reviewed transfer's
+// donor too: it moves only at lease) and, for a job-tier lock, the job.
+function additionalWritePathsOwnership(job, paths) {
+  const prefix = repositoryPathPrefix(parseJobPayload(job));
+  const scope = { files: [...new Set(paths.map((value) => projectLockPath(prefix, value)).filter(Boolean))], roots: [] };
+  if (scope.files.length !== new Set(paths).size) return { scope, invalid: true };
+  const admission = usesReviewedAdmission(job, scope)
+    ? reviewedAdmissionForJob(job, scope) : null;
+  const conflict = admission?.conflict || findOrdinaryWriteLockConflict(job, scope, null, { workItemOrder: false });
+  const transfer = conflict ? null : admission?.transfers[0] || null;
+  const holder = conflict
+    ? {
+      work_item_id: Number(conflict.lock?.work_item_id) || null,
+      job_id: conflict.type === "job" ? Number(conflict.lock?.job_id) || null : null,
+      path: conflict.candidate?.path || conflict.lock?.path || null,
+    }
+    : transfer ? { work_item_id: Number(transfer.source_work_item_id) || null, job_id: null, path: transfer.path || null } : null;
+  return { scope, admission, conflict, holder };
+}
+
+function additionalWritePathsBlockedMessage(job, holder) {
+  const owner = !holder?.work_item_id ? (holder?.job_id ? `job #${holder.job_id}` : "other work")
+    : Number(holder.work_item_id) === Number(job.work_item_id)
+      ? (holder.job_id ? `job #${holder.job_id} of this work item` : "this work item's other work")
+      : `WI#${holder.work_item_id}${holder.job_id ? ` (job #${holder.job_id})` : ""}`;
+  return `The requested paths are owned by other work: ${holder?.path || "a requested path"} is held by ${owner}. `
+    + "Preserve the current candidate and retry through a queued continuation.";
+}
+
+/**
+ * Read-only: the holder that would refuse `paths` to leased job `jobId`
+ * (`{ work_item_id, job_id, path }`), or null when they are free or the job
+ * would take them only at a later lease. Nothing is recorded.
+ */
+export function additionalJobWritePathsHolder(jobId, paths) {
+  const job = getDb().prepare("SELECT * FROM jobs WHERE id = ?").get(jobId);
+  if (!job || !jobNeedsWriteLocks(job) || !job.lease_token || !ACTIVE_INNER_LOCK_STATUSES.has(job.status)) return null;
+  const ownership = additionalWritePathsOwnership(job, paths);
+  return ownership.invalid ? null : ownership.holder;
+}
+
 export function acquireAdditionalJobWritePaths(jobId, paths, { source = "scope_expansion" } = {}) {
   const db = getDb();
   const execute = () => {
@@ -1568,16 +1610,12 @@ export function acquireAdditionalJobWritePaths(jobId, paths, { source = "scope_e
     // A queued continuation reacquires its complete authorized scope at lease
     // time. Approval alone does not turn it into an active writer.
     if (!job.lease_token || !ACTIVE_INNER_LOCK_STATUSES.has(job.status)) return { ok: true, deferred: true };
-    const prefix = repositoryPathPrefix(parseJobPayload(job));
-    const scope = { files: [...new Set(paths.map((value) => projectLockPath(prefix, value)).filter(Boolean))], roots: [] };
-    if (scope.files.length !== new Set(paths).size) return { ok: false, code: "scope_write_lock_blocked" };
-    const admission = usesReviewedAdmission(job, scope)
-      ? reviewedAdmissionForJob(job, scope) : null;
-    const conflict = admission?.conflict || findOrdinaryWriteLockConflict(job, scope, null, { workItemOrder: false });
+    const { scope, invalid, admission, conflict, holder } = additionalWritePathsOwnership(job, paths);
+    if (invalid) return { ok: false, code: "scope_write_lock_blocked" };
     if (conflict || admission?.transfers.length) {
       if (conflict) recordFileLaneConflict(job, conflict);
       return { ok: false, approved: false, live: false, paused: false, code: "scope_write_lock_blocked",
-        message: "The requested paths are owned by other work. Preserve the current candidate and retry through a queued continuation.", conflict };
+        message: additionalWritePathsBlockedMessage(job, holder), conflict, holder };
     }
     insertMissingWiLocks(db, job, scope, now(), source, job.lease_token);
     insertJobLocks(db, job, scope, now(), source);

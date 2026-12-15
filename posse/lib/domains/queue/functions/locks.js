@@ -1,4 +1,5 @@
 import { getDb } from "../../../shared/storage/functions/index.js";
+import { inFlightMerges } from "../classes/InFlightMerges.js";
 import { now, runImmediateTransaction } from "./common.js";
 
 function isLockContentionError(err) {
@@ -196,8 +197,14 @@ export function withMergeLockSync(fn, {
   }
 }
 
-export async function withMergeLock(fn, { ownerId = MERGE_LOCK_OWNER, durationSec = MERGE_LOCK_LEASE_SEC } = {}) {
+export async function withMergeLock(fn, {
+  ownerId = MERGE_LOCK_OWNER,
+  durationSec = MERGE_LOCK_LEASE_SEC,
+  workItemId = null,
+} = {}) {
   if (!acquireMergeLock(ownerId, durationSec)) return { acquired: false, result: undefined };
+  // The run's shutdown drain waits for this merge (RunShutdownController).
+  const hold = inFlightMerges.begin({ ownerId, workItemId });
   let lockLost = false;
   const renewEveryMs = Math.max(25, Math.floor(durationSec * 1000 / 3));
   const renewInterval = setInterval(() => {
@@ -218,6 +225,13 @@ export async function withMergeLock(fn, { ownerId = MERGE_LOCK_OWNER, durationSe
     return { acquired: true, result };
   } finally {
     clearInterval(renewInterval);
-    releaseMergeLock(ownerId);
+    try {
+      // A forced exit abandoned this merge; its git child and commit hooks may
+      // still be running. Keep the row so nothing merges under them before
+      // this process is gone.
+      if (!hold.abandoned) releaseMergeLock(ownerId);
+    } finally {
+      hold.end();
+    }
   }
 }

@@ -5,7 +5,7 @@
 
 import { adminGitExec } from "../../git/functions/admin-git-exec.js";
 import fs from "node:fs";
-import path from "node:path";
+import { githubSshFiles } from "../../../shared/ssh/functions/github-deploy-keys.js";
 
 import { SESSION_TRUNK_SYNC_TRAILER } from "./git.js";
 
@@ -34,7 +34,7 @@ export function keptTreeProblem(projectDir, tree, { git = defaultGit } = {}) {
   if (!succeeds(git, ["rev-parse", "--verify", "--quiet", `refs/heads/${tree.branch}`], projectDir)) {
     return "its local branch is gone";
   }
-  if (!tree.credentialDirectory || !fs.existsSync(path.join(tree.credentialDirectory, "id_ed25519"))) {
+  if (!tree.credentialDirectory || !fs.existsSync(githubSshFiles(tree.credentialDirectory).privateKey)) {
     return "its session key is gone";
   }
   return null;

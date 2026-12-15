@@ -5,6 +5,8 @@ import { getRuntimeDbPath } from "../../../domains/runtime/functions/paths.js";
 import { bumpRunTelemetryEpoch } from "../../telemetry/functions/run-telemetry.js";
 import { installEventState } from "./event-state.js";
 import { installAgentToolGroupsSchema } from "./agent-tool-groups-schema.js";
+import { installCrossWiImportSources } from "./cross-wi-import-sources.js";
+export { CROSS_WI_IMPORT_SOURCES_TABLE } from "./cross-wi-import-sources.js";
 import {
   installBridgeChangeTracking,
   installExportClaimColumns,
@@ -146,6 +148,7 @@ function installSchema(db) {
   createResearchReportClaimDraftTable(db);
   installAgentToolGroupsSchema(db);
   installJsonValidityTriggers(db);
+  installCrossWiImportSources(db);
   installTerminalTransitionTracking(db);
   installEventState(db);
   installExportClaimColumns(db);

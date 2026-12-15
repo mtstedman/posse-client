@@ -6,6 +6,7 @@ import { parseCommandArguments } from "../../../../shared/scope/functions/test-c
 import { canonicalVerificationCheck, resolveRepositoryVerificationPlan, VERIFICATION_PLAN_CONFIG, VERIFICATION_PLAN_SCHEMA_VERSION, verificationPlanSnapshot } from "../../../verification/functions/verification-plan.js";
 import { REPOSITORY_PLAN_UNAVAILABLE_CHECK_ID } from "../../../../catalog/verification.js";
 import { discoverUnitTestCapability, resolveUnitTestInvocation } from "../../../../shared/tools/functions/toolkit/unit-test-runner.js";
+import { TEST_WORKER_UNAVAILABLE_REASON } from "../../../../catalog/unit-test-runner.js";
 import { sha256 } from "../../../../shared/format/functions/sha256.js";
 import path from "node:path";
 import { validatePlannerTestCommandForRepository, operationalCommandApprovalRequest, safeRelativeTestDirectory, packageManagerScriptForwardedArgs } from "../../../verification/functions/planner-test-command.js";
@@ -194,7 +195,8 @@ function withUnresolvedTestSelection(plan, unresolved) {
 
 // A durable replacement for an obsolete obligation, including when intake
 // pruned it before assessment began. This never reintroduces the command as
-// runnable work and never rewrites its historical failure receipts.
+// runnable work and never rewrites its historical failure receipts. An entry
+// an unanswered test worker recorded stays required: nothing showed it unrunnable.
 export function prunedTestPlan(payload = {}) {
   const pruned = Array.isArray(payload._pruned_tests) ? payload._pruned_tests : [];
   if (!pruned.length) return null;
@@ -205,7 +207,8 @@ export function prunedTestPlan(payload = {}) {
     check_id: `legacy:${planId.slice(0, 16)}`, intent: "test", verification_eligible: false,
     execution_checks: pruned.map((entry) => ({
       id: `legacy:${sha256(entry.command || entry.path).slice(0, 16)}`,
-      command: entry.command || entry.path, intent: "test", required: false, unavailable_reason: entry.reason,
+      command: entry.command || entry.path, intent: "test", required: entry.reason === TEST_WORKER_UNAVAILABLE_REASON,
+      unavailable_reason: entry.reason,
     })),
   };
 }

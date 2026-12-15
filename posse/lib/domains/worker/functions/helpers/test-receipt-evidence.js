@@ -1,7 +1,7 @@
 import { TEST_RECEIPT_MAX_EVIDENCE_OUTPUT_CHARS as MAX_EVIDENCE_OUTPUT_CHARS, EXECUTED_VERIFICATION_STATUSES, REUSABLE_RECEIPT_STATUSES } from "../../../../catalog/verification.js";
 import path from "path";
 import { parseTypecheckDiagnostics } from "../../../../shared/tools/functions/toolkit/scoped-runners.js";
-import { isVerificationInfrastructureOutcome, verificationOutcome, isUnrunnableTestResult } from "./verification-outcome.js";
+import { isVerificationInfrastructureOutcome, verificationOutcome, isCouldNotRunTestResult } from "./verification-outcome.js";
 import { isBaselineTestFailure, renderTestFailureSummary } from "./test-failure-evidence.js";
 
 function statusLabel(receipt) {
@@ -137,9 +137,14 @@ export function testExecutionDelta(baseline, postChange) {
       : "post_only";
   }
   if (!postChange) return "baseline_only";
-  if (baseline.status === "passed" && postChange.status === "timed_out") return "regression";
+  // A timeout is a flake, never a regression, even after a passing base run;
+  // a run that executed no test cases proves nothing either way and caps
+  // confidence like one that could not run, never below a standing floor
+  // (Mason 2026-12-14).
+  const noTestsRan = (receipt) => receipt?.status === "skipped" || receipt?.reason === "no_tests_executed";
   if (isVerificationInfrastructureOutcome(baseline)
-    || isVerificationInfrastructureOutcome(postChange)) return "infrastructure_unavailable";
+    || isVerificationInfrastructureOutcome(postChange)
+    || noTestsRan(baseline) || noTestsRan(postChange)) return "infrastructure_unavailable";
   const failed = (receipt) => receipt?.status === "failed";
   if (baseline.status === "passed" && postChange.status === "passed") return "pass_to_pass";
   if (baseline.status === "passed" && failed(postChange)) return "regression";
@@ -285,7 +290,7 @@ export function renderTestExecutionEvidence({
     `source: ${plan.source}`,
     `baseline: ${statusLabel(baseline)} (exit ${baseline?.exit_code ?? "unknown"}, ${baseline?.duration_ms ?? 0}ms)`,
     `post_change: ${statusLabel(postChange)} (exit ${postChange?.exit_code ?? "unknown"}, ${postChange?.duration_ms ?? 0}ms)`,
-    [postChange, changedTests, ...(postChange?.check_runs || [])].some(isUnrunnableTestResult)
+    [postChange, changedTests, ...(postChange?.check_runs || [])].some(isCouldNotRunTestResult)
       ? "Unavailable harness checks are pruned from required verification. They are not passing tests or product failures and must not cause a fix, replan, or review request. Assess the implementation and the runnable checks."
       : null,
     postChange?.coverage_status ? `post_change_coverage: ${postChange.coverage_status}` : null,

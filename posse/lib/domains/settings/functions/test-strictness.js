@@ -12,6 +12,6 @@ export function requiresTestVerification(options = {}) {
 
 export function renderTestStrictness(options = {}) {
   return requiresTestVerification(options)
-    ? "Repository test strictness: strict. Runnable checks require verification. Unavailable test harnesses are pruned from requirements and must not trigger fixes, replans, or review requests. Unknown case counts alone do not invalidate a successful run."
-    : "Repository test strictness: permissive. Missing, unavailable, unconfigured, or zero tests and unknown coverage are advisory, not reasons to fail, replan, lower confidence, or request human review. Judge the implementation using the available evidence. Actual test failures and demonstrated product defects remain actionable.";
+    ? "Repository test strictness: strict. High-risk code needs a check that covers it. Checks that cannot run, required ones included, time out, or execute no test cases are advisory: they must not trigger fixes, replans, or review requests. Unknown case counts alone do not invalidate a successful run. Actual test failures remain actionable."
+    : "Repository test strictness: permissive. Missing, unavailable, unconfigured, timed-out, or zero tests and unknown coverage are advisory, not reasons to fail, replan, lower confidence, or request human review. Judge the implementation using the available evidence. Actual test failures and demonstrated product defects remain actionable.";
 }

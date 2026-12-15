@@ -11,6 +11,7 @@
 // in both spaces and means two different files.
 
 import path from "path";
+import { MERGE_IN_PROGRESS_MARKER } from "../../../catalog/verification.js";
 
 function slashed(value) {
   return String(value ?? "").replace(/\\/g, "/");
@@ -32,6 +33,25 @@ export function gitWorktreeRoot(exec, cwd) {
   const root = String(exec(["rev-parse", "--show-toplevel"], cwd) ?? "").trim();
   if (!root) throw new Error(`git did not report a worktree root for ${cwd}`);
   return path.resolve(root);
+}
+
+const STABLE_PATH_LOOKUPS = new Set(["--show-toplevel", "--absolute-git-dir", `--git-path ${MERGE_IN_PROGRESS_MARKER}`]);
+
+/**
+ * Where one checkout's root, its Git directory and its merge marker are,
+ * asked once: none of them moves while a merge runs there (a19aa6899 review
+ * D11). `lookup(args, cwd, run)` answers only those, and only for exactly
+ * `checkout`: a nested or a temporary checkout is asked about itself, and
+ * refs, files, the index and the marker are read every time.
+ */
+export function rememberCheckoutPaths(checkout) {
+  const known = new Map();
+  return function lookup(args, cwd, run) {
+    const question = cwd === checkout && Array.isArray(args) && args[0] === "rev-parse" ? args.slice(1).join(" ") : null;
+    if (!question || !STABLE_PATH_LOOKUPS.has(question)) return run();
+    if (!known.has(question)) known.set(question, run());
+    return known.get(question);
+  };
 }
 
 /**

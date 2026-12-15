@@ -20,6 +20,7 @@ import { resolveScipStagePlans } from "../../atlas/functions/v2/scip/indexers.js
 import { setConductorKeepWarm, closeSharedConductor } from "../../atlas/functions/v2/parse/conductor.js";
 import { parseJobPayload } from "../../queue/functions/payload.js";
 import { recordRunDiagnostic } from "../../../shared/telemetry/functions/run-diagnostics.js";
+import { updateRunTelemetryManifest } from "../../../shared/telemetry/functions/run-telemetry.js";
 import { reconcileNativeBinaries } from "../../../shared/native/functions/binary-reconciliation.js";
 import { ensureBootDependencyGuard } from "../functions/boot-dependency-guard.js";
 import { ensureBootDependenciesInWorker, formatBootDependencySync } from "../../system/functions/dependency-sync.js";
@@ -70,6 +71,10 @@ export class RunSession {
   }
 
   async run() {
+    // Mark this process's telemetry as a run boot before any startup step can
+    // stop it, so the run monitor selects a run that never reached its
+    // scheduler instead of an earlier one.
+    try { updateRunTelemetryManifest({ run_boot_started_at: new Date().toISOString() }); } catch { /* observational */ }
     resetProviderRunFailures();
     const stopThemeSong = startThemeSong();
     try {
@@ -1195,7 +1200,21 @@ export class RunSession {
         process.exitCode = guardResult.userExited ? 0 : 2;
         return guardResult;
       }
-      updateBootStep("startup work tree", { section: "workspace", status: "ok", force: true });
+      if (guardResult?.hookIncomplete) {
+        // Git saved the startup commit; only its post-commit hook outlived
+        // the budget, so boot continues and says so.
+        const detail = `Committed ${guardResult.commit || "startup work"}; its post-commit hook did not finish`;
+        updateBootStep("startup work tree", { section: "workspace", status: "warning", detail, showDetail: true, force: true });
+        try {
+          log?.warn?.("run", "Startup commit saved but its post-commit hook did not finish", {
+            commit: guardResult.commit || null,
+            timed_out: Boolean(guardResult.commitTimedOut),
+            error: String(guardResult.commitError || "").slice(0, 2048),
+          });
+        } catch { /* observational */ }
+      } else {
+        updateBootStep("startup work tree", { section: "workspace", status: "ok", force: true });
+      }
     } catch (err) {
       updateBootStep("startup work tree", {
         section: "workspace",

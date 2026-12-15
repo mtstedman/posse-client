@@ -163,7 +163,7 @@ async function mergeAfterRecovery({ workItemId, actorLabel, projectDir, mergeWor
   if (priorReview?.approved && workItem.branch_name) {
     let branchHead;
     try {
-      branchHead = String(await gitExecAsync(["rev-parse", "--verify", workItem.branch_name], projectDir)).trim();
+      branchHead = String(await gitExecAsync(["rev-parse", "--verify", `refs/heads/${workItem.branch_name}^{commit}`], projectDir)).trim();
     } catch (error) {
       return { ok: false, keepGateOpen: true,
         message: `Cannot inspect ${workItem.branch_name}: ${error?.message || error}` };
@@ -185,8 +185,18 @@ async function mergeAfterRecovery({ workItemId, actorLabel, projectDir, mergeWor
   }
   if (result?.ok) {
     const hash = String(result.merge_hash || "").slice(0, 8);
-    return { ok: true, merged: true, message: `Merged WI#${workItemId}${hash ? ` at ${hash}` : ""}` };
+    if (result.superseded) {
+      return { ok: true, merged: true, message: `Merged the work WI#${workItemId} had when it was asked${hash ? `, at ${hash}` : ""}; it was reopened or moved to another branch meanwhile, so its follow-up stays open` };
+    }
+    const later = result.later_work
+      ? `; ${result.later_work.branch} has later commits, now at ${String(result.later_work.tip).slice(0, 8)}, that were not merged and stay on the branch`
+      : "";
+    return { ok: true, merged: true, message: `Merged WI#${workItemId}${hash ? ` at ${hash}` : ""}${later}` };
   }
+  // The work it was asked for is gone: the work item was reopened or moved
+  // while the merge ran. The gate no longer applies, and is retired; the
+  // follow-up has its own (73e8177 operator review F4).
+  if (result?.reason === "merge_superseded") return { ok: false, message: result.message };
   // The gate stays the work item's recovery decision: a merge that failed
   // again reopens it with the new reason instead of retiring it.
   return {
@@ -249,7 +259,7 @@ export async function applyMergeVerificationReviewAnswer({
     }
     let branchHead;
     try {
-      branchHead = String(await gitExecAsync(["rev-parse", "--verify", workItem.branch_name], projectDir)).trim();
+      branchHead = String(await gitExecAsync(["rev-parse", "--verify", `refs/heads/${workItem.branch_name}^{commit}`], projectDir)).trim();
     } catch (error) {
       return { ok: false, keepGateOpen: true,
         message: `Cannot bind review to ${workItem.branch_name}: ${error?.message || error}` };

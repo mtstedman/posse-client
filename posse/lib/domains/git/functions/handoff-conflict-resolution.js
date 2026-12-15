@@ -425,6 +425,13 @@ export function readConflictStageBlob(exec, cwd, stage, relPath) {
   }
 }
 
+/**
+ * The zdiff3 merge of three files and the labels its markers carry; null when
+ * Git does not merge their content (one is binary). Any other failure is the
+ * command's, not the content's, and throws: taken for a refusal, one failed
+ * run kept an unchanged retry from ever merging (19a0a31 isolated squash
+ * review 7).
+ */
 export function mergeFileZdiff3(exec, cwd, { oursFile, baseFile, theirsFile }) {
   // --zdiff3, not --diff3: plain diff3 suppresses git's zealous conflict
   // minimization, so lines both sides added identically (the handoff copy)
@@ -432,6 +439,9 @@ export function mergeFileZdiff3(exec, cwd, { oursFile, baseFile, theirsFile }) {
   // minimizes the hunk to the true divergence while still showing the base
   // section the safety rule needs.
   const inputContents = [oursFile, baseFile, theirsFile].map((file) => fs.readFileSync(file, "utf8"));
+  // As Git tells binary content, which it exits with the same status for as
+  // for a file it could not read.
+  if (inputContents.some((content) => content.slice(0, 8000).includes("\0"))) return null;
   let nonce = randomBytes(16).toString("hex");
   while (inputContents.some((content) => content.includes(nonce))) {
     nonce = randomBytes(16).toString("hex");
@@ -451,12 +461,12 @@ export function mergeFileZdiff3(exec, cwd, { oursFile, baseFile, theirsFile }) {
   try {
     return { merged: exec(args, cwd, { trim: false }), labels };
   } catch (error) {
-    // merge-file exits with the number of conflicts; the merged content with
-    // markers is still on stdout. A missing stdout means a real failure
-    // (binary input, bad path) — treat as unresolvable.
+    // merge-file exits with the number of conflicts (at most 127); the merged
+    // content with markers is still on stdout. A run that was cut short may
+    // have printed part of it.
     const stdout = error?.stdout;
-    if (typeof stdout === "string" && stdout.length > 0) return { merged: stdout, labels };
-    return null;
+    if (typeof stdout === "string" && stdout.length > 0 && error.status >= 1 && error.status <= 127 && !error.signal) return { merged: stdout, labels };
+    throw error;
   }
 }
 
@@ -490,24 +500,8 @@ export function resolveHandoffSquashConflicts({ exec, cwd, branch }) {
   }
   if (conflicted.length === 0) return { resolved: false, reason: "no_conflicted_files" };
 
-  let handoffFiles;
-  try {
-    const mergeBase = exec(["merge-base", "HEAD", branch], cwd);
-    const logText = exec(
-      ["-c", "core.quotePath=false", "log", "--format=%x00%s", "--name-only", `${mergeBase}..${branch}`],
-      cwd,
-      { trim: false },
-    );
-    handoffFiles = handoffSyncFilesFromLog(logText);
-  } catch (error) {
-    return { resolved: false, transient: true, reason: `handoff_commit_scan_failed: ${error?.message || error}` };
-  }
-  if (handoffFiles.size === 0) return { resolved: false, reason: "branch_has_no_handoff_sync_commits" };
-
-  const notSynced = conflicted.filter((file) => !handoffFiles.has(file.replace(/\\/g, "/")));
-  if (notSynced.length > 0) {
-    return { resolved: false, reason: `conflicted_file_not_handoff_synced: ${notSynced.slice(0, 5).join(", ")}` };
-  }
+  const declined = handoffSyncScan(exec, cwd, "HEAD", branch, conflicted);
+  if (declined) return declined;
 
   // Compute every resolution before writing anything so a late failure
   // cannot leave a half-resolved index.
@@ -516,32 +510,9 @@ export function resolveHandoffSquashConflicts({ exec, cwd, branch }) {
   try {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "posse-handoff-merge-"));
     for (const relPath of conflicted) {
-      const ours = readConflictStageBlob(exec, cwd, 2, relPath);
-      const theirs = readConflictStageBlob(exec, cwd, 3, relPath);
-      if (ours == null || theirs == null) {
-        // Stage content is fixed for the given heads (e.g. a modify/delete
-        // conflict): retrying cannot supply the missing stage, so this is a
-        // deterministic decline, not an environmental one.
-        return { resolved: false, reason: `missing_conflict_stage: ${relPath}` };
-      }
-      // Stage 1 is absent for both-added files; that is exactly the empty
-      // base the safety rule requires.
-      const base = readConflictStageBlob(exec, cwd, 1, relPath) ?? "";
-      if (hasLossyDecodedContent(ours, theirs, base)) return { resolved: false, reason: `non_utf8_content: ${relPath}` };
-      const safeName = relPath.replace(/[^A-Za-z0-9._-]/g, "_");
-      const oursFile = path.join(tempDir, `${safeName}.ours`);
-      const baseFile = path.join(tempDir, `${safeName}.base`);
-      const theirsFile = path.join(tempDir, `${safeName}.theirs`);
-      fs.writeFileSync(oursFile, ours);
-      fs.writeFileSync(baseFile, base);
-      fs.writeFileSync(theirsFile, theirs);
-      const mergeResult = mergeFileZdiff3(exec, cwd, { oursFile, baseFile, theirsFile });
-      // merge-file failure is blob-content-determined (e.g. binary files) —
-      // exec health was already proven by the listing/scan calls above.
-      if (mergeResult == null) return { resolved: false, reason: `merge_file_failed: ${relPath}` };
-      const union = unionResolveDiff3(mergeResult.merged, mergeResult.labels);
-      if (!union.safe) return { resolved: false, reason: `${union.reason}: ${relPath}` };
-      resolutions.push({ relPath, content: union.content });
+      const resolution = unionResolution(exec, cwd, tempDir, relPath, (stage) => readConflictStageBlob(exec, cwd, stage, relPath));
+      if (resolution.reason) return { resolved: false, reason: resolution.reason };
+      resolutions.push({ relPath, content: resolution.content });
     }
     const repoRoot = gitWorktreeRoot(exec, cwd);
     for (const { relPath, content } of resolutions) {
@@ -554,4 +525,124 @@ export function resolveHandoffSquashConflicts({ exec, cwd, branch }) {
     if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
   }
   return { resolved: true, files: conflicted };
+}
+
+/**
+ * Resolve the conflicts `git merge-tree` reported for squashing `source`
+ * onto `head` by the rules of resolveHandoffSquashConflicts, without the
+ * index or the checkout (19a0a31 conflict attribution recheck 1-3): the
+ * sides are read from the stages merge-tree gave, and each resolution is
+ * written to the object store only. `conflicts` maps each conflicted path
+ * (repository-relative) to its stages `{ 1, 2, 3 }` as `mode blob`; stage 1
+ * is absent for a path both sides added.
+ *
+ * `entries` gives, per path, the `mode blob` its resolution takes in the
+ * squash's tree: the blob `git add` would make of it, at the mode Git merges
+ * from the three. All-or-nothing, as the index-based resolver.
+ *
+ * @returns {{ resolved: boolean, files?: string[], entries?: Map<string, string>, reason?: string, transient?: boolean }}
+ */
+export function resolveHandoffMergeConflicts({ exec, cwd, head, source, conflicts }) {
+  if (typeof exec !== "function" || !cwd || !head || !source || !(conflicts instanceof Map)) {
+    return { resolved: false, reason: "missing_arguments" };
+  }
+  const conflicted = [...conflicts.keys()];
+  if (conflicted.length === 0) return { resolved: false, reason: "no_conflicted_files" };
+  const declined = handoffSyncScan(exec, cwd, head, source, conflicted);
+  if (declined) return declined;
+  // Only regular files merge as text: a link or a nested pointer does not.
+  for (const relPath of conflicted) {
+    const stages = conflicts.get(relPath) || {};
+    if (!stages[2] || !stages[3]) return { resolved: false, reason: `missing_conflict_stage: ${relPath}` };
+    if ([1, 2, 3].some((stage) => stages[stage] && !/^100(?:644|755) /u.test(stages[stage]))) {
+      return { resolved: false, reason: `not_a_regular_file: ${relPath}` };
+    }
+    if (!mergedMode(stages)) return { resolved: false, reason: `mode_conflict: ${relPath}` };
+  }
+  const entries = new Map();
+  let tempDir = null;
+  try {
+    // `--path` names the file from the repository root, as merge-tree does.
+    const repoRoot = gitWorktreeRoot(exec, cwd);
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "posse-handoff-merge-"));
+    for (const relPath of conflicted) {
+      const stages = conflicts.get(relPath);
+      const resolution = unionResolution(exec, cwd, tempDir, relPath,
+        (stage) => (stages[stage] ? exec(["cat-file", "blob", stages[stage].split(" ")[1]], cwd, { trim: false }) : null));
+      if (resolution.reason) return { resolved: false, reason: resolution.reason };
+      const resolvedFile = path.join(tempDir, "resolved");
+      fs.writeFileSync(resolvedFile, resolution.content);
+      const blob = String(exec(["hash-object", "-w", `--path=${relPath}`, "--", resolvedFile], repoRoot) || "").trim();
+      if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/iu.test(blob)) throw new Error(`git hash-object gave no object for ${relPath}`);
+      entries.set(relPath, `${mergedMode(stages)} ${blob}`);
+    }
+  } catch (error) {
+    return { resolved: false, transient: true, reason: `resolution_failed: ${error?.message || error}` };
+  } finally {
+    if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+  return { resolved: true, files: conflicted, entries };
+}
+
+// A conflicted file's mode, merged as Git merges it: the side that changed it
+// from the base. null when both added the file with different modes, or no
+// side kept the base's (19a0a31 isolated squash review 6: the target's mode
+// was taken, and a script the branch made executable landed without it).
+function mergedMode(stages) {
+  const [base, ours, theirs] = [1, 2, 3].map((stage) => stages[stage]?.split(" ")[0] ?? null);
+  if (ours === theirs || theirs === base) return ours;
+  return ours === base ? theirs : null;
+}
+
+// Every conflicted file must be one a handoff-sync commit on `source` since
+// its merge base with `head` touched: a decline (or a transient failure to
+// tell) when not, null when all are.
+function handoffSyncScan(exec, cwd, head, source, conflicted) {
+  let handoffFiles;
+  try {
+    const mergeBase = exec(["merge-base", head, source], cwd);
+    const logText = exec(
+      ["-c", "core.quotePath=false", "log", "--format=%x00%s", "--name-only", `${mergeBase}..${source}`],
+      cwd,
+      { trim: false },
+    );
+    handoffFiles = handoffSyncFilesFromLog(logText);
+  } catch (error) {
+    return { resolved: false, transient: true, reason: `handoff_commit_scan_failed: ${error?.message || error}` };
+  }
+  if (handoffFiles.size === 0) return { resolved: false, reason: "branch_has_no_handoff_sync_commits" };
+  const notSynced = conflicted.filter((file) => !handoffFiles.has(file.replace(/\\/g, "/")));
+  if (notSynced.length > 0) {
+    return { resolved: false, reason: `conflicted_file_not_handoff_synced: ${notSynced.slice(0, 5).join(", ")}` };
+  }
+  return null;
+}
+
+// One conflicted file's union resolution from its sides (`read(stage)`, 1
+// base, 2 target, 3 branch): `{ content }`, or `{ reason }` for a decline.
+function unionResolution(exec, cwd, tempDir, relPath, read) {
+  const ours = read(2);
+  const theirs = read(3);
+  if (ours == null || theirs == null) {
+    // Stage content is fixed for the given heads (e.g. a modify/delete
+    // conflict): retrying cannot supply the missing stage, so this is a
+    // deterministic decline, not an environmental one.
+    return { reason: `missing_conflict_stage: ${relPath}` };
+  }
+  // Stage 1 is absent for both-added files; that is exactly the empty
+  // base the safety rule requires.
+  const base = read(1) ?? "";
+  if (hasLossyDecodedContent(ours, theirs, base)) return { reason: `non_utf8_content: ${relPath}` };
+  const safeName = relPath.replace(/[^A-Za-z0-9._-]/g, "_");
+  const oursFile = path.join(tempDir, `${safeName}.ours`);
+  const baseFile = path.join(tempDir, `${safeName}.base`);
+  const theirsFile = path.join(tempDir, `${safeName}.theirs`);
+  fs.writeFileSync(oursFile, ours);
+  fs.writeFileSync(baseFile, base);
+  fs.writeFileSync(theirsFile, theirs);
+  const mergeResult = mergeFileZdiff3(exec, cwd, { oursFile, baseFile, theirsFile });
+  if (mergeResult == null) return { reason: `binary_content: ${relPath}` };
+  const union = unionResolveDiff3(mergeResult.merged, mergeResult.labels);
+  if (!union.safe) return { reason: `${union.reason}: ${relPath}` };
+  return { content: union.content };
 }

@@ -5,7 +5,7 @@ import { gitPushWithGitHubCliFallback } from "./git-push-auth.js";
 import { adminGitExec } from "./admin-git-exec.js";
 import { isSubRepositoryCheckout, listSubRepositories } from "./sub-repositories.js";
 import { gitProjectPrefix } from "./project-paths.js";
-import { landedSubRepositoryCommits } from "./sub-repository-merge.js";
+import { landedSubRepositoryCommits, reconcileLandedSubRepositoryRows } from "./sub-repository-merge.js";
 
 function optional(git, args, cwd) {
   try { return git(args, cwd); }
@@ -30,13 +30,22 @@ export function collectSubRepositoryPushes(projectDir, git) {
       ? optional(git, ["config", "--get", `branch.${branch}.merge`], cwd).replace(/^refs\/heads\//u, "") || branch
       : branch;
     const upstream = remote && optional(git, ["rev-parse", "--verify", "--quiet", `refs/remotes/${remote}/${upstreamBranch}`], cwd);
+    // A squash fast-forwarded here whose landing transaction then failed is
+    // still "prepared" in the journal, without its evidence. Settle it first:
+    // a later merge into the same repository would otherwise offer it for
+    // push with no warning (dc381d3 review F7). If it still cannot be
+    // recorded, this repository's push waits.
+    const reconciled = reconcileLandedSubRepositoryRows(repository.path, { primary: cwd, git });
     // Only work Posse landed is Posse's to publish. A nested checkout that is
     // ahead for the operator's own reasons is left alone.
     const landed = landedSubRepositoryCommits(repository.path);
     const unpublished = remote && landed.length
       ? git(["rev-list", "--max-count=5000", upstream ? `${upstream}..${head}` : head], cwd).split("\n").filter(Boolean) : [];
-    const ahead = landed.some(commit => unpublished.includes(commit)) ? unpublished.length : 0;
-    return [{ ...repository, cwd, head, branch, remote, upstreamBranch, upstream, ahead, landedHere: landed.length > 0 }];
+    const ahead = reconciled.pending.length === 0 && landed.some(commit => unpublished.includes(commit)) ? unpublished.length : 0;
+    // `unpublished` names the commits not yet pushed, so merge evidence
+    // recorded at a nested commit warns until that commit is published.
+    return [{ ...repository, cwd, head, branch, remote, upstreamBranch, upstream, ahead, landedHere: landed.length > 0, unpublished,
+      ...(reconciled.pending.length ? { evidencePending: reconciled.pending } : {}) }];
   });
 }
 

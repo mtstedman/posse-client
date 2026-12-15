@@ -37,9 +37,78 @@ import { AWAITING_ANSWER_GATE_JOB_STATUSES, AWAITING_ANSWER_GATE_JOB_STATUSES_SQ
 const OPEN_GATE_STATUSES = AWAITING_ANSWER_GATE_JOB_STATUSES;
 const OPEN_GATE_STATUSES_SQL = `(${AWAITING_ANSWER_GATE_JOB_STATUSES_SQL})`;
 
+// Why a nested repository's push is held: a landed squash whose evidence is
+// not recorded, one Git could not place, or a journal that could not be read.
+export function evidencePendingLine(warning) {
+  if (warning.work_item_id == null) {
+    return `${warning.repository} is held back: Posse could not tell which of its squashes landed there (${warning.error || "unknown error"}).`;
+  }
+  return `${warning.repository} is held back: WI#${warning.work_item_id} squashed ${String(warning.commit || "").slice(0, 7)} for it,`
+    + ` and its merge evidence is not recorded yet (${warning.error || "unknown error"}).`;
+}
+
+// A library that landed before its work item's main commit was recorded: the
+// main checks that ran with it are recorded only with that commit.
+export function partialLandingLine(warning) {
+  const failed = (Array.isArray(warning.failed) ? warning.failed : []).join(", ") || "a main check";
+  return `${warning.repository}: WI#${warning.work_item_id} landed ${String(warning.commit || "").slice(0, 7)} there before its main commit was recorded;`
+    + ` ${failed} did not pass with it, and is recorded only with that commit.`;
+}
+
+// A merge that landed while its evidence is still to be recorded: its checks'
+// results are only in its marker until the repair records them.
+export function settlementPendingLine(warning, branch = "main") {
+  const who = warning.work_item_id != null ? `WI#${warning.work_item_id}'s merge` : "A merge";
+  return `${branch}: ${who} landed at ${String(warning.commit || "").slice(0, 7)}, but its merge evidence is not recorded yet;`
+    + " the next merge or startup records it, and its checks may then warn.";
+}
+
+// Evidence that could not be read: the warnings it would give are unknown.
+export function evidenceIncompleteLine(warning) {
+  return `Posse could not read ${warning.command || "the merge evidence"}; warnings it holds may be missing (${warning.error || "unknown error"}).`;
+}
+
+/**
+ * A warning's stable identity: what it warns about, not its wording or an
+ * error's text. An approval stands for the identities shown with it, in any
+ * order (7f7a234 review F3).
+ */
+export function pushWarningIdentity(warning = {}) {
+  // Serialised with each name's boundaries: `build,lint` is one check, not
+  // `build` and `lint` (d1958e7 review F6).
+  const failed = Array.isArray(warning.failed) ? [...warning.failed].map(String).sort() : [];
+  return JSON.stringify([warning.kind || "", warning.work_item_id ?? "", warning.repository || "", warning.command || "",
+    warning.commit || "", warning.reason || "", warning.waived_by_gate ?? "", failed]);
+}
+
+export function pushWarningIdentities(warnings = []) {
+  return [...new Set((Array.isArray(warnings) ? warnings : []).map(pushWarningIdentity))].sort();
+}
+
+/** Whether two warning lists warn about the same things. */
+export function samePushWarnings(left, right) {
+  return JSON.stringify(pushWarningIdentities(left)) === JSON.stringify(pushWarningIdentities(right));
+}
+
+const SHOWN_PUSH_WARNINGS = 10;
+
+// The short form of a warning past the first ten: enough to see which work
+// item, check and commit a refreshed offer asks about.
+function pushWarningSummary(warning) {
+  const at = warning.commit ? ` at ${String(warning.commit).slice(0, 7)}` : "";
+  const where = warning.repository ? ` in ${warning.repository}` : "";
+  const failed = Array.isArray(warning.failed) && warning.failed.length ? ` (${warning.failed.join(", ")} did not pass)` : "";
+  return `WI#${warning.work_item_id ?? "?"} ${warning.kind || "warning"} ${warning.command || "check"}${where}${at}${failed}`;
+}
+
 export function pushOfferWarningLines(state = {}) {
   const branch = String(state.pushBranch || state.targetBranch || "target");
-  return (Array.isArray(state.pushWarnings) ? state.pushWarnings : []).slice(0, 10).map((warning) => {
+  const warnings = Array.isArray(state.pushWarnings) ? state.pushWarnings : [];
+  const lines = warnings.slice(0, SHOWN_PUSH_WARNINGS).map((warning) => {
+    if (warning.kind === "evidence_pending") return evidencePendingLine(warning);
+    if (warning.kind === "settlement_pending") return settlementPendingLine(warning, branch);
+    if (warning.kind === "partial_landing") return partialLandingLine(warning);
+    if (warning.kind === "evidence_incomplete") return evidenceIncompleteLine(warning);
     if (warning.kind === "target_debt" && warning.waived_by_gate) {
       return `${branch} may be red: WI#${warning.work_item_id} merged a failing ${warning.command || "check"}`
         + ` at ${String(warning.commit || "").slice(0, 7)} under waiver gate #${warning.waived_by_gate}.`;
@@ -48,8 +117,16 @@ export function pushOfferWarningLines(state = {}) {
       return `${branch} is red: WI#${warning.work_item_id} introduced a failing ${warning.command || "check"}`
         + ` at ${String(warning.commit || "").slice(0, 7)}; blocked WI(s) ${(warning.blocked_work_item_ids || []).map((id) => `#${id}`).join(", ") || "unknown"}.`;
     }
-    return `Merge verification remains unverified for WI#${warning.work_item_id}: ${warning.command || "check"}.`;
+    const at = warning.commit ? ` at ${String(warning.commit).slice(0, 7)}` : "";
+    if (warning.reason === "timed_out") {
+      return `Merge check timed out for WI#${warning.work_item_id}${at} (treated as a flake, unverified): ${warning.command || "check"}.`;
+    }
+    return `Merge verification remains unverified for WI#${warning.work_item_id}${at}: ${warning.command || "check"}.`;
   });
+  if (warnings.length > SHOWN_PUSH_WARNINGS) {
+    lines.push(`And ${warnings.length - SHOWN_PUSH_WARNINGS} more: ${warnings.slice(SHOWN_PUSH_WARNINGS).map(pushWarningSummary).join("; ")}.`);
+  }
+  return lines;
 }
 
 export function closePushOfferGate(jobId, status, result, {
@@ -297,7 +374,11 @@ export function upsertPushOfferGate(state = {}, { createdBy = "run_wrapup" } = {
         && humanGateStateAllowsAnswer(latest.gate_state)
       ) {
         const previous = parsedObject(latest.payload_json);
-        if (previous.prompt !== prompt) {
+        // The warnings themselves, not only the prompt's wording: the prompt
+        // may read the same while a warning's commit, or one past the tenth,
+        // changed, and the push checks the warnings the payload holds
+        // (7f7a234 follow-up F5).
+        if (previous.prompt !== prompt || !samePushWarnings(previous.push_warnings, state.pushWarnings)) {
           db.prepare("UPDATE jobs SET payload_json = ?, updated_at = ? WHERE id = ?")
             .run(JSON.stringify({ ...previous, prompt, questions: [prompt], push_warnings: state.pushWarnings || [] }), now(), latest.id);
           // The operator must answer the warnings now shown, not the prompt

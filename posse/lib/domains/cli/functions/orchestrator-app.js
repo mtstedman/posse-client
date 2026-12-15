@@ -188,6 +188,7 @@ const {
   projectDir: PROJECT_DIR,
   command: COMMAND,
   nonInteractive: NON_INTERACTIVE,
+  dryRun: DRY_RUN,
   ask,
 });
 
@@ -1939,7 +1940,7 @@ async function cmdMerge() {
     });
 
     // Clean up worktree + branch
-    const cleanupOk = helpers.cleanupWiBranch(getWorkItem(wi.id) || wi);
+    const cleanupOk = helpers.cleanupWiBranch(getWorkItem(wi.id) || wi, { expectedWork: result.mergedWork || null });
     mergedOrPreviouslyMerged = true;
 
     console.log(`\n  ${C.green}\u2713 ${result.message}${C.reset} (${mergeHash.slice(0, 8)})`);

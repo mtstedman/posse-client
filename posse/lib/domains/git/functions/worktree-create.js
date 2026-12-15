@@ -287,7 +287,7 @@ export async function gitWorktreeAddAsync(wtPath, branchName, mainCwd, opts = {}
           }
         }
         if (!removable) throw err;
-        await removeWorktreePathAsync(wtPath, mainCwd, { signal });
+        await removeWorktreePathAsync(wtPath, mainCwd, { signal, damaged: true });
       }
     }
     const worktree = Worktree.at(mainCwd, wtPath, { branchName });

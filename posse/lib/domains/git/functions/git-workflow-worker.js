@@ -62,6 +62,10 @@ async function main() {
       suppressPostMergeEffects: args.suppressPostMergeEffects === true,
       worktreeLockAlreadyHeld: args.worktreeLockAlreadyHeld === true,
       sharedTrunkOperationId: args.sharedTrunkOperationId || null,
+      // Kept as given: a null reopen id is a generation too, and a null source
+      // is a branch that did not exist.
+      generationReopenEventId: Object.hasOwn(args, "generationReopenEventId") ? args.generationReopenEventId : undefined,
+      expectedSourceHead: Object.hasOwn(args, "expectedSourceHead") ? args.expectedSourceHead : undefined,
       taskDeadlineMs: Number.isFinite(Number(args.taskDeadlineMs)) ? Number(args.taskDeadlineMs) : null,
       onPhase: (event = {}) => post({ type: "progress", event }),
     });
@@ -75,10 +79,11 @@ async function main() {
     return helpers.cleanupWiBranch(args.wi, {
       clearMergeState: !!args.clearMergeState,
       requireCleanWorktree: !!args.requireCleanWorktree,
+      expectedWork: args.expectedWork || null,
     });
   }
   if (task === "snapshotAndRemoveWorktreeOnly") {
-    return helpers._snapshotAndRemoveWorktreeOnly(args.wi, args.reason || "merge-failed");
+    return helpers._snapshotAndRemoveWorktreeOnly(args.wi, args.reason || "merge-failed", { expectedWork: args.expectedWork || null });
   }
   if (task === "ensureCleanTargetBranch") {
     return helpers.ensureCleanTargetBranch(args.reason || "workflow", args.options || {});
@@ -88,6 +93,7 @@ async function main() {
       reason: args.reason || "startup",
       policy: args.policy ?? null,
       message: args.message || "chore: preserve startup work before posse boot",
+      commitTimeoutMs: args.commitTimeoutMs ?? null,
       onPhase: (event = {}) => post({ type: "progress", event }),
     });
   }

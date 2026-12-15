@@ -701,7 +701,9 @@ export async function runHumanInputJob(worker, job, {
         worker.emit(job.id, `${C.yellow}[human] Scope request could not be resolved (${resolved.code || "unknown"})${C.reset}`);
       } else if (approved) {
         const batchSize = Array.isArray(resolved.request.batch) ? resolved.request.batch.length : 1;
-        const continuation = resolved.live
+        const continuation = resolved.ownership_deferred
+          ? `${resolved.ownership_deferred.path} is held by WI#${resolved.ownership_deferred.work_item_id}; job #${resolved.job.id} stops and requeues without an attempt charge to take it at its next lease`
+          : resolved.live
           ? `added to active job #${resolved.job.id}; its provider session is continuing`
           : resolved.requeued
             ? `requeued job #${resolved.job.id}`

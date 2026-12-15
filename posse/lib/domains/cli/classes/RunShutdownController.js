@@ -1,11 +1,24 @@
 import { ThreadManager } from "../../../shared/concurrency/classes/ThreadManager.js";
+import { log } from "../../../shared/telemetry/functions/logging/logger.js";
+import { inFlightMerges as processInFlightMerges } from "../../queue/classes/InFlightMerges.js";
+import { GIT_WORKFLOW_TASK_TIMEOUT_MS } from "../../git/functions/workflow-context.js";
 import { closeRuntimeStateForExit } from "../functions/run-session.js";
+
+function describeMerges(merges) {
+  const ids = [...new Set(merges.map((merge) => merge.workItemId).filter((id) => id != null))];
+  if (ids.length === 1 && merges.length === 1) return `the merge of WI#${ids[0]}`;
+  if (ids.length > 0 && ids.length === merges.length) return `the merges of ${ids.map((id) => `WI#${id}`).join(", ")}`;
+  return merges.length === 1 ? "an in-progress merge" : `${merges.length} in-progress merges`;
+}
 
 export class RunShutdownController {
   // Upper bound on a forced exit's cleanup awaits. A merge worker inside a
   // long synchronous git call survives terminate(), so without this the
   // second Ctrl+C would hang until SIGKILL.
   static FORCED_EXIT_HARD_MS = 4000;
+  // A graceful shutdown that has not finished by then is forced, unless this
+  // process is merging (see onShutdownWatchdog).
+  static SHUTDOWN_WATCHDOG_MS = 45_000;
 
   constructor({
     getDisplay = () => null,
@@ -31,7 +44,17 @@ export class RunShutdownController {
     isTerminalLent = () => false,
     // Ends that foreground command; called once a shutdown is under way.
     stopForegroundCommand = () => false,
+    // Merges holding the merge lock in this process (queue withMergeLock).
+    inFlightMerges = processInFlightMerges,
+    shutdownWatchdogMs = RunShutdownController.SHUTDOWN_WATCHDOG_MS,
+    // A merge's own time budget: its git workflow task is terminated by then.
+    mergeWaitBudgetMs = GIT_WORKFLOW_TASK_TIMEOUT_MS,
+    nowMs = () => Date.now(),
   } = {}) {
+    this.inFlightMerges = inFlightMerges;
+    this.shutdownWatchdogMs = shutdownWatchdogMs;
+    this.mergeWaitBudgetMs = mergeWaitBudgetMs;
+    this.nowMs = nowMs;
     this.isTerminalLent = isTerminalLent;
     this.stopForegroundCommand = stopForegroundCommand;
     this.getDisplay = getDisplay;
@@ -55,6 +78,7 @@ export class RunShutdownController {
     this.shutdownCleanupPromise = null;
     this.shutdownSweepSummary = this.emptySweepSummary();
     this.shutdownFinishPromise = null;
+    this.inFlightMergeWait = null;
     this.installed = false;
     this.forceExitIssued = false;
     this.cleanup = this.cleanup.bind(this);
@@ -126,12 +150,26 @@ export class RunShutdownController {
       hardExitTimer = setTimeout(resolve, this.forceExitHardMs);
       hardExitTimer.unref?.();
     });
+    // Before anything below can unwind them: an interrupted merge keeps the
+    // merge lock row when it unwinds, since its git child may still be running.
+    const interruptedMerges = this.abandonInFlightMerges(label);
     const snapshotsStopped = Promise.resolve().then(() => this.stopDisplaySnapshotCaches?.()).catch(() => {});
     try { this.getDisplay()?.stop?.(); } catch { /* best effort */ }
+    if (interruptedMerges.length > 0) {
+      try {
+        console.log(`\n  ${this.C?.yellow || ""}${label}: interrupted ${describeMerges(interruptedMerges)}; git and its commit hooks may still be running. The merge will be reconciled at the next start.${this.C?.reset || ""}`);
+      } catch { /* observational */ }
+    }
     try { this.scheduler?.requestStop?.(); } catch { /* best effort */ }
     // Workers never reach their graceful requeue once we exit, so hand this
-    // owner's in-flight jobs and the scheduler lock back synchronously.
-    try { this.scheduler?.releaseForForcedExit?.({ reason: label }); } catch { /* boot recovery remains */ }
+    // owner's in-flight jobs and the scheduler lock back synchronously. An
+    // interrupted merge keeps the lock, so a restart waits for it to go stale
+    // rather than starting a merge under the orphaned git commit.
+    try {
+      this.scheduler?.releaseForForcedExit?.(interruptedMerges.length > 0
+        ? { reason: label, keepSchedulerLock: true }
+        : { reason: label });
+    } catch { /* boot recovery remains */ }
     const atlasStopped = Promise.resolve().then(() => this.cleanupAtlasForSession?.({ label })).catch(() => {});
     const threadManager = this.threadManager;
     const drained = Promise.all([snapshotsStopped, atlasStopped, threadManager.drainAll({ timeoutMs: 0 })])
@@ -141,6 +179,104 @@ export class RunShutdownController {
     await Promise.race([drained, hardExitFired]);
     if (hardExitTimer) clearTimeout(hardExitTimer);
     closeAndExit();
+  }
+
+  listInFlightMerges() {
+    try { return this.inFlightMerges?.list?.() || []; } catch { return []; }
+  }
+
+  abandonInFlightMerges(label) {
+    let merges = [];
+    try { merges = this.inFlightMerges?.abandonForExit?.() || []; } catch { return []; }
+    if (merges.length === 0) return merges;
+    try {
+      log.warn("shutdown", "Forced exit interrupted an in-flight merge; kept the merge lock", {
+        reason: label,
+        workItemIds: merges.map((merge) => merge.workItemId).filter((id) => id != null),
+        ownerIds: merges.map((merge) => merge.ownerId),
+        runningMs: merges.map((merge) => Math.max(0, this.nowMs() - merge.startedAtMs)),
+      });
+    } catch { /* observational */ }
+    return merges;
+  }
+
+  mergeWaitStatus(merges) {
+    return `Waiting for ${describeMerges(merges)} to finish (git commit hooks can run for minutes) — press Ctrl+C again to exit now; the merge will be reconciled at the next start.`;
+  }
+
+  emitStatus(message, color) {
+    try { this.emitCloseoutStatus?.(message, color); } catch { /* observational */ }
+  }
+
+  armShutdownWatchdog(delayMs = this.shutdownWatchdogMs) {
+    if (this.shutdownForceExitTimer) clearTimeout(this.shutdownForceExitTimer);
+    this.shutdownForceExitTimer = setTimeout(() => {
+      this.shutdownForceExitTimer = null;
+      void this.onShutdownWatchdog();
+    }, delayMs);
+    this.shutdownForceExitTimer.unref?.();
+  }
+
+  // Forcing the exit under a merge kills this process while git and its
+  // commit hooks keep running, with nothing left to record the outcome. While
+  // this process holds the merge lock, keep waiting instead, bounded by the
+  // merge's own time budget; another Ctrl+C still exits at once.
+  onShutdownWatchdog() {
+    if (this.forceExitIssued) return undefined;
+    const merges = this.listInFlightMerges();
+    if (merges.length > 0) {
+      const startedAtMs = Math.min(...merges.map((merge) => Number(merge.startedAtMs) || 0));
+      const remainingMs = startedAtMs + this.mergeWaitBudgetMs - this.nowMs();
+      if (remainingMs > 0) {
+        this.emitStatus(`Shutdown watchdog: ${this.mergeWaitStatus(merges)}`, this.C?.yellow);
+        try {
+          log.warn("shutdown", "Shutdown watchdog is waiting for an in-flight merge", {
+            workItemIds: merges.map((merge) => merge.workItemId).filter((id) => id != null),
+            remainingMs,
+          });
+        } catch { /* observational */ }
+        const deferral = setTimeout(() => {
+          if (this.shutdownForceExitTimer === deferral) this.shutdownForceExitTimer = null;
+          void this.forceExit("Shutdown watchdog");
+        }, remainingMs);
+        deferral.unref?.();
+        this.shutdownForceExitTimer = deferral;
+        // The rest of the closeout gets a fresh watchdog once the merge settles.
+        void Promise.resolve(this.inFlightMerges?.whenIdle?.()).then(() => {
+          if (this.forceExitIssued || this.shutdownForceExitTimer !== deferral) return;
+          this.armShutdownWatchdog();
+        }, () => {});
+        return undefined;
+      }
+    }
+    return this.forceExit("Shutdown watchdog");
+  }
+
+  // The signal handler and the closeout both wait here; one shared wait
+  // announces the merge once. A merge chained behind one that ended (an
+  // answer queued on the merge lock) registers in the same turn the first
+  // ends: idle counts only once a turn has passed with nothing in flight
+  // (scheduler/functions/shutdown-coordination.js
+  // awaitInFlightMergesBeforeRelease).
+  awaitInFlightMerges() {
+    if (this.inFlightMergeWait) return this.inFlightMergeWait;
+    const merges = this.listInFlightMerges();
+    if (merges.length === 0) return Promise.resolve(0);
+    const wait = (async () => {
+      this.emitStatus(`Graceful shutdown - run wrap-up: ${this.mergeWaitStatus(merges)}`, this.C?.cyan);
+      try { await this.flushCloseoutStatus?.(); } catch { /* observational */ }
+      let waited = merges.length;
+      while (this.listInFlightMerges().length > 0) {
+        try { await this.inFlightMerges.whenIdle(); } catch { break; /* the watchdog bounds this wait */ }
+        await new Promise((resolve) => setImmediate(resolve));
+        waited = Math.max(waited, this.listInFlightMerges().length);
+      }
+      this.emitStatus("Graceful shutdown - run wrap-up: merge finished.", this.C?.green);
+      return waited;
+    })();
+    this.inFlightMergeWait = wait;
+    void wait.finally(() => { if (this.inFlightMergeWait === wait) this.inFlightMergeWait = null; }).catch(() => {});
+    return wait;
   }
 
   emptySweepSummary() {
@@ -183,7 +319,11 @@ export class RunShutdownController {
 
   startDirtySweep() {
     if (this.shutdownCleanupPromise) return this.shutdownCleanupPromise;
+    // The sweep snapshots and resets worktrees: never under a live merge,
+    // whichever path asked for it. It waits for the merges, then sweeps.
     this.shutdownCleanupPromise = Promise.resolve()
+      .then(() => (this.listInFlightMerges().length > 0 ? this.awaitInFlightMerges() : 0))
+      .catch(() => {})
       .then(async () => {
         if (typeof this.worker.sweepActiveDirtyWorktreesAsync !== "function") {
           return {
@@ -232,10 +372,7 @@ export class RunShutdownController {
     if (this.shutdownInProgress) return;
     this.shutdownInProgress = true;
     this.worker.shuttingDown = true;
-    this.shutdownForceExitTimer = setTimeout(() => {
-      this.forceExit("Shutdown watchdog");
-    }, 45_000);
-    this.shutdownForceExitTimer.unref?.();
+    this.armShutdownWatchdog();
 
     let display = null;
     try { display = this.getDisplay(); } catch { /* observational */ }
@@ -270,8 +407,13 @@ export class RunShutdownController {
         stopPromise = Promise.resolve();
       }
     }
+    // A merge this process started (an operator's gate answer, an
+    // auto-merge) may still be committing through the repository's hooks:
+    // the sweep snapshots and resets worktrees, so it waits for the merge.
     void stopPromise
       .catch(() => { fallbackStop(); })
+      .then(() => this.awaitInFlightMerges())
+      .catch(() => {})
       .then(() => this.startDirtySweep());
     if (display) {
       display.addEvent(`${this.C.dim}Sent kill to ${killed} worker(s)${this.C.reset}`);
@@ -306,6 +448,9 @@ export class RunShutdownController {
     try {
       emit("Graceful shutdown - run wrap-up: starting closeout.", this.C.yellow);
       if (schedulerStopPromise) await settle(() => schedulerStopPromise);
+      // A merge this process started (an operator's gate answer, an
+      // auto-merge) finishes before the closeout touches worktrees or exits.
+      await settle(() => this.awaitInFlightMerges());
       if (!this.shutdownCleanupPromise) this.startDirtySweep();
       if (this.shutdownCleanupPromise) {
         emit("Graceful shutdown - run wrap-up: finishing active worktree sweep...", this.C.cyan);
@@ -313,6 +458,8 @@ export class RunShutdownController {
         await settle(() => this.shutdownCleanupPromise);
       }
       if (needsGit) {
+        // A merge that began while the sweep ran is waited for too.
+        await settle(() => this.awaitInFlightMerges());
         emit("Graceful shutdown - run wrap-up: cleaning worktrees...", this.C.cyan);
         await settle(() => this.flushCloseoutStatus?.());
         const cleaned = await settle(() => runBoundedCloseoutWorktreeCleanup?.({

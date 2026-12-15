@@ -13,6 +13,7 @@ import { filterProcessEnv } from "../../../../shared/platform/functions/process-
 import { validatePlannerTestCommandForRepository } from "../../../verification/functions/planner-test-command.js";
 import { testCommandCapability } from "../../../verification/functions/test-capability.js";
 import { TEST_CAPABILITY_PRUNED_REASON, TEST_RUNNER_REMOVED_REASON, TEST_REQUIRED_FILE_MISSING_REASON } from "../../../../catalog/verification.js";
+import { TEST_WORKER_UNAVAILABLE_REASON } from "../../../../catalog/unit-test-runner.js";
 import { log } from "../../../../shared/telemetry/functions/logging/logger.js";
 import { acquireTestWorktreeSlot } from "./test-worktree-slot.js";
 
@@ -111,6 +112,13 @@ async function runCommandInSlot(command, {
     return { status: "failed", ok: false, code: 1, signal: null, timed_out: false,
       duration_ms: 0, stdout: "", stderr: "The candidate removed a test script present at its verification baseline.",
       stdout_truncated: false, stderr_truncated: false, timeout_kind: null, reason: unavailable };
+  }
+  if (unavailable === TEST_WORKER_UNAVAILABLE_REASON) {
+    // The worker did not answer for this command's test files: no prune, and
+    // no other engine runs them.
+    return { status: "infrastructure_error", ok: null, code: null, signal: null, timed_out: false,
+      duration_ms: 0, stdout: "", stderr: "", stdout_truncated: false, stderr_truncated: false,
+      timeout_kind: null, reason: unavailable };
   }
   if (unavailable) {
     log.warn("verification", "Pruned unavailable test execution", { command, cwd, reason: unavailable });

@@ -6,7 +6,7 @@
 // to merge before it can merge itself. The orchestrator uses this to
 // keep cross-WI file handoffs honest without needing a second table.
 
-import { getDb } from "../../../shared/storage/functions/index.js";
+import { CROSS_WI_IMPORT_SOURCES_TABLE, getDb } from "../../../shared/storage/functions/index.js";
 import { now, runImmediateTransaction, TERMINAL_JOB_STATUSES_SQL } from "./common.js";
 import { logDurableEvent, logEvent, flushEventsNow } from "./events.js";
 import { parseJobPayload } from "./payload.js";
@@ -25,6 +25,9 @@ export const WORK_ITEM_BRANCH_RESET_KEY = "branch_reset";
 // from history). It never merges, so the merge defers until the operator
 // answers the cross-WI upstream gate.
 export const CROSS_WI_UPSTREAM_MISSING = "upstream_missing";
+// Stale-dependency reason for imports taken from an upstream that was then
+// sent back with its branch kept (markCrossWiImportsFromSentBackSource).
+export const CROSS_WI_UPSTREAM_SENT_BACK = "upstream_sent_back";
 
 function readWorkItem(id) {
   return getDb().prepare(`SELECT * FROM work_items WHERE id = ?`).get(id);
@@ -549,6 +552,93 @@ function logStaleCrossWiDependencyOnce(targetWorkItemId, sourceWorkItemId, reaso
       reason,
     }),
   });
+}
+
+function importsFromSource(entry, sourceId) {
+  return Number(entry?.source_work_item_id) === sourceId
+    || (Array.isArray(entry?.required_provenance)
+      && entry.required_provenance.some((dep) => Number(dep?.source_work_item_id) === sourceId));
+}
+
+/**
+ * A source sent back with its branch kept (merge verification "fail", a
+ * rejection that keeps the branch) keeps its branch generation, so nothing
+ * else tells the work items that imported its rejected bytes. Mark each of
+ * their pending and applied imports from it (directly or through required
+ * provenance) with source_sent_back_at and the source head: the source's
+ * merge then accepts a marked reviewed transfer only by exact content
+ * (recordReviewedSourceMerge), and the consumer merges only through a
+ * close-out refresh that drops the copies (crossWiImportsFromSentBackSources).
+ * Each consumer gets one durable stale-dependency event. Returns the
+ * consumer work item ids.
+ */
+export function markCrossWiImportsFromSentBackSource(sourceWorkItemId, { sourceHead = null } = {}) {
+  const sourceId = Number(sourceWorkItemId);
+  if (!Number.isSafeInteger(sourceId) || sourceId <= 0) return [];
+  const db = getDb();
+  const ts = now();
+  const consumers = new Map();
+  // The jobs whose syncs name this source, from the index the jobs triggers
+  // keep (storage/functions/cross-wi-import-sources.js), not a payload scan.
+  // importsFromSource still decides from each payload.
+  const jobs = db.prepare(`
+    SELECT j.id, j.work_item_id, j.payload_json FROM ${CROSS_WI_IMPORT_SOURCES_TABLE} s
+    JOIN jobs j ON j.id = s.job_id JOIN work_items w ON w.id = j.work_item_id
+    WHERE s.source_work_item_id = ? AND j.work_item_id != ? AND COALESCE(w.merge_state, '') != 'merged'
+  `).all(sourceId, sourceId);
+  for (const job of jobs) {
+    const payload = parseJobPayload(job);
+    let changed = false;
+    for (const key of ["_cross_wi_file_syncs", "_cross_wi_file_syncs_applied"]) {
+      if (!Array.isArray(payload[key])) continue;
+      payload[key] = payload[key].map((entry) => {
+        if (entry?.source_sent_back_at || !importsFromSource(entry, sourceId)) return entry;
+        changed = true;
+        const paths = consumers.get(Number(job.work_item_id)) || new Set();
+        for (const file of Array.isArray(entry.files) ? entry.files : [entry]) if (file?.path) paths.add(normalizeRepoPath(file.path));
+        consumers.set(Number(job.work_item_id), paths);
+        return { ...entry, source_sent_back_at: ts, source_head_at_send_back: sourceHead || null };
+      });
+    }
+    if (changed) db.prepare(`UPDATE jobs SET payload_json = ?, updated_at = ? WHERE id = ?`).run(JSON.stringify(payload), ts, job.id);
+  }
+  for (const [workItemId, paths] of consumers) {
+    logDurableEvent({
+      work_item_id: workItemId,
+      event_type: EVENT_TYPES.WORK_ITEM_CROSS_WI_MERGE_DEPENDENCY_STALE,
+      actor_type: EVENT_ACTORS.SYSTEM,
+      message: `WI#${workItemId} imported ${[...paths].join(", ") || "files"} from WI#${sourceId} before WI#${sourceId} was sent back for rework; it must be revalidated against WI#${sourceId}'s corrected version before it merges (only through a close-out refresh onto it; a reviewed import counts only if WI#${sourceId} merges the same bytes)`,
+      event_json: JSON.stringify({
+        visible: true,
+        dedupe_key: `${workItemId}:${sourceId}:${CROSS_WI_UPSTREAM_SENT_BACK}`,
+        source_work_item_id: sourceId,
+        source_head_at_send_back: sourceHead || null,
+        paths: [...paths],
+        reason: CROSS_WI_UPSTREAM_SENT_BACK,
+      }),
+    });
+  }
+  return [...consumers.keys()];
+}
+
+/**
+ * Imports this work item still holds from a source that was sent back after
+ * it took them, each with `consumer_job_id`: the job whose handoff-sync
+ * commit carries the copy.
+ */
+export function crossWiImportsFromSentBackSources(workItemOrId) {
+  const workItem = resolveWorkItem(workItemOrId);
+  if (!workItem) return [];
+  const imports = [];
+  for (const job of getDb().prepare(`SELECT id, payload_json FROM jobs WHERE work_item_id = ? AND payload_json LIKE '%source_sent_back_at%'`).all(workItem.id)) {
+    const payload = parseJobPayload(job);
+    for (const key of ["_cross_wi_file_syncs", "_cross_wi_file_syncs_applied"]) {
+      for (const entry of Array.isArray(payload[key]) ? payload[key] : []) {
+        if (entry?.source_sent_back_at) imports.push({ ...entry, consumer_job_id: Number(job.id) });
+      }
+    }
+  }
+  return imports;
 }
 
 function hasUnresolvedJobsForWorkItem(workItemId) {

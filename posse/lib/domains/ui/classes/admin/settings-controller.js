@@ -6,6 +6,7 @@ import { clipPlainTail, correspondingLimitSettingKey, fit, formatModelSettingDis
 import path from "path";
 import { C } from "../../../../shared/format/functions/colors.js";
 import { SETTING_KEYS } from "../../../../catalog/settings.js";
+import { ADMIN_GITHUB_SSH_ROW_KEY } from "../../../../catalog/admin-settings.js";
 import "../../../../shared/storage/functions/index.js";
 import { listSettings, getSetting, setSetting } from "../../../queue/functions/index.js";
 import { getConfiguredImageModel, getConfiguredImageProviders } from "../../../artifacts/functions/index.js";
@@ -29,6 +30,7 @@ export { validateAdminSettingValue };
 import { readProjectDbConfig, writeProjectDbConfig } from "../../../../shared/tools/functions/toolkit/project-db/config.js";
 import { installScipLanguageDependencies } from "../../../atlas/functions/v2/scip/dependencies.js";
 import { brandRule } from "../../functions/display/helpers/brand.js";
+import { _wrapQuestionBodyLines } from "../../functions/display/helpers/formatters.js";
 const PROVIDER_USAGE_SETTING_DEFS = [
   { provider: "claude", key: "claude_limit_tokens_session", label: "Claude session token limit", description: "Token cap for Claude's 5-hour rolling session window." },
   { provider: "claude", key: "claude_limit_tokens_week", label: "Claude weekly token limit", description: "Token cap for Claude's 7-day rolling weekly window." },
@@ -315,6 +317,7 @@ export class AdminSettingsController {
       for (const group of SETTINGS_GROUPS) {
         if (group.pane !== paneId) continue;
         const rows = dbRows(group.keys.filter((key) => !skip.has(key)));
+        if (group.id === "repo_git" && this._githubSsh) rows.push(this._githubSsh.row);
         for (const row of rows) placed.add(row.setting_key);
         if (group.id === "skills") {
           rows.push(...snapshot.skillSettings);
@@ -495,6 +498,7 @@ export class AdminSettingsController {
     const currentIndex = paneIds.indexOf(this._settingsPane || ADMIN_DEFAULT_SETTINGS_PANE);
     const nextIndex = ((currentIndex >= 0 ? currentIndex : 0) + direction + paneIds.length) % paneIds.length;
     this._settingsPane = paneIds[nextIndex];
+    if (this._settingsPane === "repo" && this._done) void this._githubSsh.refresh();
     this._settingsIndex = 0;
     this._scroll = 0;
     this._tabScrolls[this._tab] = 0;
@@ -566,6 +570,10 @@ export class AdminSettingsController {
     this._editError = "";
     this._editLabel = getAdminSettingPresentation(selected.setting_key, selected).label;
     const storageKey = selected.storage_key || toStorageSettingKey(selected.setting_key);
+    if (storageKey === ADMIN_GITHUB_SSH_ROW_KEY) {
+      if (initialValue === null) void this._githubSsh.select();
+      return;
+    }
     if (storageKey === ADMIN_LOCAL_MODEL_INSTALL_ROW_KEY) {
       if (this._localModelInstall.active) {
         this._localModelInstall.requestCancel();
@@ -1167,13 +1175,19 @@ export class AdminSettingsController {
   // Footer for the Settings tab: key help, then the highlighted setting's
   // full description (the table truncates it), its ID, default, and scope.
   _buildSettingsFooterLines(fullW, navLabel) {
+    if (this._githubSsh?.prompting) {
+      const prompt = this._githubSsh.action.confirmation.join("\n");
+      return [..._wrapQuestionBodyLines(prompt, fullW - 3), " [y] Confirm  [Enter/n/Esc] Cancel"];
+    }
+    const selected = this._getSelectedEditableSetting();
+    const githubKey = selected?.setting_key === ADMIN_GITHUB_SSH_ROW_KEY;
+    const edit = githubKey ? (this._githubSsh.action?.readOnly ? "Read only" : "[Enter] Review") : "[Enter] Edit";
     const lines = [
-      ` ${C.dim}[←→] Pane  [↑↓] Select  [PgUp/PgDn] Section  [Enter] Edit${C.reset}`,
+      ` ${C.dim}[←→] Pane  [↑↓] Select  [PgUp/PgDn] Section  ${edit}${C.reset}`,
       ` ${C.dim}[Ctrl+A] ${this._settingsPane === "debug" ? "Back" : "Advanced"}  [${navLabel}] Tab  [Esc] ${this._settingsPane === "debug" ? "Back" : "Exit"}${C.reset}`,
     ];
     const installStatus = this._localModelInstall?.statusLine;
     if (installStatus) lines.unshift(` ${C.yellow}${fit(installStatus, Math.max(20, fullW - 2))}${C.reset}`);
-    const selected = this._getSelectedEditableSetting();
     if (selected) {
       const presentation = getAdminSettingPresentation(selected.setting_key, selected);
       const width = Math.max(20, fullW - 2);

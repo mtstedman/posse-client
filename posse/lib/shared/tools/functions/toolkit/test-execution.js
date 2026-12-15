@@ -3,6 +3,8 @@ import { getObservationContext } from "../../../../domains/observability/functio
 import { TestFailureGuidance } from "../../classes/TestFailureGuidance.js";
 import { runScopedChecks } from "./scoped-runners.js";
 import { discoverUnitTestCapability, runUnitTestFile } from "./unit-test-runner.js";
+import { testRunner } from "../../../../domains/testing/classes/TestRunnerClient.js";
+import { NO_REGISTERED_TEST_CASES_MESSAGE, noRegisteredTestCasesRan } from "../../../../domains/verification/functions/test-registration.js";
 
 function jsonResult(label, action) {
   try { return JSON.stringify(action(), null, 2); } catch (err) { return `Error: ${label} failed - ${err?.message || String(err)}`; }
@@ -15,6 +17,8 @@ export function createTestExecutionExecutors() {
       return jsonResult("run_scoped_checks", () => runScopedChecks({ args: args || {}, cwd, declaredScope }));
     },
     async execRunUnitTest(args, cwd, _scopePredicates, declaredScope = {}, options = {}) {
+      // A cold worker answers discovery as unavailable; one awaited call warms it.
+      if (!options.unitTestCapability && cwd) await testRunner.warm(cwd);
       const capability = options.unitTestCapability || discoverUnitTestCapability({
         projectDir: cwd,
         scipAvailable: options.scipAvailable !== false,
@@ -26,7 +30,9 @@ export function createTestExecutionExecutors() {
           // The gateway aborts this when the calling session is released.
           signal: options.signal });
         const guidance = failureGuidance.forResult(result, options.agentCallId);
-        return JSON.stringify({ ...(guidance ? { failure_guidance: guidance } : {}), ...result }, null, 2);
+        // Why a run that printed "pass 1" counts as no test run.
+        return JSON.stringify({ ...(guidance ? { failure_guidance: guidance } : {}),
+          ...(noRegisteredTestCasesRan(result) ? { message: NO_REGISTERED_TEST_CASES_MESSAGE } : {}), ...result }, null, 2);
       } catch (err) {
         return `Error: run_unit_test failed - ${err?.message || String(err)}`;
       }

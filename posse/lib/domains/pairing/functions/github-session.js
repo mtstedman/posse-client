@@ -2,6 +2,11 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
+import { GITHUB_KNOWN_HOSTS } from "../../../catalog/github-ssh.js";
+import {
+  deployKeysEndpoint, generateGitHubSshKey, githubSshFiles, registerGitHubDeployKey,
+  revokeGitHubDeployKey, sshPublicKeyText,
+} from "../../../shared/ssh/functions/github-deploy-keys.js";
 import { resolveSshHostname } from "../../git/functions/git-push-auth.js";
 import { canonicalRepositoryLocator } from "./git.js";
 import { pairingCommandError } from "./environment-errors.js";
@@ -201,17 +206,6 @@ export function assertSessionSshPathSupported(projectDir, options = {}) {
   assertSshConfigurablePath(path.join(projectDir, ".posse", "session-credentials"), options.platform || process.platform);
 }
 
-// GitHub's published SSH host keys (api.github.com/meta `ssh_keys`; the
-// fingerprints are listed under "GitHub's SSH key fingerprints" in its docs).
-// Session SSH checks host keys strictly, so the session pins these rather than
-// relying on ~/.ssh/known_hosts: a member who has only used GitHub over HTTPS
-// has no github.com entry there, and every session fetch failed verification.
-const GITHUB_SSH_HOST_KEYS = Object.freeze([
-  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
-  "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=",
-  "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=",
-]);
-
 export function prepareSessionSshIdentity(projectDir, sessionId, options = {}) {
   const platform = options.platform || process.platform;
   // A kept tree's key stays in the directory of the session that made it: the
@@ -219,20 +213,16 @@ export function prepareSessionSshIdentity(projectDir, sessionId, options = {}) {
   const directory = options.directory
     ? path.resolve(options.directory)
     : path.join(projectDir, ".posse", "session-credentials", safeSessionPart(sessionId));
-  const privateKey = path.join(directory, "id_ed25519");
-  const publicKey = `${privateKey}.pub`;
+  const { privateKey, publicKey, knownHostsFile } = githubSshFiles(directory);
   const configFile = path.join(directory, "ssh_config");
-  const knownHostsFile = path.join(directory, "known_hosts");
   assertSshConfigurablePath(privateKey, platform);
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   if (!fs.existsSync(privateKey) || !fs.existsSync(publicKey)) {
-    run("ssh-keygen", [
-      "-q", "-t", "ed25519", "-N", "", "-C", `posse-session-${safeSessionPart(sessionId)}`,
-      "-f", privateKey,
-    ], { cwd: projectDir, ...options });
+    const exec = (command, args) => run(command, args, { cwd: projectDir, ...options });
+    generateGitHubSshKey(exec, privateKey, `posse-session-${safeSessionPart(sessionId)}`);
   }
   fs.chmodSync(privateKey, 0o600);
-  fs.writeFileSync(knownHostsFile, GITHUB_SSH_HOST_KEYS.map((key) => `github.com,[ssh.github.com]:443 ${key}\n`).join(""), { mode: 0o600 });
+  fs.writeFileSync(knownHostsFile, GITHUB_KNOWN_HOSTS, { mode: 0o600 });
   fs.writeFileSync(configFile, [
     "Host github.com",
     // Use GitHub's supported SSH endpoint on 443 directly. Session -F config
@@ -255,7 +245,7 @@ export function prepareSessionSshIdentity(projectDir, sessionId, options = {}) {
     directory,
     privateKey,
     publicKey,
-    publicKeyText: fs.readFileSync(publicKey, "utf8").trim(),
+    publicKeyText: sshPublicKeyText(fs.readFileSync(publicKey, "utf8"), { generated: true }),
     sshCommand: `ssh -F ${shellQuotedPath(configFile, platform)}`,
   };
 }
@@ -280,6 +270,13 @@ export function restoreRepositorySsh(projectDir, originalCommand, options = {}) 
   }
 }
 
+function sessionKeyApi(options) {
+  return (endpoint, ...args) => {
+    const output = run("gh", ["api", ...args, endpoint], options);
+    return output ? JSON.parse(output) : null;
+  };
+}
+
 export function provisionGitHubSessionRepository({
   projectDir,
   sessionId,
@@ -300,10 +297,10 @@ export function provisionGitHubSessionRepository({
   ], { cwd: projectDir, ...options });
   try {
     const identity = prepareSessionSshIdentity(projectDir, sessionId, options);
-    run("gh", [
-      "repo", "deploy-key", "add", identity.publicKey, "--allow-write",
-      "--title", `Posse session host ${safeSessionPart(sessionId)}`, "--repo", repository,
-    ], { cwd: projectDir, ...options });
+    registerGitHubDeployKey(sessionKeyApi({ cwd: projectDir, ...options }), repository, {
+      title: `Posse session host ${safeSessionPart(sessionId)}`,
+      publicKey: identity.publicKeyText,
+    });
     return {
       provider: "github",
       repository,
@@ -336,20 +333,15 @@ export function addGitHubMemberDeployKey(repository, member, options = {}) {
     });
   }
   const title = `${MEMBER_DEPLOY_KEY_PREFIX}${safeSessionPart(member.id)} ${safeSessionPart(member.instance_id)}`;
-  const output = run("gh", [
-    "api", "--method", "POST", `repos/${repository}/keys`,
-    "-f", `title=${title}`, "-f", `key=${key}`, "-F", "read_only=false",
-  ], options);
-  let id = null;
-  try { id = JSON.parse(output)?.id ?? null; } catch { id = null; }
-  return { id, title };
+  const added = registerGitHubDeployKey(sessionKeyApi(options), repository, { title, publicKey: key });
+  return { id: added?.id ?? null, title };
 }
 
 // --paginate prints each page as its own JSON array; one JSON line per key
 // keeps every page parseable.
 function listGitHubDeployKeys(repository, options) {
   const output = run("gh", [
-    "api", `repos/${repository}/keys?per_page=100`, "--paginate",
+    "api", `${deployKeysEndpoint(repository)}?per_page=100`, "--paginate",
     "--jq", ".[] | {id: (.id | tostring), title} | @json",
   ], options);
   return output.split(/\r?\n/u).filter((line) => line.trim()).map((line) => JSON.parse(line));
@@ -366,7 +358,7 @@ function removeGitHubDeployKeysTitled(repository, prefix, options) {
       ), { code: "pairing_deploy_key_id_invalid" });
     }
     try {
-      run("gh", ["api", "--method", "DELETE", `repos/${repository}/keys/${id}`], options);
+      revokeGitHubDeployKey(sessionKeyApi(options), repository, id);
     } catch (error) {
       // GitHub deliberately returns 404 for private resources the caller is
       // not authorized to see. A DELETE error therefore proves nothing by

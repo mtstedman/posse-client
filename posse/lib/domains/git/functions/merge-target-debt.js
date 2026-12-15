@@ -167,9 +167,11 @@ export function classifyDeferredRegistryMergeCheck({ candidateResult, candidateC
  * A required check that could not run on the candidate (absent runner, no
  * tests collected) is compared at the target head. Unavailable there the
  * same way, it is the repository's condition, not this change's:
- * target_unavailable proceeds under MERGE_TARGET_DEBT_AUTO_PROCEED and is
- * reported as unverified on the push offer. Unavailable only on the candidate
- * (the change deleted or skipped its tests), the gate keeps blocking.
+ * target_unavailable. Passing on the target but unable to run on the
+ * candidate, the change deleted or skipped its tests: candidate_only, the one
+ * unavailable result that blocks the merge. Anything inconclusive (budget,
+ * error, a different reason on the target) proceeds unverified, like any check
+ * that could not run; the push offer reports each as unverified.
  */
 export function classifyUnavailableMergeCheck({ candidateResult, candidateCommit, targetHead, reset, runCurrent,
   deadlineMs = Date.now() + 12 * 60_000 } = {}) {
@@ -188,9 +190,14 @@ export function classifyUnavailableMergeCheck({ candidateResult, candidateCommit
       return { outcome: OUTCOMES.TARGET_UNAVAILABLE, target_status: "unavailable", candidate_status: "unavailable",
         failure_kind: target.failure_kind };
     }
+    // Proven only when the target passed it: a check new to this change, or
+    // one already red on the target, is not a working check the change stopped.
+    if (target?.status === "passed") {
+      return { ...unverified("check is unavailable only on the candidate"), candidate_only: true, target_status: target.status };
+    }
     return unverified(target?.status === "unavailable"
       ? `check unavailable on the target for a different reason (${target.failure_kind || "unknown"})`
-      : "check is unavailable only on the candidate");
+      : target?.status === "failed" ? "check fails on the target" : "target comparison did not complete");
   } catch (error) {
     return unverified(String(error?.message || error).slice(0, 240));
   } finally {

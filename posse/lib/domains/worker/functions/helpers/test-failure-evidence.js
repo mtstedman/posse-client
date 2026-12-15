@@ -55,6 +55,39 @@ function nodeFailureDiagnostic(diagnostic) {
     : diagnostic);
 }
 
+const NODE_ASSERTION_HEADER = /^AssertionError \[ERR_ASSERTION\]:/;
+// `Error: …`, `TypeError: …`, `Error [ERR_CODE]: …`. A thrown non-Error
+// value (a string, a timeout notice) is not a comparable diagnostic.
+const NODE_ERROR_HEADER = /^\w*Error(?: \[[A-Z][A-Z0-9_]*\])?:/;
+const NODE_STACK_FRAME = /\n {4,}at \S/;
+
+// A complete diagnostic: an assertion always closes its property block; any
+// other error ends at its last stack frame or its property block.
+function completeNodeFailureDiagnostic(diagnostic) {
+  if (NODE_ASSERTION_HEADER.test(diagnostic)) return /\n  \}$/.test(diagnostic);
+  return NODE_ERROR_HEADER.test(diagnostic) && /\n(?: {4,}at [^\n]+| {2}\})$/.test(diagnostic);
+}
+
+function nodeFailureIdentity(diagnostic) {
+  if (!NODE_ASSERTION_HEADER.test(diagnostic)) {
+    // Any other error is its message, not its stack: frames name execution
+    // roots, line numbers and runtime internals that differ across checkouts.
+    const frame = diagnostic.search(NODE_STACK_FRAME);
+    return normalizeFailureFingerprintText(frame < 0 ? diagnostic : diagnostic.slice(0, frame));
+  }
+  // A regex mismatch is identified by the assertion's expected pattern, not
+  // by the entire input source that assert.match redundantly prints twice.
+  // Scalar/deep equality and custom assertion messages retain their values.
+  const message = /^(AssertionError \[ERR_ASSERTION\]: The input (?:did not match|was expected to not match) the regular expression .+\. Input:)\n/.exec(diagnostic);
+  const regexAssertion = message
+    && /^    generatedMessage: true,$/m.test(diagnostic)
+    && /^    code: 'ERR_ASSERTION',$/m.test(diagnostic)
+    && /^    expected: \/.*\/[a-z]*,$/m.test(diagnostic)
+    && /^    operator: '(?:match|doesNotMatch)',$/m.test(diagnostic)
+    && /\n  \}$/.test(diagnostic);
+  return nodeFailureDiagnostic(regexAssertion ? message[1] : diagnostic);
+}
+
 // Parse only a complete, single Node spec report. Nested/suite failures and
 // unfamiliar reporters fall back to full diagnostics, never a partial list.
 export function nodeSpecFailureReport(output) {
@@ -72,28 +105,14 @@ export function nodeSpecFailureReport(output) {
   const details = text.slice(text.indexOf(marker) + marker.length).trim();
   const headers = [...details.matchAll(/^test at ([^\n]+)\n✖ ([^\n]+) \(\d+(?:\.\d+)?ms\)\n/gm)];
   if (headers.length !== counts.fail || headers[0]?.index !== 0) return null;
-  const failures = headers.map((header, index) => {
-    const diagnostic = details.slice(header.index + header[0].length, headers[index + 1]?.index).trim();
-    // A regex mismatch is identified by the assertion's expected pattern, not
-    // by the entire input source that assert.match redundantly prints twice.
-    // Scalar/deep equality and custom assertion messages retain their values.
-    const message = /^(AssertionError \[ERR_ASSERTION\]: The input (?:did not match|was expected to not match) the regular expression .+\. Input:)\n/.exec(diagnostic);
-    const regexAssertion = message
-      && /^    generatedMessage: true,$/m.test(diagnostic)
-      && /^    code: 'ERR_ASSERTION',$/m.test(diagnostic)
-      && /^    expected: \/.*\/[a-z]*,$/m.test(diagnostic)
-      && /^    operator: '(?:match|doesNotMatch)',$/m.test(diagnostic)
-      && /\n  \}$/.test(diagnostic);
-    return {
-      location: normalizeFailureFingerprintText(header[1]),
-      name: header[2],
-      diagnostic: nodeFailureDiagnostic(regexAssertion ? message[1] : diagnostic),
-    };
-  });
-  if (headers.some((header, index) => {
-    const diagnostic = details.slice(header.index + header[0].length, headers[index + 1]?.index).trim();
-    return !/^AssertionError \[ERR_ASSERTION\]:/.test(diagnostic) || !/\n  \}$/.test(diagnostic);
-  })) return null;
+  const diagnostics = headers.map((header, index) =>
+    details.slice(header.index + header[0].length, headers[index + 1]?.index).trim());
+  if (!diagnostics.every(completeNodeFailureDiagnostic)) return null;
+  const failures = headers.map((header, index) => ({
+    location: normalizeFailureFingerprintText(header[1]),
+    name: header[2],
+    diagnostic: nodeFailureIdentity(diagnostics[index]),
+  }));
   return { counts, failures };
 }
 

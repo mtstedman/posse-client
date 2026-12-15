@@ -180,11 +180,15 @@ export function selectMonitorRun(runsRoot, runId = null) {
     try {
       const dir = path.join(runsRoot, entry.name);
       const manifest = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json"), "utf8"));
-      // Other CLI invocations also write telemetry. Prefer scheduler lifecycles.
+      // Other CLI invocations also write telemetry. Prefer run boots.
       return [{ dir, manifest }];
     } catch { return []; }
   });
-  const schedulerRuns = candidates.filter(({ manifest }) => manifest.lifecycle_began_at || manifest.boot_owner_id);
+  // A run that stopped before its scheduler started (a blocked startup) is
+  // still the latest run: run boot marks its manifest, and a recorded exit
+  // reason marks manifests written before that marker existed.
+  const schedulerRuns = candidates.filter(({ manifest }) => manifest.lifecycle_began_at || manifest.boot_owner_id
+    || manifest.run_boot_started_at || manifest.exit_reason);
   const selected = (schedulerRuns.length ? schedulerRuns : candidates)
     .sort((a, b) => String(b.manifest.started_at).localeCompare(String(a.manifest.started_at)))[0];
   if (!selected) throw new Error(`No run manifests found in ${runsRoot}`);

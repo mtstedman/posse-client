@@ -87,6 +87,7 @@ export const ADMIN_LOCAL_MODEL_SECTIONS = Object.freeze([
 
 // An Admin action row, not a stored setting: Enter starts `posse local install`.
 export const ADMIN_LOCAL_MODEL_INSTALL_ROW_KEY = "local_model_install";
+export const ADMIN_GITHUB_SSH_ROW_KEY = "github_ssh_key";
 
 export const ADMIN_PROVIDER_CATALOG_SETTING_KEYS = Object.freeze([
   "model_catalog_enforcement",
@@ -414,7 +415,7 @@ export const ADMIN_SETTING_DESCRIPTION_OVERRIDES = Object.freeze({
   db_task_pre_merge_policy: "Database tasks that depend on file changes not yet merged. Hold waits until the work item merges, then asks you before writing the project database; run writes it right away, reading the work item's branch. Use run only when the project database is not production.",
   canonical_verify_cmd: "Your repository's own verification command (for example npm test). Posse runs it before assessment and before pushing.",
   verification_wall_timeout_ms: "How long a verification command may run, in milliseconds, before Posse stops it. Match the time your test suite documents; capped by the Debug verification ceiling.",
-  test_strictness: "Permissive lets work pass when tests are missing, unavailable, or report zero cases. Strict requires runnable verification and may ask for review. Unavailable harnesses are pruned in both modes; actual test failures still count.",
+  test_strictness: "Permissive lets work pass when tests are missing, unavailable, or report zero cases. Strict asks for review when no check covers high-risk code. In both modes, checks that cannot run, time out, or run no test cases are advisory; actual test failures still count.",
   verification_idle_timeout_ms: "Stop a verification command that prints nothing for this many milliseconds. Leave it off for test runners that stay silent while healthy.",
   pre_dev_typecheck: "Before a developer job starts, run your typecheck script and list the existing type errors in the files the job may edit, so the developer fixes them while making its change. Needs a typecheck script in package.json.",
   verification_dependency_network_policy: "Whether Posse may download missing dependencies (from your lockfile) before verification. Allow downloads them; cache only uses what is already cached; disabled never repairs dependencies.",

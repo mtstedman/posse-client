@@ -20,6 +20,7 @@ import path from "node:path";
 import { POINTER_SUB_REPOSITORY_KINDS, SUB_REPOSITORY_KINDS } from "../../../catalog/sub-repository.js";
 import { ensurePosseGitInfoExclude } from "../../runtime/functions/ignore.js";
 import { isAbortError } from "../../runtime/functions/yield.js";
+import { checkoutKeepReasonAsync } from "./checkout-ownership.js";
 import { gitCommitAllAsync } from "./commit-scope.js";
 import { isSubRepositoryCheckout, listProjectSubRepositoriesForWorkspaceAsync } from "./sub-repositories.js";
 import { gitExecAsync } from "./utils.js";
@@ -42,6 +43,18 @@ async function gitSucceeds(args, cwd, signal) {
 }
 
 export const SUB_REPOSITORY_MOUNT_DIRTY = "SUB_REPOSITORY_MOUNT_DIRTY";
+/** A mount holds work, or is not this project's: its worktree must stay. */
+export const SUB_REPOSITORY_MOUNT_KEPT = "SUB_REPOSITORY_MOUNT_KEPT";
+
+/**
+ * What a claim on a main-repository checkout asks of a mount inside it. They
+ * share the work item and its branch name; the commit is the main branch's
+ * alone. A mount only read from is detached where the sub-repository's own
+ * checkout is, often with no ref there.
+ */
+export function mountClaim({ branch = null, workItemId = null, mergeOk = false } = {}) {
+  return { branch, workItemId, mergeOk, primaryHead: true };
+}
 
 function mountError(code, message) {
   return Object.assign(new Error(message), { code });
@@ -297,45 +310,49 @@ export async function recordSubRepositoryPointerAsync({ projectDir, mainWorktree
  * the worktree itself is removed. Main-worktree removal forces and falls back
  * to deleting the folder, which would take a mount's uncommitted work with
  * it; a nested checkout with changes therefore refuses the removal instead.
- * Committed work stays on the work item's branch in the sub-repository. A
- * clean checkout that is not this project's mount is left to the removal.
+ * So does one its own repository says must stay (checkout-ownership.js): a
+ * commit nothing else holds there, an unfinished operation, a lock. So does
+ * one that is not this project's mount. All of them are asked before the
+ * first is removed, and each again just before it is.
  *
  * Mounts are found where the project's sub-repositories sit (listed from the
  * project checkout, which stays healthy when a worktree is not), so a project
  * without sub-repositories reads nothing in the worktree.
  *
  * @param {string} worktreePath  a main-repository worktree (root or project folder)
- * @param {{ projectDir: string, signal?: AbortSignal | null }} options
+ * @param {{ projectDir: string, signal?: AbortSignal | null, claim?: import("./checkout-ownership.js").CheckoutClaim }} options
  * @returns {Promise<string[]>} the unmounted folders
  */
-export async function unmountSubRepositoriesAsync(worktreePath, { projectDir, signal = null }) {
-  let subRepositories = [];
-  let prefix = "";
-  try {
-    subRepositories = await listProjectSubRepositoriesForWorkspaceAsync(projectDir, { signal });
-    if (subRepositories.length === 0) return [];
-    prefix = await git(["rev-parse", "--show-prefix"], projectDir, signal);
-  } catch (error) {
-    if (isAbortError(error)) throw error;
-    return [];
-  }
+export async function unmountSubRepositoriesAsync(worktreePath, { projectDir, signal = null, claim = {} }) {
+  const subRepositories = await listProjectSubRepositoriesForWorkspaceAsync(projectDir, { signal });
+  if (subRepositories.length === 0) return [];
+  const prefix = await git(["rev-parse", "--show-prefix"], projectDir, signal);
   const projectFolders = [...new Set([worktreePath, ...(prefix ? [path.join(worktreePath, prefix)] : [])])];
-  const unmounted = [];
-  for (const subRepository of subRepositories) {
-    for (const mountPath of projectFolders.map((folder) => subRepositoryMountPath(folder, subRepository.path))) {
-      if (!fs.existsSync(path.join(mountPath, ".git"))) continue;
-      const changes = await git(["status", "--porcelain", "--untracked-files=all"], mountPath, signal);
-      if (changes) {
-        throw mountError(SUB_REPOSITORY_MOUNT_DIRTY,
-          `Sub-repository worktree ${mountPath} has uncommitted changes; the work item's worktree is kept until they are committed or discarded`);
-      }
-      const subPrimary = path.join(projectDir, subRepository.path);
-      const commonDir = await commonGitDir(mountPath, signal);
-      if (!isSubRepositoryCheckout(projectDir, subRepository.path) || commonDir !== await commonGitDir(subPrimary, signal)) continue;
-      if (realPath(await git(["rev-parse", "--show-toplevel"], mountPath, signal)) !== realPath(mountPath)) continue;
-      await git(["worktree", "remove", mountPath], commonDir, signal);
-      unmounted.push(mountPath);
+  const mounts = subRepositories.flatMap((subRepository) => projectFolders
+    .map((folder) => ({ repository: subRepository.path, mountPath: subRepositoryMountPath(folder, subRepository.path) }))
+    .filter(({ mountPath }) => fs.existsSync(path.join(mountPath, ".git"))));
+  const assertRemovable = async ({ repository, mountPath }) => {
+    const changes = await git(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"], mountPath, signal);
+    if (changes) {
+      throw mountError(SUB_REPOSITORY_MOUNT_DIRTY,
+        `Sub-repository worktree ${mountPath} has uncommitted changes; the work item's worktree is kept until they are committed or discarded`);
     }
+    const primary = path.join(projectDir, repository);
+    if (!isSubRepositoryCheckout(projectDir, repository)
+      || await commonGitDir(mountPath, signal) !== await commonGitDir(primary, signal)
+      || realPath(await git(["rev-parse", "--show-toplevel"], mountPath, signal)) !== realPath(mountPath)) {
+      throw mountError(SUB_REPOSITORY_MOUNT_KEPT, `Sub-repository worktree ${mountPath} does not belong to ${primary}; the work item's worktree is kept`);
+    }
+    const keep = await checkoutKeepReasonAsync(gitExecAsync, primary, mountPath, mountClaim(claim), { signal });
+    if (keep) throw mountError(SUB_REPOSITORY_MOUNT_KEPT, `Sub-repository worktree ${mountPath} must stay: ${keep}; the work item's worktree is kept`);
+  };
+  // One mount is asked once, just before it goes.
+  if (mounts.length > 1) for (const mount of mounts) await assertRemovable(mount);
+  const unmounted = [];
+  for (const mount of mounts) {
+    await assertRemovable(mount);
+    await git(["worktree", "remove", mount.mountPath], path.join(projectDir, mount.repository), signal);
+    unmounted.push(mount.mountPath);
   }
   return unmounted;
 }

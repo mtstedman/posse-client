@@ -534,6 +534,9 @@ export function reopenHumanGateResolution({
   });
 }
 
+// The shape of a machine reason code (interaction-contract safeReason).
+const BARE_REASON_CODE = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
+
 /**
  * Record why an answer to a still-open gate was not applied (a refused
  * choice, or one that cannot apply yet). The gate stays open and answerable;
@@ -541,13 +544,30 @@ export function reopenHumanGateResolution({
  * resolving gate's resolution_error is only ever such a note about its last
  * answer, so every transition that resolves, supersedes or reopens the gate
  * writes its own reason (or none) over it instead of keeping it.
+ *
+ * A bare reason code (e.g. `answer_not_applied`) never replaces a specific
+ * recorded reason, and a surface `relayed` a refusal whose reason the gate
+ * already records adds nothing. Neither changes the gate: the resolver that
+ * recorded the reason decided whether to ask again, and presenting the same
+ * refused gate at once only invites the same answer (wowiekowie 2026-12-14:
+ * scope gate #2928 was re-presented and re-approved 12 times while the
+ * resolver had parked it, each time under a bare `answer_not_applied`).
  */
-export function noteHumanGateAnswerNotApplied(gateJobId, reason) {
+export function noteHumanGateAnswerNotApplied(gateJobId, reason, { relayed = false } = {}) {
+  const note = String(reason || "answer not applied").slice(0, 2000);
+  const current = getDb().prepare(
+    `SELECT resolution_error FROM human_gates WHERE gate_job_id = ? AND gate_state = 'open'`,
+  ).get(gateJobId);
+  if (!current) return false;
+  const recorded = String(current.resolution_error || "");
+  if (recorded && ((BARE_REASON_CODE.test(note) && !BARE_REASON_CODE.test(recorded)) || (relayed && recorded === note))) {
+    return true;
+  }
   const result = getDb().prepare(`
     UPDATE human_gates
     SET resolution_error = ?, updated_at = ?
     WHERE gate_job_id = ? AND gate_state = 'open'
-  `).run(String(reason || "answer not applied").slice(0, 2000), now(), gateJobId);
+  `).run(note, now(), gateJobId);
   if (result.changes === 1) {
     // Rejection is a new actionable presentation, including after restart.
     // Preserve the error on the contract; never record an accepted answer.

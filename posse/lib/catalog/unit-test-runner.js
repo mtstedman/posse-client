@@ -16,6 +16,10 @@ export const OUTCOME_STATUS = Object.freeze({
 
 export const UNIT_TEST_OUTCOMES = readonlySet(Object.keys(OUTCOME_STATUS));
 
+// posse-guard did not answer (a cold pulse cache, a missing worker). This
+// says nothing about whether a test can run, so it never removes a selection.
+export const TEST_WORKER_UNAVAILABLE_REASON = "test_worker_unavailable";
+
 // Observation outcomes describe execution; the wire status above retains the
 // verifier's specific result. An unavailable test did not execute.
 export const OUTCOME_TOOL_OBSERVATION = Object.freeze({

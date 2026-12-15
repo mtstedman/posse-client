@@ -30,14 +30,34 @@ import {
   snapshotAndResetDirtyWorktree,
   withWorktreeLock as nativeWithWorktreeLock,
 } from "./worktree.js";
-import { readMergeInProgressMarker, recoverInterruptedSquash, temporaryMergeWorktrees } from "./merge-interrupted-squash.js";
+import { readMergeInProgressMarkerState, recoverInterruptedSquash } from "./merge-interrupted-squash.js";
+import { temporaryMergeWorktrees } from "./merge-temporary-checkouts.js";
+import { settleLandedInterruptedMerge } from "./landed-merge-settlement.js";
 import { GIT_WORKFLOW_TASK_TIMEOUT_MS } from "./workflow-context.js";
-import { firstGitLine, startupGitErrorDetail } from "./workflow-git-utils.js";
+import {
+  firstGitLine,
+  gitCommitTimeoutBudget,
+  isGitCommitProcessTimeout,
+  startupCommitOutcome,
+  startupGitErrorDetail,
+} from "./workflow-git-utils.js";
 import { inspectPreparedWorktreeLockedAsync } from "./prepared-worktree-recovery.js";
 import { gitTopLevelAsync } from "./worktree-path.js";
 import { reconcileSharedTrunkOperations } from "./shared-trunk.js";
 import { gitWorktreeRoot, topLiteralPathspec } from "./project-paths.js";
 import { isSubRepositoryStatePorcelainLine } from "./sub-repositories.js";
+
+// Worker setup, reconciliation and staging around the commit's own budget.
+const STARTUP_GUARD_WORKER_OVERHEAD_MS = 5 * 60 * 1000;
+
+// The startup commit runs repository hooks like any other commit, so it gets
+// the same hook-aware budget. commitTimeoutMs replaces the process limit only
+// (tests use a short one to reach the timeout path).
+function commitBudget(commitTimeoutMs = null) {
+  const budget = gitCommitTimeoutBudget();
+  const override = Number(commitTimeoutMs);
+  return Number.isSafeInteger(override) && override > 0 ? { ...budget, processTimeoutMs: override } : budget;
+}
 
 const LIVE_PREPARATION_JOB_STATUS_SET = new Set(["queued", ...LOCK_HOLDING_JOB_STATUSES]);
 const STARTUP_DIRTY_LINES_RECORD_LIMIT = 20;
@@ -228,9 +248,13 @@ export function createStartupDirtyGuardHelpers(context) {
   function recoverInterruptedMerge({ keepStaged = false } = {}) {
     const exec = (args, cwd, options = {}) => gitExec(args, cwd, { timeoutMs: GIT_OPERATION_TIMEOUT_MS, ...options });
     let marker = null;
+    let unreadable = false;
     try {
-      marker = readMergeInProgressMarker(exec, projectDir);
-      if (!marker && temporaryMergeWorktrees(exec, projectDir).length === 0) {
+      const found = readMergeInProgressMarkerState(exec, projectDir);
+      // Unreadable is not absent: recovery below reports it and keeps it.
+      marker = found.state === "present" ? found.marker : null;
+      unreadable = found.state === "unreadable";
+      if (!marker && !unreadable && temporaryMergeWorktrees(exec, projectDir).length === 0) {
         return { action: "none", marker: null, removedWorktrees: [] };
       }
     } catch {
@@ -243,7 +267,7 @@ export function createStartupDirtyGuardHelpers(context) {
       event_json: extra.json ? JSON.stringify(extra.json) : undefined,
     });
     try {
-      return withWorktreeLock(projectDir, projectDir, () => recoverInterruptedSquash({
+      const recovered = withWorktreeLock(projectDir, projectDir, () => recoverInterruptedSquash({
         cwd: projectDir,
         exec,
         // The native snapshot requires the worktree root; projectDir may be nested.
@@ -255,11 +279,18 @@ export function createStartupDirtyGuardHelpers(context) {
         }),
         log,
         keepStaged,
+        onLandedCommit: (found, landedCommit) => settleLandedInterruptedMerge({ marker: found, landedCommit, cwd: projectDir, git: exec }),
       }));
+      // A marker that cannot be read cannot say whether what is staged is an
+      // unfinished merge candidate: the dirty-tree policy must not commit it.
+      if (recovered.action === "unreadable" && (recovered.stagedFiles == null || recovered.stagedFiles.length > 0)) {
+        return { ...recovered, action: "failed", error: `the interrupted merge marker could not be read (${recovered.error}) and changes are staged` };
+      }
+      return recovered;
     } catch (error) {
       // Only an interrupted squash must stop the boot; leftover checkouts of
       // a merge another process still runs are its own to remove.
-      return marker
+      return marker || unreadable
         ? { action: "failed", marker, removedWorktrees: [], error: firstGitLine(error) }
         : { action: "none", marker: null, removedWorktrees: [] };
     }
@@ -275,7 +306,9 @@ export function createStartupDirtyGuardHelpers(context) {
       blockReason: "interrupted_merge",
       dirtyCount: 0,
       dirtyLines: [],
-      message: `Startup dirty tree guard blocked ${reason}: a merge interrupted mid-gate left its squash staged and it could not be unstaged (${recovery.error}). Run \`git reset --merge\` in the target checkout, then start again.`,
+      message: recovery.guidance
+        ? `Startup dirty tree guard blocked ${reason} until the target checkout is settled after an unfinished merge: ${recovery.guidance}.`
+        : `Startup dirty tree guard blocked ${reason}: a merge interrupted mid-gate left its squash staged and it could not be unstaged (${recovery.error}). Run \`git reset --merge\` in the target checkout, then start again.`,
     };
   }
 
@@ -626,6 +659,87 @@ export function createStartupDirtyGuardHelpers(context) {
     }
   }
 
+  function gitHeadOrNull() {
+    try {
+      return String(gitExec(["rev-parse", "--verify", "HEAD"], projectDir, { timeoutMs: 5000 }) || "").trim() || null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function gitHeadOrNullAsync({ signal = null } = {}) {
+    throwIfAborted(signal);
+    try {
+      return String(await gitExecAsync(["rev-parse", "--verify", "HEAD"], projectDir, { timeoutMs: 5000, signal }) || "").trim() || null;
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+      return null;
+    }
+  }
+
+  function parseStartupCommitState(logLine, stagedText) {
+    const [head = "", parents = "", ...subject] = String(logLine || "").split("\n");
+    return {
+      head: head.trim() || null,
+      parents: parents.trim() ? parents.trim().split(/\s+/) : [],
+      headSubject: subject.join("\n").trim(),
+      stagedFiles: stagedText == null ? null : String(stagedText).split("\n").map((line) => line.trim()).filter(Boolean),
+    };
+  }
+
+  // Read HEAD, its parents and subject, and the index again after a failed
+  // startup commit; the pre-commit dirty lines say nothing about what Git
+  // saved before the error.
+  function readStartupCommitState() {
+    let logLine = "";
+    let stagedText = null;
+    try { logLine = gitExec(["log", "-1", "--format=%H%n%P%n%s", "HEAD"], projectDir, { timeoutMs: 5000, trim: false }); } catch { /* HEAD unreadable */ }
+    try { stagedText = gitExec(["diff", "--cached", "--name-only"], projectDir, { timeoutMs: 5000, trim: false }); } catch { /* index unreadable */ }
+    return parseStartupCommitState(logLine, stagedText);
+  }
+
+  async function readStartupCommitStateAsync({ signal = null } = {}) {
+    let logLine = "";
+    let stagedText = null;
+    try {
+      logLine = await gitExecAsync(["log", "-1", "--format=%H%n%P%n%s", "HEAD"], projectDir, { timeoutMs: 5000, signal, trim: false });
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+    }
+    try {
+      stagedText = await gitExecAsync(["diff", "--cached", "--name-only"], projectDir, { timeoutMs: 5000, signal, trim: false });
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+    }
+    return parseStartupCommitState(logLine, stagedText);
+  }
+
+  function startupCommitSubject(message) {
+    return String(message || "").split("\n")[0].trim();
+  }
+
+  // The block for a startup commit that did not land, built from the work
+  // tree as it is now. A HEAD that moved some other way is reported as such
+  // instead of as uncommitted work Git may already have saved.
+  function startupCommitFailedResult({ reason, policy, dirtyLines, outcome, state, error, timedOut, budget }) {
+    const blocked = dirtyTreeBlockedResult({ reason, dirtyLines, policy });
+    const timeoutText = timedOut ? ` (the commit did not finish within ${Math.round(budget.processTimeoutMs / 1000)} s)` : "";
+    const message = outcome === "head_moved"
+      ? `Could not confirm the startup commit: HEAD moved to ${String(state?.head || "").slice(0, 12) || "an unknown commit"} unexpectedly${timeoutText}: ${error}`
+      : `Could not commit startup work${timeoutText}: ${error}`;
+    return {
+      ...blocked,
+      message,
+      commitOutcome: outcome,
+      commitError: error,
+      commitTimedOut: Boolean(timedOut),
+    };
+  }
+
+  function startupHookIncompleteWarning({ commit, dirtyCount, reason, error, budget }) {
+    console.log(`  ${C.yellow}[git] Committed ${dirtyCount} startup change(s)${commit ? ` as ${commit}` : ""} before ${reason}, but its post-commit hook did not finish within ${Math.round(budget.processTimeoutMs / 1000)} s (${error}). Effects of that hook, such as a deployment, may be incomplete.${C.reset}`);
+  }
+
   // Older Posse SCIP staging (and scip-typescript's own `--infer-tsconfig`)
   // wrote a placeholder tsconfig.json into the indexed project root for the
   // length of the index. A stage that outlived its owner (SIGINT/kill/crash, a
@@ -864,6 +978,7 @@ export function createStartupDirtyGuardHelpers(context) {
     policy = null,
     message = "chore: preserve startup work before posse boot",
     onPhase = null,
+    commitTimeoutMs = null,
   } = {}) {
     const emitPhase = (detail) => {
       if (typeof onPhase === "function") {
@@ -898,6 +1013,10 @@ export function createStartupDirtyGuardHelpers(context) {
       return dirtyTreeBlockedResult({ reason, dirtyLines, policy: mode });
     }
 
+    const commitMessage = String(message || "chore: preserve startup work before posse boot");
+    const budget = commitBudget(commitTimeoutMs);
+    let preHead = null;
+    let hookIncomplete = null;
     try {
       emitPhase(`staging ${dirtyLines.length} startup change(s)`);
       stageDirtyLines(dirtyLines);
@@ -911,28 +1030,47 @@ export function createStartupDirtyGuardHelpers(context) {
           dirtyCount: dirtyLines.length,
         };
       }
-      emitPhase("committing startup work");
-      gitExec(["commit", "-m", String(message || "chore: preserve startup work before posse boot")], projectDir, { timeoutMs: GIT_OPERATION_TIMEOUT_MS });
+      preHead = gitHeadOrNull();
+      emitPhase("committing startup work (waiting for post-commit hooks)");
+      gitExec(["commit", "-m", commitMessage], projectDir, { timeoutMs: budget.processTimeoutMs });
     } catch (err) {
       const detail = startupGitErrorDetail(err);
-      return {
-        ...dirtyTreeBlockedResult({ reason, dirtyLines, policy: mode }),
-        message: `Could not commit startup work: ${detail}`,
-      };
+      if (!preHead) {
+        return {
+          ...dirtyTreeBlockedResult({ reason, dirtyLines, policy: mode }),
+          message: `Could not commit startup work: ${detail}`,
+        };
+      }
+      const timedOut = isGitCommitProcessTimeout(err);
+      const state = readStartupCommitState();
+      const outcome = startupCommitOutcome({ preHead, ...state, expectedSubject: startupCommitSubject(commitMessage) });
+      if (outcome !== "landed") {
+        let current = dirtyLines;
+        try { current = startupDirtyLines(); } catch { /* keep the lines read before the commit */ }
+        return startupCommitFailedResult({ reason, policy: mode, dirtyLines: current, outcome, state, error: detail, timedOut, budget });
+      }
+      hookIncomplete = { error: detail, timedOut };
     }
 
     emitPhase("verifying clean tree");
     const remaining = startupDirtyLines();
     if (remaining.length) {
-      return dirtyTreeBlockedResult({
-        reason: `${reason} after auto-commit`,
-        dirtyLines: remaining,
-        policy: "block",
-      });
+      return {
+        ...dirtyTreeBlockedResult({
+          reason: `${reason} after auto-commit`,
+          dirtyLines: remaining,
+          policy: "block",
+        }),
+        ...(hookIncomplete ? { commitOutcome: "landed", commitError: hookIncomplete.error, commitTimedOut: hookIncomplete.timedOut } : {}),
+      };
     }
 
     const commit = gitShortHead();
-    console.log(`  ${C.green}[git] Committed ${dirtyLines.length} startup change(s)${commit ? ` as ${commit}` : ""} before ${reason}.${C.reset}`);
+    if (hookIncomplete) {
+      startupHookIncompleteWarning({ commit, dirtyCount: dirtyLines.length, reason, error: hookIncomplete.error, budget });
+    } else {
+      console.log(`  ${C.green}[git] Committed ${dirtyLines.length} startup change(s)${commit ? ` as ${commit}` : ""} before ${reason}.${C.reset}`);
+    }
     return {
       ok: true,
       dirty: true,
@@ -940,6 +1078,7 @@ export function createStartupDirtyGuardHelpers(context) {
       action: "committed",
       dirtyCount: dirtyLines.length,
       commit,
+      ...(hookIncomplete ? { hookIncomplete: true, commitError: hookIncomplete.error, commitTimedOut: hookIncomplete.timedOut } : {}),
     };
   }
 
@@ -949,6 +1088,7 @@ export function createStartupDirtyGuardHelpers(context) {
     message = "chore: preserve startup work before posse boot",
     onPhase = null,
     signal = null,
+    commitTimeoutMs = null,
   } = {}) {
     throwIfAborted(signal);
     const emitPhase = (detail) => {
@@ -1006,6 +1146,10 @@ export function createStartupDirtyGuardHelpers(context) {
       };
     }
 
+    const commitMessage = String(message || "chore: preserve startup work before posse boot");
+    const budget = commitBudget(commitTimeoutMs);
+    let preHead = null;
+    let hookIncomplete = null;
     try {
       emitPhase(`staging ${dirtyLines.length} startup change(s)`);
       await stageDirtyLinesAsync(dirtyLines, { signal });
@@ -1023,17 +1167,37 @@ export function createStartupDirtyGuardHelpers(context) {
         };
       }
       throwIfAborted(signal);
-      emitPhase("committing startup work");
-      await gitExecAsync(["commit", "-m", String(message || "chore: preserve startup work before posse boot")], projectDir, { timeoutMs: GIT_OPERATION_TIMEOUT_MS, signal });
+      preHead = await gitHeadOrNullAsync({ signal });
+      emitPhase("committing startup work (waiting for post-commit hooks)");
+      await gitExecAsync(["commit", "-m", commitMessage], projectDir, { timeoutMs: budget.processTimeoutMs, signal });
     } catch (err) {
       if (isAbortError(err)) throw err;
       const detail = startupGitErrorDetail(err);
-      return {
-        ...dirtyTreeBlockedResult({ reason, dirtyLines, policy: mode }),
-        message: `Could not commit startup work: ${detail}`,
-        waitingLaneFilesystemRecovery,
-        sharedTrunkRecovery,
-      };
+      if (!preHead) {
+        return {
+          ...dirtyTreeBlockedResult({ reason, dirtyLines, policy: mode }),
+          message: `Could not commit startup work: ${detail}`,
+          waitingLaneFilesystemRecovery,
+          sharedTrunkRecovery,
+        };
+      }
+      const timedOut = isGitCommitProcessTimeout(err);
+      const state = await readStartupCommitStateAsync({ signal });
+      const outcome = startupCommitOutcome({ preHead, ...state, expectedSubject: startupCommitSubject(commitMessage) });
+      if (outcome !== "landed") {
+        let current = dirtyLines;
+        try {
+          current = await startupDirtyLinesAsync({ signal });
+        } catch (readErr) {
+          if (isAbortError(readErr)) throw readErr;
+        }
+        return {
+          ...startupCommitFailedResult({ reason, policy: mode, dirtyLines: current, outcome, state, error: detail, timedOut, budget }),
+          waitingLaneFilesystemRecovery,
+          sharedTrunkRecovery,
+        };
+      }
+      hookIncomplete = { error: detail, timedOut };
     }
 
     throwIfAborted(signal);
@@ -1046,6 +1210,7 @@ export function createStartupDirtyGuardHelpers(context) {
           dirtyLines: remaining,
           policy: "block",
         }),
+        ...(hookIncomplete ? { commitOutcome: "landed", commitError: hookIncomplete.error, commitTimedOut: hookIncomplete.timedOut } : {}),
         waitingLaneFilesystemRecovery,
         sharedTrunkRecovery,
       };
@@ -1053,7 +1218,11 @@ export function createStartupDirtyGuardHelpers(context) {
 
     throwIfAborted(signal);
     const commit = await gitShortHeadAsync({ signal });
-    console.log(`  ${C.green}[git] Committed ${dirtyLines.length} startup change(s)${commit ? ` as ${commit}` : ""} before ${reason}.${C.reset}`);
+    if (hookIncomplete) {
+      startupHookIncompleteWarning({ commit, dirtyCount: dirtyLines.length, reason, error: hookIncomplete.error, budget });
+    } else {
+      console.log(`  ${C.green}[git] Committed ${dirtyLines.length} startup change(s)${commit ? ` as ${commit}` : ""} before ${reason}.${C.reset}`);
+    }
     return {
       ok: true,
       dirty: true,
@@ -1061,6 +1230,7 @@ export function createStartupDirtyGuardHelpers(context) {
       action: "committed",
       dirtyCount: dirtyLines.length,
       commit,
+      ...(hookIncomplete ? { hookIncomplete: true, commitError: hookIncomplete.error, commitTimedOut: hookIncomplete.timedOut } : {}),
       waitingLaneFilesystemRecovery,
       sharedTrunkRecovery,
     };
@@ -1109,9 +1279,16 @@ export function createStartupDirtyGuardHelpers(context) {
     message = "chore: preserve startup work before posse boot",
     onPhase = null,
     signal = null,
-    timeoutMs = GIT_WORKFLOW_TASK_TIMEOUT_MS,
+    timeoutMs = null,
+    commitTimeoutMs = null,
   } = {}) {
     throwIfAborted(signal);
+    // The worker must outlive the commit's own hook-aware budget, or raising
+    // the post-commit hook allowance would let the worker die first.
+    const workerTimeoutMs = timeoutMs ?? Math.max(
+      GIT_WORKFLOW_TASK_TIMEOUT_MS,
+      commitBudget(commitTimeoutMs).processTimeoutMs + STARTUP_GUARD_WORKER_OVERHEAD_MS,
+    );
     const sharedTrunkRecovery = await reconcileSharedTrunkAtStartup(projectDir);
     if (typeof onPhase === "function") {
       try { onPhase({ detail: "reconciling waiting-lane filesystem" }); } catch { /* display callback only */ }
@@ -1129,10 +1306,11 @@ export function createStartupDirtyGuardHelpers(context) {
       reason,
       policy,
       message,
+      ...(commitTimeoutMs ? { commitTimeoutMs } : {}),
     }, {
       onPhase,
       signal,
-      timeoutMs,
+      timeoutMs: workerTimeoutMs,
     });
     return { ...result, waitingLaneFilesystemRecovery, sharedTrunkRecovery };
   }

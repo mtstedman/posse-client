@@ -1,5 +1,6 @@
 import { MERGE_FAILURE_KINDS } from "../../../catalog/human-input.js";
-import { MERGE_GATE_PROMPT_LINE_CHARS, MERGE_GATE_STORED_OUTPUT_CHARS, MERGE_GATE_STORED_RESULTS } from "../../../catalog/verification.js";
+import { MERGE_GATE_PROMPT_LINE_CHARS, MERGE_GATE_STORED_BLOCKING_CHECKS, MERGE_GATE_STORED_OUTPUT_CHARS, MERGE_GATE_STORED_RESULTS } from "../../../catalog/verification.js";
+import { gateBlockingChecks, gateResultBlocks } from "./merge-check-blocking.js";
 
 /** Extract diagnostics before output bounding can discard a failure's heading. */
 export function mergeCheckFailureSummary(result = {}) {
@@ -30,7 +31,7 @@ function boundResult(result = {}) {
     }
     : result.failure;
   return {
-    ...Object.fromEntries(["ok", "passed", "status", "test", "failure_kind", "exit_code", "signal", "cwd_relative",
+    ...Object.fromEntries(["ok", "passed", "status", "advisory", "blocking", "test", "failure_kind", "exit_code", "signal", "repository", "commit", "cwd_relative",
       "run_id", "timeout_ms", "target_debt_classification", "summary"]
       .filter((key) => result[key] !== undefined).map((key) => [key, result[key]])),
     ...(result.ok !== true ? { failure_summary: mergeCheckFailureSummary(result) } : {}),
@@ -42,22 +43,41 @@ function boundResult(result = {}) {
 }
 
 /**
+ * A gate's results in the order stored evidence keeps them: the checks that
+ * closed the gate (as the gate decided, merge-check-blocking.js
+ * gateResultBlocks), then other results that did not pass (a timeout, a check
+ * that could not run), then passes. Twenty advisory results can never push
+ * the one blocking failure out of a capped list.
+ */
+export function orderedMergeGateResults(gate) {
+  const results = Array.isArray(gate?.results) ? gate.results.filter(Boolean) : [];
+  const rank = (result) => (gateResultBlocks(result, gate) ? 0 : result.ok !== true ? 1 : 2);
+  return results.map((result, index) => ({ result, index, rank: rank(result) }))
+    .sort((left, right) => left.rank - right.rank || left.index - right.index)
+    .map(({ result }) => result);
+}
+
+/**
  * Bound gate evidence for storage (recovery gate payload, events). Applied
  * after classification, which fingerprints the full output. Keeps what the
  * test waiver (merge-test-waiver.js) and push warnings (workflow-push.js)
- * read: each result's status, check identity, failure kind and target
- * classification, plus the candidate tree and target head. Failed results
- * are kept ahead of passing ones when the result count is capped.
+ * read: each result's status, check identity, failure kind, blocking decision
+ * and target classification, plus the candidate tree and target head.
+ * Blocking results are kept first when the result count is capped, and every
+ * blocker's identity is kept in `blocking_checks` even past that cap.
  */
 export function boundMergeGateEvidence(gate) {
   if (!gate || typeof gate !== "object") return gate;
-  const results = Array.isArray(gate.results) ? gate.results : [];
-  const ordered = [...results.filter((result) => result?.ok !== true), ...results.filter((result) => result?.ok === true)];
+  const ordered = orderedMergeGateResults(gate);
+  const blocking = gateBlockingChecks(gate);
   return {
     ...gate,
     summary: mergeGateOutputTail(gate.summary),
     results: ordered.slice(0, MERGE_GATE_STORED_RESULTS).map(boundResult),
     ...(ordered.length > MERGE_GATE_STORED_RESULTS ? { results_truncated: ordered.length - MERGE_GATE_STORED_RESULTS } : {}),
+    blocking_checks: blocking.slice(0, MERGE_GATE_STORED_BLOCKING_CHECKS),
+    ...(blocking.length > MERGE_GATE_STORED_BLOCKING_CHECKS
+      ? { blocking_checks_truncated: blocking.length - MERGE_GATE_STORED_BLOCKING_CHECKS } : {}),
   };
 }
 

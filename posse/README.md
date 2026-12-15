@@ -2444,6 +2444,35 @@ output blocks the commit before staging.
 Recovery snapshots are stored as local refs under `refs/posse/snapshots/*` with
 metadata in `refs/notes/posse-snapshots`.
 
+### One-time GitHub SSH setup
+
+During interactive Git setup at run startup or `posse admin init`, Posse checks
+the current branch's remote (defaulting to `origin`). Once the signed-in
+GitHub CLI can confirm the repository on github.com, Posse records the check
+in this clone. If the account can administer the repository and GitHub
+rejects public-key authentication, Posse asks whether to set up SSH for pushes.
+Press Enter to decline. Dry runs, non-interactive sessions and `posse deploy`
+skip this check. Custom SSH commands, explicit push URLs and multiple push
+destinations are left alone.
+
+Accepting creates a passphrase-free Ed25519 key in a new directory under
+`~/.ssh` and adds a matching host alias to `~/.ssh/config`. Posse registers
+only the public key as a write deploy key for that repository. After verifying
+the alias, Posse sets the remote's push URL in this clone. The fetch URL stays
+unchanged. Setup never pushes commits.
+
+To register later, open `posse admin` and go to **Settings → Repository →
+Git → GitHub SSH key**. Select **Register key** and confirm with **y**.
+**User configured** is read-only. Posse leaves existing keys and custom SSH
+settings alone.
+
+**Unregister key** is available only when Posse can verify its local
+registration record against this clone, the SSH key pair and alias, and the
+live GitHub deploy key. Confirming revokes that key on GitHub, restores the
+original push destination and removes the generated alias and key files.
+The one-time boot prompt stays dismissed. If the record is missing, manage
+the key directly in the GitHub repository under **Settings → Deploy keys**.
+
 ### Shared side trunk for separate Posse instances
 
 Shared-trunk mode lets any number of independent Posse installations collaborate

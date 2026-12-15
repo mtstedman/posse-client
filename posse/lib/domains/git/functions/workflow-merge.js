@@ -1,20 +1,22 @@
-import { assertSubRepositoryPathsPreserved, inspectSubRepositoryMerge, landSubRepositorySquashes, mountSubRepositoryCandidates,
-  prepareSubRepositorySquashes, stageSubRepositoryPointers, subRepositoryMergeHeads, subRepositoryMergeHeadsUnchanged } from "./sub-repository-merge.js";
+import { assertSubRepositoryPathsPreserved, inspectSubRepositoryMerge, landSubRepositorySquashes, mountSubRepositoryCandidates, mountedSubRepositoryInputs,
+  prepareSubRepositorySquashes, subRepositoryMergeHeads, subRepositoryMergeHeadsUnchanged } from "./sub-repository-merge.js";
 import { isSubRepositoryStatePorcelainLine } from "./sub-repositories.js";
 import { parseJobPayload } from "../../queue/functions/payload.js";
 import { warmSubRepositoryAtlasAfterLanding } from "../../worker/functions/helpers/sub-repository-atlas.js";
 import { acceptanceMergeDeferral, rebindAcceptanceDecisionsAfterRefresh } from "../../queue/functions/acceptance.js";
 import { isNativePulseColdError } from "./native/invoke.js";
-import { recordTargetDebt, resolveTargetDebtEntries } from "./merge-target-debt-store.js";
+import { recordTargetDebt } from "./merge-target-debt-store.js";
+import { compactMergeGateOutcome } from "./merge-gate-outcome-record.js";
+import { completeProvenMergingGates, currentMergeRecord, recordedMergeHashes, recordLandedMergeEvidence, settleLandedInterruptedMerge, workItemsWithResolvingMergeAnswers } from "./landed-merge-settlement.js";
 export { recordTargetDebt } from "./merge-target-debt-store.js";
 import { mergeTestWaiverCovers } from "./merge-test-waiver.js";
+import { mergeCheckBlocks, mergeGateOutcomeFromResults, stampMergeGateDecision } from "./merge-check-blocking.js";
 // lib/domains/git/functions/workflow-merge.js
 // Merge workflow helpers for WI branches and target branch advancement.
 
 import fs from "fs";
-import os from "os";
 import path from "path";
-import { finalizeApprovedWorkItemMerge, getSetting, getWorkItem, getWorkItemMergeDependencies, listJobsByWorkItem, listWorkItems, listCrossWiMergeBlockers, logEvent, mergeVerificationDebtWaiver, mergeVerificationDebtWaiverCovers, currentMergeVerificationApproval, rebindMergeVerificationReviewAfterRefresh, updateWorkItemMetadata } from "../../queue/functions/index.js";
+import { finalizeApprovedWorkItemMerge, getSetting, getWorkItem, latestWorkItemReopen, getWorkItemMergeDependencies, listJobsByWorkItem, listWorkItems, listCrossWiMergeBlockers, logEvent, mergeVerificationDebtWaiver, mergeVerificationDebtWaiverCovers, currentMergeVerificationApproval, rebindMergeVerificationReviewAfterRefresh, updateWorkItemMetadata } from "../../queue/functions/index.js";
 import { C } from "../../../shared/format/functions/colors.js";
 import { log } from "../../../shared/telemetry/functions/logging/logger.js";
 import "./hooks.js";
@@ -24,17 +26,19 @@ import { GIT_OPERATION_TIMEOUT_MS } from "./utils.js";
 import { findLegacyWorktreeForWi as nativeFindLegacyWorktreeForWi, preserveDirtyWorktreeSnapshot as nativePreserveDirtyWorktreeSnapshot, worktreePath as nativeWorktreePath, withWorktreeLock as nativeWithWorktreeLock } from "./worktree.js";
 import { EVENT_TYPES, EVENT_ACTORS } from "../../../catalog/event.js";
 import { GIT_WORKFLOW_TASK_TIMEOUT_MS } from "./workflow-context.js";
-import { GIT_MERGE_TIMEOUT_MS, timedOutMergeCommitLanded } from "./workflow-git-utils.js";
-import { DETERMINISTIC_MERGE_FAILURE_KEY, mergeFailureHeadsUnchanged, mergeConflictSummary, resolveHandoffSquashConflicts } from "./handoff-conflict-resolution.js";
+import { GIT_MERGE_TIMEOUT_MS, isGitTimeoutError, timedOutMergeCommitLanded } from "./workflow-git-utils.js";
+import { DETERMINISTIC_MERGE_FAILURE_KEY, mergeFailureHeadsUnchanged, mergeConflictSummary, resolveHandoffMergeConflicts } from "./handoff-conflict-resolution.js";
 import { CLOSEOUT_TEST_TIMEOUT_MS, closeoutTestCommandFromJobs, droppableHandoffSyncJobIds, refreshBranchForCloseout, runCloseoutTestCommandSync } from "./merge-closeout.js";
 import { conflictFilesFromMergeError, parkedMergeGuidance } from "./merge-park-guidance.js";
 import { runDeclaredMergeCandidateChecks, withTemporaryMergeCandidateCheckout } from "./merge-candidate-checks.js";
-import { classifyMergeTargetDebt, classifyUnavailableMergeCheck, mergeCheckFailureFingerprint } from "./merge-target-debt.js";
-import { boundMergeGateEvidence, mergeCheckFailureSummary, mergeGateOutputTail } from "./merge-failure-diagnostics.js";
-import { MERGE_CLOSEOUT_WORKTREE_PREFIX, MERGE_GATE_STORED_RESULTS, MERGE_GATE_TASK_RESERVE_MS, MERGE_GATE_WALL_BUDGET_MS, MERGE_TARGET_COMPARISON_OUTCOMES, MERGE_TARGET_DEBT_OUTCOMES, MERGE_TARGET_PROCEEDING_OUTCOMES } from "../../../catalog/verification.js";
-import { readMergeInProgressMarker, recoverInterruptedSquash as recoverInterruptedSquashIn, removeMergeInProgressMarker, writeMergeInProgressMarker } from "./merge-interrupted-squash.js";
+import { createTemporaryMergeCheckoutPath, removeTemporaryMergeCheckout } from "./merge-temporary-checkouts.js";
+import { classifyMergeTargetDebt, classifyUnavailableMergeCheck } from "./merge-target-debt.js";
+import { boundMergeGateEvidence, mergeCheckFailureSummary, mergeGateOutputTail, orderedMergeGateResults } from "./merge-failure-diagnostics.js";
+import { MERGE_CHECK_FAILURE_KINDS, MERGE_CLOSEOUT_WORKTREE_PREFIX, MERGE_GATE_STORED_RESULTS, MERGE_GATE_TASK_RESERVE_MS, MERGE_GATE_WALL_BUDGET_MS, MERGE_TARGET_COMPARISON_OUTCOMES, MERGE_TARGET_DEBT_OUTCOMES } from "../../../catalog/verification.js";
+import { interruptedMergeOutstanding, readMergeInProgressMarker, readMergeInProgressMarkerState, recoverInterruptedSquash as recoverInterruptedSquashIn, removeMergeInProgressMarker, writeMergeInProgressMarker } from "./merge-interrupted-squash.js";
 import { SETTING_KEYS } from "../../../catalog/settings.js";
 import { getDb } from "../../../shared/storage/functions/index.js";
+import { runImmediateTransaction } from "../../queue/functions/common.js";
 import { passingReceiptCommits, postChangeReceiptsAtCommit } from "../../queue/functions/verification-receipts.js";
 import { mergeToSharedTrunkAsync } from "./shared-trunk.js";
 import { SHARED_TRUNK_SESSION_USER_TRAILER } from "../../../catalog/shared-trunk.js";
@@ -42,8 +46,20 @@ import { getLivePairingState } from "../../pairing/functions/state.js";
 import { filterPosseRuntimePaths } from "../../runtime/functions/ignore.js";
 import { isAbortError } from "../../runtime/functions/yield.js";
 import { recordReviewedSourceMerge, reviewedSourceMergeTrailer } from "./reviewed-source-merge.js";
+import { recordMergedSource } from "./merged-source.js";
+import { isStillMergeWork } from "./merge-work.js";
+import { commitMessageAfterHooks, runCommitHook } from "./squash-commit-hooks.js";
+import { advanceBranch, assertBranchInPlace, behindHeadGuidance, checkoutCollisions, moveCheckout, pathsBehindHead, takeBackUnfinishedMove, treeChanges } from "./target-checkout-move.js";
+import { unfinishedOperation } from "./checkout-ownership.js";
+import { crossWiImportsFromSentBackSources } from "../../queue/functions/cross-wi-deps.js";
 import { dependencyInstallLockHeld } from "../../../shared/concurrency/functions/dependency-install-lock.js";
-import { gitNameList, gitProjectPrefix, gitWorktreeRoot, repoPathToProjectPath, topLiteralPathspec } from "./project-paths.js";
+import { gitNameList, gitProjectPrefix, gitWorktreeRoot, rememberCheckoutPaths, repoPathToProjectPath, topLiteralPathspec } from "./project-paths.js";
+
+// A failure the target comparison proved is target debt proceeds unless the
+// operator turned that off.
+function allowProvenMergeDebt() {
+  return getSetting(SETTING_KEYS.MERGE_TARGET_DEBT_AUTO_PROCEED) !== "false";
+}
 
 function reservedRuntimeMergeError(paths = []) {
   const blocked = filterPosseRuntimePaths(paths);
@@ -56,28 +72,89 @@ function reservedRuntimeMergeError(paths = []) {
 }
 
 
-// A squash merge treats ignored files as expendable: it overwrites the
-// operator's own ignored copy of a path the branch adds (a local config, an
-// env file, a database) without error, `git status` never lists it, and a
-// later abort deletes it. Find those paths so the merge can refuse first.
-// Names are repository-relative: `cwd` may be a project nested in its
-// repository, and the squash merge writes the whole repository.
-function ignoredLocalFilesInMergePath(exec, cwd, sourceHead) {
-  const repoRoot = gitWorktreeRoot(exec, cwd);
-  const added = String(exec([
-    "-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "-z", "--diff-filter=A", "HEAD", sourceHead,
-  ], cwd, { trim: false }) || "").split("\0").filter(Boolean)
-    .filter((file) => {
-      try { return fs.lstatSync(path.join(repoRoot, file)).isFile(); } catch { return false; }
-    });
-  const ignored = [];
-  for (let index = 0; index < added.length; index += 200) {
-    ignored.push(...String(exec([
-      "-c", "core.quotePath=false", "ls-files", "-z", "--full-name", "--others", "--ignored", "--exclude-standard", "--",
-      ...added.slice(index, index + 200).map(topLiteralPathspec),
-    ], cwd, { trim: false }) || "").split("\0").filter(Boolean));
+// The branch no longer holds the commit the merge was asked for: work
+// committed after the request is not the operator's to merge
+// (85bd754 operator merge recheck F1).
+function sourceMovedMergeError(branch, expected, found) {
+  const error = new Error(`Merge of ${branch} stopped: the branch moved from ${String(expected || "nothing").slice(0, 12)} to ${String(found).slice(0, 12)} since the merge was asked for`);
+  error.code = "POSSE_MERGE_SOURCE_MOVED";
+  return error;
+}
+
+// Staged changes in the target checkout the merge did not make, found just
+// before its squash: the squash would carry them into the candidate it
+// verifies and commits, or a failure's reset would discard them (19a0a31
+// branch deletion review 4). Nothing is undone: nothing was done.
+// `during`: staged while the merge ran, at a path its squash changes (19a0a31
+// recheck 1), whatever was staged (19a0a31 isolated squash review 2): the
+// checkout is not touched.
+function targetStagedMergeError(branch, targetBranch, paths, { during = false } = {}) {
+  const named = paths.slice(0, 10).join(", ");
+  const list = named ? ` (${named}${paths.length > 10 ? ", ..." : ""})` : "";
+  const error = new Error(during
+    ? `Changes the merge of ${branch} did not make were staged in the ${targetBranch} checkout while it ran${list}; nothing was merged and they are left staged. Commit or unstage them, then merge again`
+    : `The ${targetBranch} checkout has staged changes the merge of ${branch} did not make${list}; nothing was merged and they are left staged. Commit or unstage them, then merge again`);
+  error.code = "POSSE_MERGE_TARGET_STAGED";
+  return error;
+}
+
+// Tracked files edited or deleted in the target checkout, not staged, where
+// the squash changes them: the checkout is not touched.
+function targetEditedMergeError(branch, targetBranch, paths) {
+  const error = new Error(`The ${targetBranch} checkout has uncommitted changes where the merge of ${branch} changes files (${paths.slice(0, 10).join(", ")}${paths.length > 10 ? ", ..." : ""}); nothing was merged and they are left as they are. Commit or restore them, then merge again`);
+  error.code = "POSSE_MERGE_TARGET_EDITED";
+  return error;
+}
+
+function untrackedPathMergeError(paths) {
+  const error = new Error(`Untracked files in the target checkout would be overwritten by the merge: ${paths.slice(0, 10).join(", ")}${paths.length > 10 ? ", ..." : ""}`);
+  error.untrackedBlockers = paths;
+  return error;
+}
+
+// A squash that conflicts where nothing here resolves it: nothing was merged
+// and the target checkout was never touched. `conflictFiles` names the
+// conflicts merge-tree reported; its CONFLICT messages are the error's
+// output, as `git merge` prints them. `transient`: the handoff resolver
+// could not run, so the conflict is not known to be the content's.
+function squashConflictError(branch, targetBranch, squash, files, { transient = false } = {}) {
+  const lines = squash.messages.filter(({ type }) => /^CONFLICT\b/u.test(type)).map(({ text }) => text).filter(Boolean);
+  const named = files.slice(0, 10).join(", ");
+  const error = new Error(`Merging ${branch} into ${targetBranch} conflicts${named ? ` in ${named}${files.length > 10 ? ", ..." : ""}` : ""}; nothing was merged`);
+  error.stdout = lines.join("\n");
+  error.conflictFiles = files;
+  error.resolverTransient = transient;
+  return error;
+}
+
+// Somebody's merge, rebase or bisect began in the target checkout after the
+// preflight: the branch and the commit they began from are theirs
+// (a19aa6899 review D9).
+function targetBusyMergeError(branch, targetBranch, operation) {
+  const error = new Error(`The ${targetBranch} checkout has ${operation} under way, begun while ${branch} was being merged; nothing was committed there. Finish or abort it, then merge again`);
+  error.code = "POSSE_MERGE_TARGET_BUSY";
+  return error;
+}
+
+// `git commit`'s cleanup of a message it opened no editor for: trailing
+// whitespace, runs of blank lines and leading and trailing blank lines go.
+function cleanCommitMessage(text) {
+  const lines = [];
+  for (const line of String(text || "").replace(/\r\n/gu, "\n").split("\n").map((entry) => entry.replace(/\s+$/u, ""))) {
+    if (line === "" && (lines.length === 0 || lines[lines.length - 1] === "")) continue;
+    lines.push(line);
   }
-  return ignored;
+  while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  return lines.length > 0 ? `${lines.join("\n")}\n` : "";
+}
+
+// The message `git commit -m … -m …` makes: its paragraphs, blank-line apart.
+function commitMessageOfArgs(args) {
+  const paragraphs = [];
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] === "-m") paragraphs.push(String(args[index + 1] ?? ""));
+  }
+  return paragraphs.join("\n\n");
 }
 
 function ignoredPathCollisionMergeError(paths = []) {
@@ -105,7 +182,7 @@ export function createMergeWorkflowHelpers(context, {
 
   function gitDiffStat(mergeBase, branch, cwd) {
     try {
-      const raw = gitExec(["diff", "--stat", `${mergeBase}...${branch}`], cwd, { timeoutMs: GIT_OPERATION_TIMEOUT_MS });
+      const raw = gitExec(["diff", "--stat", `${mergeBase}...refs/heads/${branch}`], cwd, { timeoutMs: GIT_OPERATION_TIMEOUT_MS });
       return raw.trim().split("\n").filter(l => l.trim());
     } catch {
       return [];
@@ -121,8 +198,12 @@ export function createMergeWorkflowHelpers(context, {
    * Checks out the target branch first, stashing any uncommitted changes.
    */
 
-  function gitMergeExec(args, cwd, { trim = true } = {}) {
-    return gitExec(args, cwd, { timeoutMs: GIT_MERGE_TIMEOUT_MS, trim });
+  // Set while a merge runs (rememberCheckoutPaths).
+  let rememberedPaths = null;
+
+  function gitMergeExec(args, cwd, { trim = true, input } = {}) {
+    const run = () => gitExec(args, cwd, { timeoutMs: GIT_MERGE_TIMEOUT_MS, trim, ...(input == null ? {} : { input }) });
+    return rememberedPaths ? rememberedPaths(args, cwd, run) : run();
   }
 
   // The native snapshot captures a whole worktree and requires its root; the
@@ -142,20 +223,31 @@ export function createMergeWorkflowHelpers(context, {
       .filter(Boolean)[0] || "unknown git error";
   }
 
-  function isGitTimeoutError(err) {
-    const text = String([
-      err?.code,
-      err?.signal,
-      err?.message,
-      err?.stderr,
-      err?.stdout,
-    ].filter(Boolean).join("\n"));
-    return err?.code === "ETIMEDOUT" || /ETIMEDOUT|timed out|timeout/i.test(text);
-  }
-
   function expectedSquashSubject(branch, mergeTargetBranch = currentTargetBranch()) {
     const targetBranch = mergeTargetBranch;
     return `Squash merge ${branch} into ${targetBranch}`;
+  }
+
+  /**
+   * The refusal for a merge whose caller named the work it asked for
+   * (`expectedWork`: { branch, reopenEventId }) when the work item has been
+   * reopened or moved to another branch since; null when it is that work.
+   * Read on the thread the caller dispatched from, which reads the queue the
+   * caller read.
+   */
+  function expectedWorkSuperseded(branch, wiId, expectedWork, targetBranch, log) {
+    if (wiId == null || !expectedWork) return null;
+    if (isStillMergeWork(wiId, expectedWork)) return null;
+    const message = `Merge of ${branch} not started: WI#${wiId} was reopened or moved to another branch since the merge was asked for`;
+    log(message, { json: { branch, target: targetBranch, superseded: true, expected_branch: expectedWork.branch,
+      expected_reopen_event_id: expectedWork.reopenEventId ?? null, branch_now: getWorkItem(wiId)?.branch_name ?? null } });
+    return { ok: false, superseded: true, reason: "work_item_superseded", message };
+  }
+
+  function sourceMovedResult(branch, expected, found, targetBranch, log) {
+    const { message } = sourceMovedMergeError(branch, expected, found);
+    log(message, { json: { branch, target: targetBranch, superseded: true, source_moved: true, expected_source_head: expected, source_head: found } });
+    return { ok: false, superseded: true, reason: "source_moved", message };
   }
 
   async function canonicalSquashMergeEvidence(workItem, cwd = projectDir, {
@@ -166,12 +258,13 @@ export function createMergeWorkflowHelpers(context, {
     if (!branch || branch === targetBranch || !/^[0-9a-f]{40}$/i.test(mergeBase)) return null;
     const updatedAtMs = Date.parse(String(workItem?.updated_at || ""));
     if (!Number.isFinite(updatedAtMs)) return null;
+    const reopen = latestWorkItemReopen(workItem.id);
     let rows;
     try {
       rows = await gitMergeExecAsync([
         "log",
         "--format=%H%x09%ct%x09%s",
-        `${mergeBase}..${targetBranch}`,
+        `${mergeBase}..refs/heads/${targetBranch}`,
       ], cwd);
     } catch {
       return null;
@@ -180,11 +273,22 @@ export function createMergeWorkflowHelpers(context, {
     for (const row of rows.split("\n")) {
       const [mergeHash = "", committedAt = "", ...subjectParts] = row.split("\t");
       if (subjectParts.join("\t") !== expectedSubject || !/^[0-9a-f]{40}$/i.test(mergeHash)) continue;
+      // The merge's own record (its evidence, or its whole settlement)
+      // follows its commit and moves updated_at, however long its hooks
+      // took. It names the reopen it followed, so it stands until a later
+      // one (d1958e7 follow-up F2), without a clock allowance.
+      if (currentMergeRecord(workItem, mergeHash, reopen)) return { mergeHash, targetBranch, branch };
+      // A record that a reopen followed says the commit is the earlier
+      // work's, whatever its second (73e8177 review): clocks are only for a
+      // commit nothing recorded.
+      if (recordedMergeHashes(workItem).includes(mergeHash)) continue;
       const committedAtMs = Number(committedAt) * 1000;
       // Git commit timestamps have one-second precision while SQLite rows have
-      // millisecond precision. Permit only that truncation window; an older
-      // canonical commit must not re-close a work item that was later reopened.
+      // millisecond precision. Permit only that truncation window, on the Git
+      // time alone; an older canonical commit must not re-close a work item
+      // that was later reopened, nor one reopened within that second.
       if (!Number.isFinite(committedAtMs) || committedAtMs + 999 < updatedAtMs) continue;
+      if (reopen && (reopen.atMs == null || reopen.atMs >= committedAtMs)) continue;
       return { mergeHash, targetBranch, branch };
     }
     return null;
@@ -193,18 +297,54 @@ export function createMergeWorkflowHelpers(context, {
   async function reconcileCanonicalSquashMergeWorkItems(cwd = projectDir) {
     const targetBranch = currentTargetBranch();
     const result = { reconciled: 0, inspected: 0, failures: [] };
+    // An interrupted merge's marker settles its own work item: merged, its
+    // gate evidence and its gate together (settleLandedInterruptedMerge).
+    // Setting merged here first left the marker's repair nothing to do. A
+    // marker that cannot be read may be any work item's: wait for it.
+    const pending = readMergeInProgressMarkerState(gitMergeExec, cwd);
+    if (pending.state === "unreadable") return { ...result, deferred: "interrupted_merge_marker_unreadable" };
+    const markerOwns = (workItem) => pending.state === "present"
+      && (Number(pending.marker.wi_id) === Number(workItem.id) || pending.marker.branch === workItem.branch_name);
+    const answering = workItemsWithResolvingMergeAnswers();
     for (const workItem of listWorkItems(["complete", "failed"])) {
-      if (!workItem?.branch_name || workItem.merge_state === "merged") continue;
+      if (!workItem || markerOwns(workItem)) continue;
+      if (workItem.merge_state === "merged") {
+        // Merged before the gate that asked for it completed (an operator
+        // merge sets merged itself, then stops): only the proven gate is
+        // left (d1958e7 follow-up F4). Its branch may be cleaned up already.
+        if (answering.has(Number(workItem.id))) completeMergedWorkItemGates(workItem, targetBranch, cwd, result);
+        continue;
+      }
+      if (!workItem.branch_name) continue;
       result.inspected += 1;
+      const reopenBefore = latestWorkItemReopen(workItem.id)?.id ?? null;
       const evidence = await canonicalSquashMergeEvidence(workItem, cwd, { targetBranch });
       if (!evidence) continue;
+      // The proof is of the work item as it was read; Git was awaited since,
+      // and a reopen, a new branch or any write in between makes it another
+      // work item's (d1958e7 recovery review F2). Checked again in the one
+      // transaction that applies the proof, so nothing slips between.
+      const unchanged = (current) => !!current && current.updated_at === workItem.updated_at
+        && current.status === workItem.status && current.merge_state === workItem.merge_state
+        && current.branch_name === workItem.branch_name && current.merge_base_hash === workItem.merge_base_hash
+        && (latestWorkItemReopen(workItem.id)?.id ?? null) === reopenBefore;
       try {
-        recordReviewedSourceMerge({ workItemId: workItem.id, mergeHash: evidence.mergeHash, cwd, git: gitMergeExec });
-        const settled = finalizeApprovedWorkItemMerge(workItem.id);
-        if (!settled?.ok) {
-          result.failures.push({ work_item_id: workItem.id, reason: settled?.reason || "queue_settlement_failed" });
+        const applied = runImmediateTransaction(getDb(), () => {
+          if (!unchanged(getWorkItem(workItem.id))) return null;
+          recordReviewedSourceMerge({ workItemId: workItem.id, mergeHash: evidence.mergeHash, cwd, git: gitMergeExec });
+          // First: once merged, the work item is no longer inspected here,
+          // and a gate left resolving would stay so.
+          const gates = completeProvenMergingGates(workItem.id, evidence.mergeHash);
+          const settled = finalizeApprovedWorkItemMerge(workItem.id);
+          // Rolls the proof and the gates back with it.
+          if (!settled?.ok) throw Object.assign(new Error(settled?.reason || "queue_settlement_failed"), { settlementReason: true });
+          return { completedGates: gates };
+        });
+        if (!applied) {
+          result.changed = [...(result.changed || []), workItem.id];
           continue;
         }
+        const { completedGates } = applied;
         logEvent({
           work_item_id: workItem.id,
           event_type: EVENT_TYPES.WORK_ITEM_MERGED,
@@ -215,14 +355,45 @@ export function createMergeWorkflowHelpers(context, {
             target_branch: evidence.targetBranch,
             merge_hash: evidence.mergeHash,
             recovered: "canonical_squash_commit",
+            completed_gates: completedGates,
           }),
         });
         result.reconciled += 1;
       } catch (err) {
-        result.failures.push({ work_item_id: workItem.id, reason: firstGitLine(err) });
+        result.failures.push({ work_item_id: workItem.id, reason: err?.settlementReason ? err.message : firstGitLine(err) });
       }
     }
     return result;
+  }
+
+  // The gates of a merged work item whose merge its record names and the
+  // target holds. Nothing else: the work item is already merged.
+  function completeMergedWorkItemGates(workItem, targetBranch, cwd, result) {
+    for (const mergeHash of recordedMergeHashes(workItem)) {
+      try {
+        if (!currentMergeRecord(workItem, mergeHash)) continue;
+        try {
+          gitMergeExec(["merge-base", "--is-ancestor", mergeHash, `refs/heads/${targetBranch}`], cwd);
+        } catch (error) {
+          if (error?.status === 1) continue;
+          throw error;
+        }
+        const completed = completeProvenMergingGates(workItem.id, mergeHash);
+        if (completed.length === 0) continue;
+        result.completedGates = [...(result.completedGates || []), ...completed];
+        logEvent({
+          work_item_id: workItem.id,
+          event_type: EVENT_TYPES.WORK_ITEM_STATUS_CHANGED,
+          actor_type: EVENT_ACTORS.SYSTEM,
+          message: `Completed the merge answer${completed.length === 1 ? "" : "s"} of ${completed.map((id) => `gate #${id}`).join(", ")}: its merge landed at ${mergeHash}`,
+          event_json: JSON.stringify({ merge_hash: mergeHash, completed_gates: completed, recovered: "merged_work_item_gate" }),
+        });
+        return;
+      } catch (err) {
+        result.failures.push({ work_item_id: workItem.id, reason: firstGitLine(err) });
+        return;
+      }
+    }
   }
 
   function squashCommitArgs(subject, sharedTrunkOperationId = null, wiId = null, source = null) {
@@ -233,7 +404,7 @@ export function createMergeWorkflowHelpers(context, {
       // Keep the recovery subject stable, but preserve the work's descriptive
       // commit subjects in the squash body instead of losing them on main.
       const subjects = gitMergeExec(["log", "--no-merges", "--format=%s", "--max-count=50",
-        `${source.targetBranch}..${source.branch}`, "--"], source.cwd);
+        `refs/heads/${source.targetBranch}..${source.sourceHead}`, "--"], source.cwd);
       if (subjects.trim()) {
         const changes = subjects.slice(0, 12000).split("\n").filter(Boolean).map((line) => `- ${line}`).join("\n");
         args.push("-m", `Included changes:\n${changes}`);
@@ -271,12 +442,13 @@ export function createMergeWorkflowHelpers(context, {
     }
   }
 
+  // The branches' own commits. A bare name is a tag's first, and what was
+  // reviewed and tested was then looked up at another commit than the one the
+  // squash takes (a19aa6899 review D5).
   function mergeHeads(branch, targetBranch, cwd) {
+    const commitOf = (name) => gitMergeExec(["rev-parse", "--verify", `refs/heads/${name}^{commit}`], cwd);
     try {
-      return {
-        branchHead: gitMergeExec(["rev-parse", branch], cwd),
-        targetHead: gitMergeExec(["rev-parse", targetBranch], cwd),
-      };
+      return { branchHead: commitOf(branch), targetHead: commitOf(targetBranch) };
     } catch {
       return { branchHead: null, targetHead: null };
     }
@@ -310,49 +482,19 @@ export function createMergeWorkflowHelpers(context, {
   // After the merge commit: a failure merged under a waiver, or a check
   // unavailable on the target too, is recorded on this work item at its merge
   // commit (the push offer warns about it); a check that passed clears earlier
-  // entries for the same command.
-  function recordMergeGateOutcome({ wiId, mergeHash, targetBranch, outcome }) {
-    if (!outcome || wiId == null || !/^[0-9a-f]{40}$/i.test(String(mergeHash || ""))) return;
-    try {
-      for (const result of [...outcome.waived, ...outcome.unavailable]) {
-        const classification = result.target_debt_classification;
-        const waivedResult = outcome.waived.includes(result);
-        const record = recordTargetDebt(wiId, {
-          command: String(result.test?.name || result.test?.id || ""),
-          cwd_relative: result.cwd_relative || null,
-          failure_fingerprint: result.status === "unavailable" ? null : mergeCheckFailureFingerprint(result),
-          commit: mergeHash,
-          target_branch: targetBranch,
-          outcome: classification?.outcome || MERGE_TARGET_COMPARISON_OUTCOMES.UNVERIFIED,
-          blocked_work_item_ids: [],
-          ...(waivedResult ? { waived_by_gate: outcome.waivedByGate } : {}),
-        });
-        if (!record) continue;
-        logEvent({ work_item_id: wiId, event_type: EVENT_TYPES.WORK_ITEM_TARGET_DEBT_INTRODUCED,
-          actor_type: EVENT_ACTORS.SYSTEM,
-          message: waivedResult
-            ? `${record.command} ${record.outcome} merged into ${targetBranch} under waiver gate #${outcome.waivedByGate ?? "unknown"}`
-            : `${record.command} merged into ${targetBranch} unverified: unavailable on the target too`,
-          event_json: JSON.stringify(record) });
-      }
-      for (const result of outcome.passed) {
-        const command = String(result.test?.name || result.test?.id || "");
-        if (!command) continue;
-        const resolved = resolveTargetDebtEntries({ command, cwdRelative: result.cwd_relative || null, workItemId: wiId, mergeHash });
-        if (resolved.length > 0) {
-          logEvent({ work_item_id: wiId, event_type: EVENT_TYPES.GIT_MERGE_TARGET_DEBT, actor_type: EVENT_ACTORS.SYSTEM,
-            message: `${command} passed in the merge of WI#${wiId}; resolved ${resolved.length} recorded ${targetBranch} debt entr${resolved.length === 1 ? "y" : "ies"}`,
-            event_json: JSON.stringify({ resolved_by: { work_item_id: wiId, commit: mergeHash }, resolved }) });
-        }
-      }
-    } catch (error) {
-      // The merge already landed; the evidence record is best effort.
-      try {
-        logEvent({ work_item_id: wiId, event_type: EVENT_TYPES.GIT_MERGE, actor_type: EVENT_ACTORS.SYSTEM,
-          message: `Recording merge gate evidence for WI#${wiId} failed: ${error?.message || error}`,
-          event_json: JSON.stringify({ merge_hash: mergeHash }) });
-      } catch { /* observational */ }
-    }
+  // entries for the same command at commits the merge contains. Main's
+  // entries only: nested results were recorded as their repositories landed
+  // (landSubRepositorySquashes). The libraries the merge landed before this
+  // commit settle with it (settleMainPendingRounds).
+  //
+  // All of it is one strict transaction, with the record that tells a repair
+  // of the same marker the evidence is there (7f7a234 review F2): written
+  // best-effort, a failed write lost the evidence while the pending rounds
+  // were cleared. It throws when it cannot be written; the caller keeps the
+  // marker, and the interrupted-merge repair records it from there.
+  function settleLandedMergeEvidence({ wiId, mergeHash, targetBranch, outcome, cwd = projectDir, reopenEventId = undefined }) {
+    const record = outcome ? compactMergeGateOutcome(outcome) : null;
+    recordLandedMergeEvidence({ wiId, mergeHash, targetBranch, record, cwd, git: gitMergeExec, reopenEventId });
   }
 
   function branchCheckoutPaths(branch, cwd) {
@@ -394,21 +536,59 @@ export function createMergeWorkflowHelpers(context, {
     return parkedMergeGuidance({ wiId, branch, targetBranch, files, worktreePath });
   }
 
+  // A consumer still holding imports from a source that was sent back after
+  // it took them merges only through a close-out refresh, which drops the
+  // copies so the source's corrected bytes win; a plain squash or the handoff
+  // union could restore hunks the rework removed. A refresh that cannot run
+  // right now defers the merge to a later pass. One blocked by the work
+  // item's checkout fails the merge, whose recovery removes that worktree
+  // (snapshotting leftovers) and retries on the operator's answer. One that
+  // stopped on content (heads given) parks it like a conflict until the
+  // branch or target moves or the operator sends the work item back.
+  function crossWiRevalidationHold({ wiId, branch, targetBranch, imports, reason, heads = null, files = [], log }) {
+    const sourceIds = [...new Set(imports.map((entry) => Number(entry.source_work_item_id)))];
+    const blocked = !heads && ["branch_checked_out_elsewhere", "work_item_worktree_has_untracked_leftovers"].includes(reason);
+    const message = `Merge ${heads || blocked ? "parked" : "deferred"}: WI#${wiId} imported files from ${sourceIds.map((id) => `WI#${id}`).join(", ")} before that work was sent back, so it merges only through a close-out refresh onto the corrected version, which ${heads ? "stopped" : "could not run"} (${reason})`;
+    log(message, {
+      json: { branch, target: targetBranch, cross_wi_revalidation_required: true, deferred: !heads && !blocked, reason, source_work_item_ids: sourceIds, files },
+    });
+    if (blocked) return { ok: false, reason, message };
+    if (!heads) return { ok: false, deferred: true, reason: "cross_wi_revalidation_refresh_pending", message };
+    recordDeterministicMergeFailure(wiId, branch, targetBranch, heads, message, files);
+    return {
+      ok: false,
+      deterministicConflict: true,
+      branchHead: heads.branchHead,
+      targetHead: heads.targetHead,
+      conflictFiles: files,
+      message: `${message}. ${parkGuidance(wiId, branch, targetBranch, files)}`,
+    };
+  }
+
   // Close-out: before the squash merge, replay the work item's own commits
   // onto the current target (dropping handoff copies whose source merged) and
   // resolve only ordering-induced conflicts. Returns { refreshed, reason } to
   // continue, or { park } with the merge result when the work item must wait
-  // for manual review.
-  function runCloseoutRefresh({ wiId, branch, targetBranch, cwd, sourceDirty, log, deadlineMs = Infinity, approval = null }) {
+  // for manual review. With sentBackImports nothing falls back to the plain
+  // squash merge (crossWiRevalidationHold).
+  function runCloseoutRefresh({ wiId, branch, targetBranch, cwd, sourceDirty, log, deadlineMs = Infinity, approval = null, sentBackImports = [], expectedBranchHead = null }) {
     if (wiId == null) return { refreshed: false, reason: "not_a_work_item_merge" };
+    // A consumer holding imports from a sent-back source replays even onto an
+    // unmoved target: that is where its copies are dropped.
+    const revalidateSyncJobIds = new Set(sentBackImports.map((entry) => Number(entry.consumer_job_id))
+      .filter((id) => Number.isSafeInteger(id) && id > 0));
     try {
-      if (gitMergeExec(["merge-base", targetBranch, branch], cwd) === gitMergeExec(["rev-parse", targetBranch], cwd)) {
+      if (sentBackImports.length === 0
+        && gitMergeExec(["merge-base", `refs/heads/${targetBranch}`, `refs/heads/${branch}`], cwd) === mergeHeads(branch, targetBranch, cwd).targetHead) {
         return { refreshed: false, reason: "branch_already_on_target" };
       }
     } catch (error) {
       return { refreshed: false, reason: `closeout_scan_failed: ${firstGitLine(error)}` };
     }
     const skip = (reason) => {
+      if (sentBackImports.length > 0) {
+        return { refreshed: false, reason, park: crossWiRevalidationHold({ wiId, branch, targetBranch, imports: sentBackImports, reason, log }) };
+      }
       // A refresh that cannot run safely is not a merge blocker: the plain
       // squash merge below runs from the target checkout and the handoff
       // union fallback still applies.
@@ -437,19 +617,20 @@ export function createMergeWorkflowHelpers(context, {
     } else if (checkedOut.length > 0) {
       return skip("branch_checked_out_elsewhere");
     } else {
-      worktreePath = fs.mkdtempSync(path.join(os.tmpdir(), MERGE_CLOSEOUT_WORKTREE_PREFIX));
+      worktreePath = createTemporaryMergeCheckoutPath(MERGE_CLOSEOUT_WORKTREE_PREFIX);
       try {
-        gitMergeExec(["worktree", "add", "--detach", worktreePath, branch], cwd);
+        gitMergeExec(["worktree", "add", "--detach", worktreePath, `refs/heads/${branch}`], cwd);
         ownsWorktree = true;
       } catch (error) {
-        fs.rmSync(worktreePath, { recursive: true, force: true });
+        removeTemporaryMergeCheckout(gitMergeExec, cwd, worktreePath);
         return skip(`closeout_worktree_add_failed: ${firstGitLine(error)}`);
       }
     }
 
     // The close-out test shares the merge worker's deadline with the gate. A
-    // test cut short by that budget proves nothing about the resolution, so it
-    // skips the refresh instead of parking the work item as a conflict.
+    // test cut short by that budget, like any timed-out test, proves nothing
+    // about the resolution: the refresh stands and the candidate gate decides
+    // with what remains of the budget.
     let testBudgetExpired = false;
     const runBoundedTestCommand = (command, options = {}) => {
       const remainingMs = deadlineMs - Date.now();
@@ -478,15 +659,16 @@ export function createMergeWorkflowHelpers(context, {
         testCommand,
         runTestCommand: runBoundedTestCommand,
         isIgnorableStatusLine: (line) => isRuntimePorcelainLine(line, worktreePath),
+        revalidateSyncJobIds,
+        expectedBranchHead,
       });
     } finally {
-      if (ownsWorktree) {
-        try { gitMergeExec(["worktree", "remove", "--force", worktreePath], cwd); } catch { /* pruned below */ }
-        fs.rmSync(worktreePath, { recursive: true, force: true });
-        try { gitMergeExec(["worktree", "prune"], cwd); } catch { /* best effort */ }
-      }
+      if (ownsWorktree) removeTemporaryMergeCheckout(gitMergeExec, cwd, worktreePath);
     }
 
+    if (result.sourceMoved) {
+      return { refreshed: false, reason: "source_moved", park: sourceMovedResult(branch, expectedBranchHead, result.branchHead, targetBranch, log) };
+    }
     const detail = {
       branch,
       target: targetBranch,
@@ -522,7 +704,13 @@ export function createMergeWorkflowHelpers(context, {
       const acceptanceRebind = wiId != null && contentPreserving
         ? rebindAcceptanceDecisionsAfterRefresh(wiId, { fromHead: result.branchHead, toHead: result.refreshedHead })
         : null;
-      log(`Close-out refreshed ${branch} onto ${targetBranch}${result.resolvedFiles.length > 0 ? `; resolved ordering conflicts in ${result.resolvedFiles.join(", ")}` : ""}${restoredNote}${reviewRebind?.ok ? `; merge review gate #${approval.gate_job_id} rebound to the refreshed head` : ""}`, {
+      // A close-out test killed by a signal or timed out proved nothing: the
+      // refresh stands and the candidate gate reruns the same pinned command.
+      const unverifiedNote = !result.testUnverified ? ""
+        : result.testUnverified.failure_kind === MERGE_CHECK_FAILURE_KINDS.TIMEOUT
+          ? `; its test command timed out${testBudgetExpired ? " at the merge task budget" : ""} before it finished (${result.testCommand}), left to the merge candidate gate`
+          : `; its test command ended on ${result.testUnverified.signal || "a signal"} before it finished (${result.testCommand}), left to the merge candidate gate`;
+      log(`Close-out refreshed ${branch} onto ${targetBranch}${result.resolvedFiles.length > 0 ? `; resolved ordering conflicts in ${result.resolvedFiles.join(", ")}` : ""}${restoredNote}${unverifiedNote}${reviewRebind?.ok ? `; merge review gate #${approval.gate_job_id} rebound to the refreshed head` : ""}`, {
         json: {
           ...detail,
           closeout_refreshed: true,
@@ -534,6 +722,8 @@ export function createMergeWorkflowHelpers(context, {
           three_way_merged_files: result.threeWayMergedFiles || [],
           resolution_rules: result.rules,
           test_command: result.testCommand,
+          ...(result.testUnverified ? { closeout_test_unverified: { ...result.testUnverified,
+            ...(testBudgetExpired ? { budget_expired: true } : {}) } } : {}),
           content_preserving: contentPreserving,
           merge_review_rebind: reviewRebind,
           acceptance_rebind: acceptanceRebind,
@@ -548,10 +738,10 @@ export function createMergeWorkflowHelpers(context, {
         reviewRebind,
       };
     }
-    if (result.testFailed && testBudgetExpired) return skip("closeout_test_budget_expired");
     if (result.testFailed) {
       const message = `Merge parked for manual review: close-out refresh of ${branch} resolved ordering conflicts in ${result.files.join(", ")}, but its test command failed (${result.testCommand})`;
-      log(message, { json: { ...detail, closeout_test_failed: true, test_command: result.testCommand, test_output: result.testOutput } });
+      log(message, { json: { ...detail, closeout_test_failed: true, test_command: result.testCommand,
+        test_failure_kind: result.testFailureKind || null, test_signal: result.testSignal || null, test_output: result.testOutput } });
       recordDeterministicMergeFailure(wiId, branch, targetBranch, {
         branchHead: result.branchHead,
         targetHead: result.targetHead,
@@ -575,12 +765,21 @@ export function createMergeWorkflowHelpers(context, {
       // net diff can differ from the per-commit replay); if it conflicts, it
       // aborts cleanly and records the deterministic memo as before.
       const reason = `overlapping edit (${result.error})`;
+      if (sentBackImports.length > 0) {
+        return { refreshed: false, reason, park: crossWiRevalidationHold({ wiId, branch, targetBranch, imports: sentBackImports, reason,
+          heads: { branchHead: result.branchHead, targetHead: result.targetHead }, files: result.files || [], log }) };
+      }
       log(`Close-out refresh of ${branch} stopped at an ${reason}; trying the plain squash merge`, {
         json: { ...detail, closeout_conflict: true, error: result.error, files: result.files, commit: result.commit },
       });
       return { refreshed: false, reason };
     }
     if (result.attempted === false && !result.infrastructureFailure) return { refreshed: false, reason: result.reason };
+    // A declined replay that is not environmental would decline again.
+    if (sentBackImports.length > 0 && !result.infrastructureFailure && result.branchHead && result.targetHead) {
+      return { refreshed: false, reason: result.reason, park: crossWiRevalidationHold({ wiId, branch, targetBranch, imports: sentBackImports,
+        reason: result.reason, heads: { branchHead: result.branchHead, targetHead: result.targetHead }, files: result.lostFiles || [], log }) };
+    }
     return skip(result.reason);
   }
 
@@ -827,16 +1026,197 @@ export function createMergeWorkflowHelpers(context, {
   // template, so a single parser handles both.
   const parseCheckoutOverwritePaths = parseOverwritePaths;
 
+  // A fast-forward overwrites ignored files as readily as a squash does.
+  function assertNoIgnoredFilesInTheWay(cwd, from, to) {
+    const { ignored } = checkoutCollisions(gitMergeExec, cwd, { from, changes: treeChanges(gitMergeExec, cwd, from, to) });
+    if (ignored.length > 0) throw ignoredPathCollisionMergeError(ignored);
+  }
+
   function snapshotLabel(snapshotRef) {
     return snapshotRef?.refName || snapshotRef?.snapshotPath || String(snapshotRef || "");
   }
 
-  function cleanupSquashMessage(cwd) {
+  function signsCommits(cwd) {
+    try { return gitMergeExec(["config", "--bool", "commit.gpgSign"], cwd) === "true"; } catch { return false; }
+  }
+
+  // The branch a checkout has out, or null when its HEAD is detached.
+  function checkedOutBranch(cwd) {
     try {
-      const dotGit = gitMergeExec(["rev-parse", "--git-path", "SQUASH_MSG"], cwd);
-      const squashPath = path.isAbsolute(dotGit) ? dotGit : path.join(cwd, dotGit);
-      if (squashPath && fs.existsSync(squashPath)) fs.rmSync(squashPath, { force: true });
-    } catch { /* best effort */ }
+      return gitMergeExec(["symbolic-ref", "-q", "HEAD"], cwd).replace(/^refs\/heads\//u, "");
+    } catch (error) {
+      if (error?.status === 1) return null;
+      throw error;
+    }
+  }
+
+  function operationUnfinishedIn(cwd) {
+    return unfinishedOperation(gitMergeExec(["rev-parse", "--absolute-git-dir"], cwd));
+  }
+
+  // Ignored files switching the checkout to `branch` would write over. Null
+  // when this repository has no such branch yet.
+  function ignoredInTheWayOfSwitch(cwd, branch) {
+    const to = gitLinesOrNull(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{tree}`], cwd)?.[0];
+    if (!to) return null;
+    const from = gitMergeExec(["rev-parse", "HEAD^{tree}"], cwd);
+    return checkoutCollisions(gitMergeExec, cwd, { from, changes: treeChanges(gitMergeExec, cwd, from, to) }).ignored;
+  }
+
+  /**
+   * Put the target checkout back on what this merge switched it from:
+   * `previous`, its branch or its detached commit. It stays where it is when
+   * somebody has switched it since or has an operation under way there, and
+   * rather than write over an ignored file (a19aa6899 review D3, D9).
+   */
+  function returnToPreviousCheckout(cwd, previous, targetBranch, log) {
+    if (!previous) return;
+    let kept = null;
+    try {
+      if (checkedOutBranch(cwd) !== targetBranch) return;
+      const operation = operationUnfinishedIn(cwd);
+      if (operation) kept = `${operation} is under way there`;
+      else gitMergeExec(["checkout", "--no-overwrite-ignore", ...(previous.branch ? [previous.branch] : ["--detach", previous.commit])], cwd);
+    } catch (error) {
+      kept = firstGitLine(error);
+    }
+    const from = previous.branch || String(previous.commit).slice(0, 12);
+    if (kept) log(`Left the checkout on ${targetBranch} instead of returning it to ${from}: ${kept}`, { json: { target: targetBranch, previous: from, kept_because: kept } });
+  }
+
+  /**
+   * The verified squash as a commit: exactly `tree`, on `parent`. The
+   * repository's commit hooks run first, as `git commit` runs them, in a
+   * checkout of their own (squash-commit-hooks.js): a failed pre-commit or
+   * commit-msg hook stops the merge, and a hook's edits do not change the
+   * tree that lands. Neither the target checkout nor its branch is touched:
+   * a refusal here leaves nothing to take back (19a0a31 isolated squash
+   * review 3). The post-commit hook is the caller's to run.
+   */
+  function prepareSquashCommit({ cwd, targetBranch, tree, parent, args, dependencySources, mount }) {
+    assertBranchInPlace(gitMergeExec, cwd, targetBranch, parent);
+    const message = cleanCommitMessage(commitMessageAfterHooks({ exec: gitMergeExec, cwd, targetBranch, tree,
+      message: cleanCommitMessage(commitMessageOfArgs(args)), dependencySources, mount }));
+    if (!message.trim()) throw new Error("A commit hook emptied the squash commit message");
+    const messagePath = path.resolve(cwd, gitMergeExec(["rev-parse", "--git-path", "COMMIT_EDITMSG"], cwd));
+    fs.writeFileSync(messagePath, message, "utf8");
+    const commit = gitMergeExec(["commit-tree", ...(signsCommits(cwd) ? ["-S"] : []), tree, "-p", parent, "-F", messagePath], cwd);
+    return { commit, subject: message.split("\n")[0] };
+  }
+
+  /**
+   * What squashing `source` onto `head` gives, worked out from the two
+   * commits alone: `git merge-tree` merges them as `merge --squash` does
+   * (19a0a31 recheck 1). Its tree (a conflicted file holds its markers),
+   * whether it merged cleanly, each conflicted path's stages (`{ 1, 2, 3 }`
+   * as `mode blob`, repository-relative) and Git's messages. Exit status 1
+   * still describes the merge in full. Neither the index nor the checkout is
+   * read or written. `root` is the repository's root: below it Git names the
+   * stages from there and the messages from the root, and lists only that
+   * directory of a tree (19a0a31 isolated squash review 5). The tree helpers
+   * after this take the root too.
+   */
+  function expectedSquashOf(root, head, source) {
+    let output;
+    let clean = true;
+    try {
+      output = gitMergeExec(["merge-tree", "--write-tree", "-z", head, source], root, { trim: false });
+    } catch (error) {
+      if (!(error?.gitCommandFailed && error.status === 1 && !error.signal)) throw error;
+      output = error.stdout;
+      clean = false;
+    }
+    // The tree; a `mode blob stage<TAB>path` record per conflicted stage; an
+    // empty record; then per message a count of paths, the paths, its type
+    // and its text.
+    const records = String(output || "").split("\0");
+    const tree = records[0];
+    if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/iu.test(String(tree || ""))) {
+      throw new Error(`git merge-tree gave no tree for ${String(source).slice(0, 12)} onto ${String(head).slice(0, 12)}`);
+    }
+    const conflicts = new Map();
+    let index = 1;
+    for (; index < records.length && records[index] !== ""; index += 1) {
+      const tab = records[index].indexOf("\t");
+      const [mode, oid, stage] = records[index].slice(0, tab).split(" ");
+      const file = records[index].slice(tab + 1);
+      if (!conflicts.has(file)) conflicts.set(file, {});
+      conflicts.get(file)[stage] = `${mode} ${oid}`;
+    }
+    const messages = [];
+    for (index += 1; index < records.length && /^\d+$/u.test(records[index]);) {
+      const count = Number(records[index]);
+      const paths = records.slice(index + 1, index + 1 + count);
+      const type = String(records[index + count + 1] ?? "");
+      messages.push({ paths, type, text: String(records[index + count + 2] ?? "").trim() });
+      // A conflict Git names without stages is a conflict all the same.
+      if (/^CONFLICT\b/u.test(type)) for (const file of paths) if (!conflicts.has(file)) conflicts.set(file, {});
+      index += count + 3;
+    }
+    return { tree, clean, conflicts, conflicted: [...conflicts.keys()], messages };
+  }
+
+  // Each of `paths` (repository-relative, taken literally: a name may start
+  // with `:`) that `tree` holds: path -> `mode oid` (19a0a31 conflict
+  // attribution recheck 5).
+  function literalTreeEntries(root, tree, paths) {
+    const found = new Map();
+    for (let index = 0; index < paths.length; index += 100) {
+      const listing = String(gitMergeExec(["--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", tree, "--", ...paths.slice(index, index + 100)], root, { trim: false }) || "");
+      for (const record of listing.split("\0").filter(Boolean)) {
+        const tab = record.indexOf("\t");
+        const [mode, , oid] = record.slice(0, tab).split(" ");
+        found.set(record.slice(tab + 1), `${mode} ${oid}`);
+      }
+    }
+    return found;
+  }
+
+  // `tree` with each entry of `entries` (repository path -> `mode oid`) put
+  // in its place, built from tree objects with `git mktree`: the index and
+  // the checkout are neither read nor written. Each path's directory must be
+  // in `tree` already.
+  function treeWithEntries(root, tree, entries) {
+    const build = (treeOid, changes, where) => {
+      const listing = new Map();
+      for (const record of String(gitMergeExec(["ls-tree", "-z", treeOid], root, { trim: false }) || "").split("\0").filter(Boolean)) {
+        const tab = record.indexOf("\t");
+        listing.set(record.slice(tab + 1), record.slice(0, tab));
+      }
+      for (const [name, change] of changes) {
+        if (change instanceof Map) {
+          const [mode, , oid] = String(listing.get(name) || "").split(" ");
+          if (mode !== "040000") throw new Error(`No directory ${where}${name} in the squash tree to resolve a conflict in`);
+          listing.set(name, `040000 tree ${build(oid, change, `${where}${name}/`)}`);
+        } else {
+          const [mode, oid] = change.split(" ");
+          listing.set(name, `${mode} ${mode === "160000" ? "commit" : mode === "040000" ? "tree" : "blob"} ${oid}`);
+        }
+      }
+      return gitMergeExec(["mktree", "-z"], root, { input: [...listing].map(([name, head]) => `${head}\t${name}\0`).join("") });
+    };
+    const top = new Map();
+    for (const [file, entry] of entries) {
+      const parts = file.split("/");
+      let level = top;
+      for (const part of parts.slice(0, -1)) {
+        if (!level.has(part)) level.set(part, new Map());
+        level = level.get(part);
+      }
+      level.set(parts.at(-1), entry);
+    }
+    return build(tree, top, "");
+  }
+
+  // As `git commit` reports it: the commit stands whatever the hook does.
+  function runPostCommitHook(cwd, log, branch, targetBranch) {
+    try {
+      runCommitHook(gitMergeExec, cwd, "post-commit");
+    } catch (error) {
+      log(`The post-commit hook failed after ${branch} merged into ${targetBranch}: ${firstGitLine(error)}`, {
+        json: { branch, target: targetBranch, post_commit_hook_failed: true, error: firstGitLine(error) },
+      });
+    }
   }
 
   function gitLinesOrNull(args, cwd) {
@@ -850,36 +1230,50 @@ export function createMergeWorkflowHelpers(context, {
     }
   }
 
-  function candidateIndexRuntimePaths(cwd) {
-    const indexed = gitMergeExec(["-c", "core.quotePath=false", "ls-files", "-z"], cwd, { trim: false });
-    return filterPosseRuntimePaths(String(indexed || "").split("\0").filter(Boolean));
+  // The runtime paths the candidate would publish, among the project's own.
+  function candidateRuntimePathsOf(cwd, tree) {
+    return filterPosseRuntimePaths(gitNameList(gitMergeExec, cwd, ["ls-tree", "-r", "--name-only", tree]));
   }
 
   function recoverTimedOutMerge(branch, cwd, log, onPhase = null, {
     step = "unknown",
     targetBranch = currentTargetBranch(),
     preMergeHead = null,
-    sharedTrunkOperationId = null,
-    wiId = null,
-    sourceHead = null,
+    verifiedTree = null,
+    landingCommit = null,
+    land = null,
   } = {}) {
     const canRecover = step === "commit" || step === "postcommit";
     if (!canRecover) return null;
 
     const subject = expectedSquashSubject(branch, targetBranch);
+    // A landing is the target branch's own commit of the verified tree on
+    // the head the merge began from (19a0a31 review P1).
     const head = (() => {
-      try { return gitMergeExec(["rev-parse", "HEAD"], cwd); } catch { return null; }
+      try { return gitMergeExec(["rev-parse", "--verify", `refs/heads/${targetBranch}^{commit}`], cwd); } catch { return null; }
     })();
     const headSubject = (() => {
-      try { return gitMergeExec(["show", "-s", "--format=%s", "HEAD"], cwd); } catch { return ""; }
+      try { return head ? gitMergeExec(["show", "-s", "--format=%s", head], cwd) : ""; } catch { return ""; }
+    })();
+    const landedAsVerified = (() => {
+      if (!head || !verifiedTree) return false;
+      try {
+        return gitMergeExec(["rev-parse", `${head}^{tree}`], cwd) === verifiedTree
+          && gitMergeExec(["rev-parse", `${head}^1`], cwd) === preMergeHead
+          && gitLinesOrNull(["rev-parse", `${head}^2`], cwd) == null;
+      } catch { return false; }
     })();
     const stagedFiles = gitLinesOrNull(["diff", "--cached", "--name-only"], cwd);
     const unmergedFiles = gitLinesOrNull(["diff", "--name-only", "--diff-filter=U"], cwd);
-    if (stagedFiles == null || unmergedFiles == null) {
+    // The commit this merge made and recorded is on the target: that is the
+    // landing, whatever a hook did to its subject or another writer staged
+    // since (19a0a31 rollback review 4).
+    const landedExactly = !!head && !!landingCommit && head === landingCommit;
+    if (!landedExactly && (stagedFiles == null || unmergedFiles == null)) {
       return null;
     }
 
-    if (timedOutMergeCommitLanded({
+    if (landedExactly || landedAsVerified && timedOutMergeCommitLanded({
       head,
       preMergeHead,
       headSubject,
@@ -887,7 +1281,6 @@ export function createMergeWorkflowHelpers(context, {
       stagedFiles,
       unmergedFiles,
     })) {
-      cleanupSquashMessage(cwd);
       log(`Merge timeout recovered: ${branch} commit already landed at ${head}`, {
         json: {
           branch,
@@ -908,25 +1301,16 @@ export function createMergeWorkflowHelpers(context, {
       };
     }
 
-    if (unmergedFiles.length === 0 && stagedFiles.length > 0) {
-      const runtimePaths = candidateIndexRuntimePaths(cwd);
-      if (runtimePaths.length > 0) throw reservedRuntimeMergeError(runtimePaths);
+    // The branch is where it was: land again, from wherever the first try got
+    // to (`land` prepares the commit and moves the checkout only once).
+    if (land && verifiedTree && head === preMergeHead) {
       emitMergePhase(onPhase, "retry", `Retrying merge commit for ${branch}`, { branch, target: targetBranch });
-      log(`Merge timed out with staged changes; retrying squash merge commit for ${branch}`, {
-        json: {
-          branch,
-          target: targetBranch,
-          staged_count: stagedFiles.length,
-          staged_files: stagedFiles.slice(0, 50),
-          timed_out: true,
-          timeout_step: step,
-        },
+      log(`Merge timed out while committing; retrying squash merge commit for ${branch}`, {
+        json: { branch, target: targetBranch, timed_out: true, timeout_step: step },
       });
       try {
         emitMergePhase(onPhase, "commit", `Committing squash merge of ${branch}`, { branch, target: targetBranch, retry: true });
-        gitMergeExec(squashCommitArgs(subject, sharedTrunkOperationId, wiId, { branch, targetBranch, cwd, sourceHead }), cwd);
-        const mergeHash = gitMergeExec(["rev-parse", "HEAD"], cwd);
-        cleanupSquashMessage(cwd);
+        const mergeHash = land();
         log(`Merge timeout retry succeeded: ${branch} into ${targetBranch} at ${mergeHash}`, {
           json: {
             branch,
@@ -1040,10 +1424,12 @@ export function createMergeWorkflowHelpers(context, {
   }
 
   function gitMergeToTarget(branch, cwd, options = {}) {
-    if (options.worktreeLockAlreadyHeld === true) {
-      return gitMergeToTargetUnlocked(branch, cwd, options);
-    }
-    return withWorktreeLock(cwd, projectDir, () => gitMergeToTargetUnlocked(branch, cwd, options));
+    const merge = () => {
+      rememberedPaths = rememberCheckoutPaths(cwd);
+      try { return gitMergeToTargetUnlocked(branch, cwd, options); }
+      finally { rememberedPaths = null; }
+    };
+    return options.worktreeLockAlreadyHeld === true ? merge() : withWorktreeLock(cwd, projectDir, merge);
   }
 
   function gitMergeToTargetUnlocked(branch, cwd, {
@@ -1054,8 +1440,16 @@ export function createMergeWorkflowHelpers(context, {
     sharedTrunkOperationId = null,
     testWaiver = null,
     taskDeadlineMs = null,
+    expectedWork = null,
+    generationReopenEventId = undefined,
+    expectedSourceHead = undefined,
   } = {}) {
     const targetBranch = currentTargetBranch();
+    // The commit the caller asked to merge: the squash takes it, or the
+    // close-out refresh this merge made of it, and nothing later. Null is a
+    // caller that found no such branch: one made since was not asked for.
+    const askedSource = expectedSourceHead === undefined ? expectedWork?.sourceHead : expectedSourceHead;
+    const askedSourceHead = askedSource || null;
     // The gate and the close-out test end before the worker's own deadline,
     // so a thread timeout never interrupts them with the squash staged.
     const budgetEndMs = Number.isFinite(Number(taskDeadlineMs)) && Number(taskDeadlineMs) > 0
@@ -1081,6 +1475,18 @@ export function createMergeWorkflowHelpers(context, {
         },
       });
       return { ok: false, selfMerge: true, message };
+    }
+
+    // A caller that read the work item before dispatching names the work it
+    // asks to merge: its branch and generation. Work reopened or moved since
+    // is not merged, before any ref changes (73e8177 operator review F2).
+    const superseded = expectedWorkSuperseded(branch, wiId, expectedWork, targetBranch, log);
+    if (superseded) return superseded;
+    if (askedSource !== undefined) {
+      let sourceNow = null;
+      // A missing branch is reported below, as for any merge.
+      try { sourceNow = gitMergeExec(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`], cwd); } catch { sourceNow = null; }
+      if (sourceNow && sourceNow !== askedSourceHead) return sourceMovedResult(branch, askedSourceHead, sourceNow, targetBranch, log);
     }
 
     const mergeBlockers = wiId == null ? [] : listCrossWiMergeBlockers(wiId);
@@ -1112,6 +1518,9 @@ export function createMergeWorkflowHelpers(context, {
     }
 
     const initialHeads = mergeHeads(branch, targetBranch, cwd);
+    // Acceptance, the review and the conflict memo below are read for this
+    // commit, so it is the one the squash takes (a19aa6899 review D5).
+    const checkedSourceHead = askedSourceHead || initialHeads.branchHead;
     const acceptanceHold = wiId == null ? null : acceptanceMergeDeferral(wiId, { candidateCommit: initialHeads.branchHead, projectDir });
     if (acceptanceHold) {
       log(acceptanceHold.message, { json: { reason: acceptanceHold.reason, unmet_required: acceptanceHold.acceptance.unmet_required } });
@@ -1287,7 +1696,7 @@ export function createMergeWorkflowHelpers(context, {
           git: gitMergeExec, projectDir, sourceWorktree: workItemWorktreeDir(wiId),
           branch, targetBranch, wiId, jobs: mergeJobs,
         });
-        assertSubRepositoryPathsPreserved(gitMergeExec, cwd, repositories, branch);
+        assertSubRepositoryPathsPreserved(gitMergeExec, cwd, repositories, `refs/heads/${branch}`);
       }
     } catch (error) {
       const message = `Merge refused: ${error.message}`;
@@ -1302,9 +1711,20 @@ export function createMergeWorkflowHelpers(context, {
     const mainMergeJobs = mergeJobs.filter(job => !parseJobPayload(job).repository);
     // The staged squash coordinates gitlinks with the nested candidate. A
     // commit-by-commit replay cannot resolve a pointer it has not built yet.
+    const sentBackImports = wiId == null ? [] : crossWiImportsFromSentBackSources(wiId);
     const closeout = hasSubRepositoryWork ? { refreshed: false }
-      : runCloseoutRefresh({ wiId, branch, targetBranch, cwd, sourceDirty, log, deadlineMs: budgetEndMs, approval });
+      : runCloseoutRefresh({ wiId, branch, targetBranch, cwd, sourceDirty, log, deadlineMs: budgetEndMs, approval, sentBackImports,
+        expectedBranchHead: checkedSourceHead });
     if (closeout.park) return closeout.park;
+    // The refresh started from the checked commit (it refuses any other) and
+    // its result is this merge's own.
+    const allowedSourceHead = closeout.refreshed ? closeout.refreshedHead : checkedSourceHead;
+    // A branch already on the target has nothing to replay or resolve.
+    if (sentBackImports.length > 0 && !closeout.refreshed && closeout.reason !== "branch_already_on_target") {
+      return crossWiRevalidationHold({ wiId, branch, targetBranch, imports: sentBackImports, log,
+        reason: closeout.reason || "multi-repository merges have no close-out refresh",
+        heads: hasSubRepositoryWork ? initialHeads : null });
+    }
     if (wiId != null && closeout.refreshed) {
       const refreshedAcceptance = acceptanceMergeDeferral(wiId, { candidateCommit: closeout.refreshedHead, projectDir });
       if (refreshedAcceptance) return refreshedAcceptance;
@@ -1323,9 +1743,13 @@ export function createMergeWorkflowHelpers(context, {
     }
 
     let currentBranch = null;
+    // What this merge switched the checkout from, once it has.
+    let previousCheckout = null;
     let autoStash = null;
     let mergeMarkerWritten = false;
-
+    // The main commit landed but its evidence could not be recorded: the
+    // marker stays for the interrupted-merge repair.
+    let keepMergeMarker = false;
     try {
       // Pre-flight: an earlier merge interrupted mid-gate (thread timeout,
       // crash) left its squash staged and its temporary checkouts registered.
@@ -1334,9 +1758,26 @@ export function createMergeWorkflowHelpers(context, {
       // tree as dirty.
       const interrupted = recoverInterruptedSquash(cwd, { log });
       if (interrupted.action === "failed") {
-        const message = `Merge refused: could not repair the squash an interrupted merge gate left in the target worktree (${interrupted.error}); unstage it before merging ${branch}`;
+        const message = interrupted.guidance
+          ? `Merge of ${branch} refused until the target worktree is settled after an unfinished merge: ${interrupted.guidance}`
+          : `Merge refused: could not repair the squash an interrupted merge gate left in the target worktree (${interrupted.error}); unstage it before merging ${branch}`;
         log(message, { json: { branch, target: targetBranch, interrupted_merge_recovery: "failed" } });
         return { ok: false, dirty: true, message };
+      }
+      // An interrupted merge whose landing is not yet identified or recorded
+      // keeps its marker: a squash now would write over the only record of
+      // it. Retryable: the next attempt repairs it first, then merges.
+      if (interruptedMergeOutstanding(interrupted)) {
+        const pending = interrupted.marker?.branch || "an earlier merge";
+        const message = interrupted.action === "unidentified"
+          ? `Merge of ${branch} deferred: could not tell whether the interrupted merge of ${pending} landed (${interrupted.error}); it is retried first`
+          : interrupted.action === "unreadable"
+            ? `Merge of ${branch} deferred: the interrupted merge marker${interrupted.markerPath ? ` at ${interrupted.markerPath}` : ""} could not be read (${interrupted.error}); it is kept and read again first. If it stays unreadable, settle that merge and remove the marker`
+            : `Merge of ${branch} deferred: the interrupted merge of ${pending} landed at ${String(interrupted.landedCommit || "").slice(0, 12)} but recording it failed (${interrupted.settleError}); it is retried first`;
+        log(message, { json: { branch, target: targetBranch, interrupted_merge_recovery: interrupted.action,
+          pending_branch: interrupted.marker?.branch || null, pending_work_item_id: interrupted.marker?.wi_id ?? null,
+          landed_commit: interrupted.landedCommit || null, error: interrupted.settleError || interrupted.error || null } });
+        return { ok: false, deferred: true, reason: "interrupted_merge_unsettled", message, targetBranch };
       }
 
       // Pre-flight: MERGE_HEAD in the target checkout is never Posse's own
@@ -1363,7 +1804,7 @@ export function createMergeWorkflowHelpers(context, {
         log(message, { json: { branch, target: targetBranch, sequencer_in_progress: state } });
         return { ok: false, dirty: true, message };
       }
-      for (const state of ["rebase-merge", "rebase-apply", "sequencer"]) {
+      for (const state of ["rebase-merge", "rebase-apply", "sequencer", "BISECT_START"]) {
         const statePath = gitMergeExec(["rev-parse", "--git-path", state], cwd);
         if (!fs.existsSync(path.resolve(cwd, statePath))) continue;
         const message = `Merge refused: target worktree has an in-progress ${state} before merging ${branch}; finish or abort it manually`;
@@ -1412,7 +1853,7 @@ export function createMergeWorkflowHelpers(context, {
         }
       }
 
-      currentBranch = gitMergeExec(["rev-parse", "--abbrev-ref", "HEAD"], cwd);
+      currentBranch = checkedOutBranch(cwd) || "HEAD";
       const sweptInferTsconfig = sweepOrphanedInferTsconfig(cwd);
       if (sweptInferTsconfig) {
         log(`Removed orphaned SCIP infer-tsconfig placeholder before merging ${branch}`, {
@@ -1468,9 +1909,23 @@ export function createMergeWorkflowHelpers(context, {
 
       // Checkout target branch if not already on it
       if (currentBranch !== targetBranch) {
+        // Git writes over ignored files as it switches, and no snapshot holds
+        // them: asked first, and refused by Git itself if one appears since
+        // (a19aa6899 review D3).
+        const ignored = ignoredInTheWayOfSwitch(cwd, targetBranch) || [];
+        if (ignored.length > 0) {
+          const message = `Merge refused: switching the checkout from ${currentBranch} to ${targetBranch} would overwrite ignored local file(s): ${ignored.slice(0, 10).join(", ")}. Move or remove them, then retry`;
+          log(message, { json: { branch, target: targetBranch, original_branch: currentBranch, ignored_files: ignored.slice(0, 50) } });
+          return { ok: false, ignoredPathCollision: true, ignoredPaths: ignored, message };
+        }
         log(`Checking out ${targetBranch} (was on ${currentBranch})`, { json: { from: currentBranch, to: targetBranch } });
+        const previous = { branch: currentBranch === "HEAD" ? null : currentBranch, commit: gitMergeExec(["rev-parse", "HEAD"], cwd) };
+        const switchToTarget = () => {
+          gitMergeExec(["checkout", "--no-overwrite-ignore", targetBranch], cwd);
+          previousCheckout = previous;
+        };
         try {
-          gitMergeExec(["checkout", targetBranch], cwd);
+          switchToTarget();
         } catch (checkoutErr) {
           const checkoutText = String(checkoutErr?.stderr || checkoutErr?.stdout || checkoutErr?.message || "");
           const overwriteMatch = checkoutText.match(/would be overwritten/i);
@@ -1525,7 +1980,7 @@ export function createMergeWorkflowHelpers(context, {
             });
             // git names the blockers from the repository root.
             gitMergeExec(["clean", "-fd", "--", ...checkoutBlockers.map(topLiteralPathspec)], cwd);
-            gitMergeExec(["checkout", targetBranch], cwd);
+            switchToTarget();
           } else {
             throw checkoutErr;
           }
@@ -1536,16 +1991,82 @@ export function createMergeWorkflowHelpers(context, {
       const preMergeHead = (() => {
         try { return gitMergeExec(["rev-parse", "HEAD"], cwd); } catch { return null; }
       })();
+      // The work item's generation this merge is for: the one its caller
+      // asked for, checked above, or else its latest reopen. The marker and
+      // the evidence name it, so a repair after a later reopen does not take
+      // this commit for the follow-up's (d1958e7 recovery review F1), nor a
+      // reopen before the merge began for this commit's (73e8177 operator
+      // review F2).
+      const askedGeneration = expectedWork ? expectedWork.reopenEventId ?? null : generationReopenEventId;
+      const mergeGeneration = wiId == null ? {}
+        : { reopen_event_id: askedGeneration !== undefined ? askedGeneration : latestWorkItemReopen(wiId)?.id ?? null };
       log(`Squash-merging ${branch} into ${targetBranch}`, { json: { branch, target: targetBranch } });
       let mergeHash = null;
       let mergeStep = "merge";
       let mergeCreated = false;
       let acceptedSourceHead = null;
+      let landedCommit = null;
+      // The squash is built apart from the target checkout, whose index and
+      // files any other writer shares: `git merge-tree` merges the two
+      // commits (`expectedSquash`), and the nested pointers this merge lands
+      // and its handoff resolutions are put into that tree with plumbing
+      // (`squashTree`, the candidate the gate verifies and the commit
+      // publishes). A conflict nothing resolves stops the merge there
+      // (19a0a31 conflict attribution recheck). The commit hooks run and the
+      // commit is made apart too (`preparedCommit`). Only then does the
+      // checkout go from the target's tree (`targetTree`) to the squash's,
+      // where nothing at the paths that changes (`squashChanges`) is
+      // anybody else's, and the branch follows at once; a failure in
+      // between takes back that move (target-checkout-move.js).
+      let repoRoot = null;
+      let expectedSquash = null;
+      let squashTree = null;
+      let targetTree = null;
+      let squashChanges = new Map();
+      let preparedCommit = null;
+      let checkoutTouched = false;
+      let checkoutMoved = false;
+      let checkoutTimedOut = false;
+      // The commit marker with the commit it is landing (19a0a31 rollback
+      // review 4).
+      let commitMarker = null;
+      let landingCommit = null;
+      const recordLanding = (commit) => {
+        landingCommit = commit;
+        if (commitMarker) writeMergeInProgressMarker(gitMergeExec, cwd, { ...commitMarker, landing_commit: commit }, { replace: true });
+      };
       // Evidence the gate leaves for after the commit: checks merged under an
       // operator waiver or proceeding as target_unavailable (recorded on this
       // work item at the merge commit), and checks that passed (they resolve
       // earlier debt entries for the same command).
       let gateOutcome = null;
+      // What a merge took, whether or not main needed a commit for it: later
+      // cleanup deletes the branch only at that commit (a19aa6899 review D6).
+      const recordMergedWork = (mergeHash, cwd) => {
+        recordReviewedSourceMerge({ workItemId: wiId, sourceHead: acceptedSourceHead, mergeHash, cwd, git: gitMergeExec });
+        if (wiId != null && acceptedSourceHead) {
+          recordMergedSource({ workItemId: wiId, branch, reopenEventId: mergeGeneration.reopen_event_id ?? null,
+            sourceHead: acceptedSourceHead, mergeCommit: mergeHash });
+        }
+        clearDeterministicMergeFailure(wiId);
+      };
+      // Record a landed main commit's reviewed source and evidence. A failure
+      // after the commit is not a failed merge: it is reported, and the marker
+      // is kept so the repair settles it (as for a process that died there).
+      const settleLandedMerge = (mergeHash, outcome, cwd) => {
+        try {
+          recordMergedWork(mergeHash, cwd);
+          settleLandedMergeEvidence({ wiId, mergeHash, targetBranch, outcome, cwd, reopenEventId: mergeGeneration.reopen_event_id });
+          return null;
+        } catch (error) {
+          keepMergeMarker = true;
+          const reason = firstGitLine(error);
+          logEvent({ work_item_id: wiId ?? null, event_type: EVENT_TYPES.GIT_MERGE, actor_type: EVENT_ACTORS.SYSTEM,
+            message: `Merged ${branch} into ${targetBranch} at ${mergeHash}, but its evidence could not be recorded: ${reason}; the next merge or startup records it`,
+            event_json: JSON.stringify({ branch, target: targetBranch, merge_hash: mergeHash, settlement_outstanding: true, error: reason }) });
+          return reason;
+        }
+      };
 
       // The first commit in (merge base, target head] where this check last
       // passed: debt attribution starts there, so neighbours merged before
@@ -1566,9 +2087,14 @@ export function createMergeWorkflowHelpers(context, {
         return mergeBase;
       };
 
+      // Nested checkouts mounted as the candidate has them.
+      const mountCandidate = repositories.length ? (info) => mountSubRepositoryCandidates(gitMergeExec, repositories, info) : null;
+
       const runProjectedCandidateGate = (stagedRepoFiles) => {
         mergeStep = "integration_gate";
-        const candidateTree = gitMergeExec(["write-tree"], cwd);
+        // The squash's own tree, not the index as it is by now.
+        if (!squashTree) throw new Error(`No squash tree of ${branch} to verify; retry the merge`);
+        const candidateTree = squashTree;
         // `git diff` names staged files from the repository root; registered
         // test targets, declared checks and typechecks name them relative to
         // the project (`cwd`), which is all they can select.
@@ -1578,11 +2104,18 @@ export function createMergeWorkflowHelpers(context, {
           .map((file) => repoPathToProjectPath(file, projectPrefix)),
           ...repositories.filter(entry => entry.active).flatMap(entry => (entry.files || []).map(file => `${entry.path}/${file}`))])];
         const gateDeadlineMs = Math.min(Date.now() + MERGE_GATE_WALL_BUDGET_MS, budgetEndMs);
-        let candidateTests = withTemporaryMergeCandidateCheckout({ cwd, git: gitMergeExec, dependencySources: workItemDependencySources(wiId),
-            mount: repositories.length ? (info) => mountSubRepositoryCandidates(gitMergeExec, repositories, info) : null,
+        // One reading of the debt setting decides this gate: what blocks, the
+        // waiver a recovery answer can grant, and its no-progress comparison
+        // all follow the decision stamped below (stampMergeGateDecision).
+        const allowProvenDebt = allowProvenMergeDebt();
+        // What the candidate mounts in nested checkouts its tree does not
+        // record: a receipt is reused only if its run read the same.
+        const nestedInputs = repositories.length ? mountedSubRepositoryInputs(gitMergeExec, repositories) : [];
+        let candidateTests = withTemporaryMergeCandidateCheckout({ cwd, git: gitMergeExec, tree: candidateTree, dependencySources: workItemDependencySources(wiId),
+            mount: mountCandidate,
           }, (candidate) => {
             let tests = runDeclaredMergeCandidateChecks({ cwd, jobs: mainMergeJobs, git: gitMergeExec, candidate,
-                deadlineMs: gateDeadlineMs });
+                deadlineMs: gateDeadlineMs, nestedInputs, pointerPaths: repositories.filter((entry) => entry.pointer).map((entry) => entry.path) });
             if (!tests.ok && wiId != null && !hasSubRepositoryWork) {
               const workItem = getWorkItem(wiId);
               const runCurrent = (initial, timeoutMs) => {
@@ -1600,7 +2133,7 @@ export function createMergeWorkflowHelpers(context, {
               tests = {
                 ...tests,
                 results: tests.results.map((result) => {
-                  if (result.ok || result.source === "indexed_test") return result;
+                  if (result.ok || result.source === "indexed_test" || result.advisory === true) return result;
                   const debt = result.status === "unavailable"
                     ? classifyUnavailableMergeCheck({
                       candidateResult: result,
@@ -1628,21 +2161,42 @@ export function createMergeWorkflowHelpers(context, {
                   return { ...result, target_debt_classification: debt };
                 }),
               };
-              const allowProvenDebt = getSetting(SETTING_KEYS.MERGE_TARGET_DEBT_AUTO_PROCEED) !== "false";
-              tests.ok = allowProvenDebt && tests.results.every((result) => result.ok
-                || MERGE_TARGET_PROCEEDING_OUTCOMES.includes(result.target_debt_classification?.outcome));
+              // A check that could not run proceeds unverified unless the target
+              // ran it: then this change is what made it unrunnable.
+              tests.ok = tests.results.every((result) => !mergeCheckBlocks(result, { allowProvenDebt }));
               const outcomes = tests.results.filter((result) => !result.ok)
                 .map((result) => result.target_debt_classification?.outcome || MERGE_TARGET_COMPARISON_OUTCOMES.UNVERIFIED);
               tests.summary = `${tests.summary}; target comparison: ${outcomes.join(", ")}`;
             }
             return tests;
           });
+        // Each nested repository's gate already ran its own checks on its own
+        // candidate (prepareSubRepositorySquashes) and nothing there blocked.
+        // They are evidence of this merge too: recorded with the main results,
+        // never run again and never compared with the main target.
+        const nestedResults = repositories.flatMap((entry) => (entry.active && Array.isArray(entry.gateResults) ? entry.gateResults : []));
+        if (nestedResults.length > 0) {
+          const count = (status) => nestedResults.filter((result) => result.status === status).length;
+          const nested = { passed: count("passed"), failed: count("failed"), unavailable: count("unavailable"), timed_out: count("timed_out") };
+          candidateTests = {
+            ...candidateTests,
+            results: [...candidateTests.results, ...nestedResults],
+            matched: (candidateTests.matched || 0) + nestedResults.length,
+            passed: (candidateTests.passed || 0) + nested.passed,
+            failed: (candidateTests.failed || 0) + nested.failed,
+            unavailable: (candidateTests.unavailable || 0) + nested.unavailable,
+            timed_out: (candidateTests.timed_out || 0) + nested.timed_out,
+            summary: `${candidateTests.summary}; sub-repository checks: ${nested.passed} passed, ${nested.failed} failed, ${nested.unavailable} unavailable${nested.timed_out ? `, ${nested.timed_out} timed out` : ""}`,
+          };
+        }
         // Registered tests are one source of evidence; the jobs' own focused
         // receipts on the branch head are another. Report both, so an empty
         // registry never reads as "nothing was tested".
-        const branchHead = mergeHeads(branch, targetBranch, cwd).branchHead;
+        // All of it is about the commit the squash takes, wherever the branch
+        // is by now (a19aa6899 review D5).
+        const branchHead = acceptedSourceHead;
         // Defensive: the pre-refresh check and the rebind already settled
-        // this; a branch moved underneath the merge still fails closed.
+        // this; a review answered meanwhile for another commit fails closed.
         const reviewState = wiId == null ? null : currentMergeVerificationApproval(wiId);
         if (reviewState && reviewState.reviewed_branch_head !== branchHead) {
           const error = new Error(`Merge review gate #${reviewState.gate_job_id} covered a different branch commit; review the current branch before merging`);
@@ -1652,7 +2206,8 @@ export function createMergeWorkflowHelpers(context, {
         }
         let focusedChecks = [];
         try { focusedChecks = postChangeReceiptsAtCommit(wiId, branchHead); } catch { focusedChecks = []; }
-        candidateTests = { ...candidateTests, candidate_tree: candidateTree, target_head: preMergeHead };
+        candidateTests = { ...candidateTests, candidate_tree: candidateTree, target_head: preMergeHead,
+          sub_repositories: nestedInputs };
         for (const result of candidateTests.results) {
           const debt = result.target_debt_classification;
           if (!MERGE_TARGET_DEBT_OUTCOMES.includes(debt?.outcome)) continue;
@@ -1682,8 +2237,13 @@ export function createMergeWorkflowHelpers(context, {
             event_json: JSON.stringify(record) });
         }
         const debtWaiver = wiId == null ? null : mergeVerificationDebtWaiver(wiId, branchHead);
-        const reviewDebtWaived = mergeVerificationDebtWaiverCovers(debtWaiver, candidateTests);
-        const waived = mergeTestWaiverCovers(testWaiver, candidateTests) || reviewDebtWaived;
+        candidateTests = stampMergeGateDecision(candidateTests, { allowProvenDebt });
+        const blocking = candidateTests.results.filter((result) => result.blocking);
+        const operatorWaived = mergeTestWaiverCovers(testWaiver, candidateTests);
+        // A waiver only matters when something blocks; advisory results are
+        // recorded as they are, never as waived.
+        const reviewDebtWaived = blocking.length > 0 && mergeVerificationDebtWaiverCovers(debtWaiver, candidateTests);
+        const waived = blocking.length > 0 && (operatorWaived || reviewDebtWaived);
         const focusedSummary = focusedChecks.length === 0
           ? "no focused check ran on the branch head"
           : `focused checks on the branch head: ${focusedChecks.slice(0, 4).map((check) => `${check.command || "check"} ${check.status}`).join("; ")}`;
@@ -1706,11 +2266,18 @@ export function createMergeWorkflowHelpers(context, {
             passed: candidateTests.passed,
             failed: candidateTests.failed,
             unavailable: candidateTests.unavailable,
-            tests: candidateTests.results.slice(0, MERGE_GATE_STORED_RESULTS).map((result) => ({
+            timed_out: candidateTests.timed_out || 0,
+            blocking: blocking.length,
+            // The same selection the stored evidence keeps: blockers first.
+            tests: orderedMergeGateResults(candidateTests).slice(0, MERGE_GATE_STORED_RESULTS).map((result) => ({
               test_id: result.test?.id || null,
               name: result.test?.name || null,
               ok: result.ok === true,
               status: result.status || null,
+              blocking: result.blocking === true,
+              failure_kind: result.failure_kind || null,
+              signal: result.signal || null,
+              repository: result.repository || null,
               note: result.note == null ? null : mergeGateOutputTail(result.note),
               run_id: result.run_id || null,
               failure: result.failure?.message == null ? null : mergeGateOutputTail(result.failure.message),
@@ -1719,7 +2286,7 @@ export function createMergeWorkflowHelpers(context, {
           }),
         });
         if (!candidateTests.ok && !waived) {
-          const firstFailure = candidateTests.results.find((result) => !result.ok);
+          const firstFailure = blocking[0] || candidateTests.results.find((result) => !result.ok);
           const debt = firstFailure?.target_debt_classification;
           const gateError = new Error(
             `Projected merge candidate ${firstFailure?.status === "unavailable" ? "has an unverified required check" : "failed test"} ${firstFailure?.test?.name || firstFailure?.test?.id || "unknown"} on ${targetBranch}`
@@ -1731,93 +2298,247 @@ export function createMergeWorkflowHelpers(context, {
           gateError.integrationGate = boundMergeGateEvidence(candidateTests);
           throw gateError;
         }
-        const failing = candidateTests.results.filter((result) => !result.ok);
-        gateOutcome = {
+        gateOutcome = mergeGateOutcomeFromResults(candidateTests.results, {
           tree: candidateTests.candidate_tree,
-          // Failures merged under an operator or review waiver that are not
-          // proven debt of another work item: this merge introduces them.
-          waived: waived
-            ? failing.filter((result) => !MERGE_TARGET_DEBT_OUTCOMES.includes(result.target_debt_classification?.outcome))
-            : [],
-          waivedByGate: waived ? (mergeTestWaiverCovers(testWaiver, candidateTests) ? testWaiver?.gate_job_id : debtWaiver?.gate_job_id) ?? null : null,
-          // Unavailable on the target too: merged, but nothing verified it.
-          unavailable: waived ? [] : failing.filter((result) => result.target_debt_classification?.outcome
-            === MERGE_TARGET_COMPARISON_OUTCOMES.TARGET_UNAVAILABLE),
-          passed: candidateTests.results.filter((result) => result.ok === true),
-        };
+          allowProvenDebt,
+          waived,
+          waivedByGate: operatorWaived ? testWaiver?.gate_job_id : debtWaiver?.gate_job_id,
+        });
+        // The library revisions the main checks ran with. A settlement records
+        // a main pass at these: what this gate is evidence of, not an earlier
+        // attempt's (7f7a234 review F1).
+        gateOutcome.mounted = repositories.filter((entry) => entry.active && /^[0-9a-f]{40}$/iu.test(String(entry.commit || "")))
+          .map((entry) => ({ path: entry.path, commit: entry.commit }));
         return candidateTests;
+      };
+
+      // Nothing at a path the squash changes is anybody else's: not staged,
+      // even as the squash has it, not edited or deleted, and no file,
+      // ignored or not, where it writes one (19a0a31 isolated squash review
+      // 1 and 2). What the checkout then takes is this merge's alone.
+      const assertCheckoutFree = () => {
+        const found = checkoutCollisions(gitMergeExec, cwd, { from: targetTree, changes: squashChanges });
+        if (found.staged.length > 0) throw targetStagedMergeError(branch, targetBranch, found.staged, { during: true });
+        if (found.edited.length > 0) throw targetEditedMergeError(branch, targetBranch, found.edited);
+        if (found.ignored.length > 0) throw ignoredPathCollisionMergeError(found.ignored);
+        if (found.untracked.length > 0) throw untrackedPathMergeError(found.untracked);
+      };
+
+      // The target is where the merge began, and nobody has begun a Git
+      // operation in its checkout since: an unfinished merge there records
+      // that commit as its parent (a19aa6899 review D9).
+      const assertTargetReady = () => {
+        const operation = operationUnfinishedIn(cwd);
+        if (operation) throw targetBusyMergeError(branch, targetBranch, operation);
+        assertBranchInPlace(gitMergeExec, cwd, targetBranch, preMergeHead);
+      };
+
+      // The squash commit, hooks passed, with the target checkout and branch
+      // as they were. What lands is the tree the gate verified, on the head
+      // the merge began from (19a0a31 review P1). The marker first records
+      // what landing means: the commit can land and its process die while a
+      // slow post-commit hook runs, and the next repair then recognizes this
+      // exact commit and records the gate's evidence from it.
+      const prepareLanding = () => {
+        if (preparedCommit) return;
+        const verifiedTree = gateOutcome?.tree || null;
+        if (!verifiedTree) throw new Error(`No verified candidate tree to commit for ${branch}; retry the merge`);
+        commitMarker = {
+          branch,
+          target: targetBranch,
+          pre_merge_head: preMergeHead,
+          wi_id: wiId,
+          ...mergeGeneration,
+          subject: expectedSquashSubject(branch, targetBranch),
+          phase: "commit",
+          source_head: acceptedSourceHead,
+          target_tree: targetTree,
+          candidate_tree: verifiedTree,
+          gate_outcome: compactMergeGateOutcome(gateOutcome),
+        };
+        writeMergeInProgressMarker(gitMergeExec, cwd, commitMarker, { replace: true });
+        mergeMarkerWritten = true;
+        mergeStep = "commit";
+        preparedCommit = prepareSquashCommit({ cwd, targetBranch, tree: verifiedTree, parent: preMergeHead,
+          args: squashCommitArgs(expectedSquashSubject(branch, targetBranch), sharedTrunkOperationId, wiId, { branch, targetBranch, cwd, sourceHead: acceptedSourceHead }),
+          dependencySources: workItemDependencySources(wiId), mount: mountCandidate });
+      };
+
+      // Every squash lands here, a timed-out one's retry too: the marker
+      // names the commit, the checkout takes its tree, and the branch moves
+      // to it, with nothing slow in between.
+      const landSquash = () => {
+        prepareLanding();
+        mergeStep = "commit";
+        recordLanding(preparedCommit.commit);
+        assertTargetReady();
+        if (!checkoutMoved) {
+          assertCheckoutFree();
+          mergeStep = "checkout";
+          checkoutTouched = true;
+          try {
+            moveCheckout(gitMergeExec, cwd, targetTree, squashTree);
+          } catch (error) {
+            checkoutTimedOut = isGitTimeoutError(error);
+            throw error;
+          }
+          checkoutMoved = true;
+          mergeStep = "commit";
+        }
+        advanceBranch(gitMergeExec, cwd, { branch: targetBranch, commit: preparedCommit.commit, parent: preMergeHead,
+          message: `commit: ${preparedCommit.subject}` });
+        landedCommit = preparedCommit.commit;
+        mergeCreated = true;
+        mergeStep = "postcommit";
+        releaseMovedCheckout();
+        runPostCommitHook(cwd, log, branch, targetBranch);
+        return landedCommit;
+      };
+
+      // The checkout switched to another branch in the instant it took the
+      // squash, which has landed on its own: that branch does not keep it.
+      const releaseMovedCheckout = () => {
+        let headRef = null;
+        try { headRef = gitMergeExec(["symbolic-ref", "-q", "HEAD"], cwd); } catch { headRef = null; }
+        if (headRef === `refs/heads/${targetBranch}`) return;
+        let problem = null;
+        try {
+          const taken = takeBackUnfinishedMove(gitMergeExec, cwd, { from: targetTree, to: squashTree });
+          if (taken.state === "blocked") problem = taken.reason;
+        } catch (error) { problem = firstGitLine(error); }
+        if (!problem) return;
+        keepMergeMarker = true;
+        log(`Merged ${branch} into ${targetBranch}, but the checkout left ${targetBranch} meanwhile: ${problem}`, { json: { branch, target: targetBranch, error: problem } });
+      };
+
+      // The candidate: merge-tree's tree with the nested pointers this merge
+      // lands and the handoff resolutions of its conflicts in place, built
+      // and checked from tree objects alone (19a0a31 conflict attribution
+      // recheck 1-3). A conflict left unresolved stops the merge with the
+      // target checkout untouched.
+      const buildSquashTree = () => {
+        const entries = new Map();
+        const pointers = repositories.filter((entry) => entry.active && entry.pointer);
+        if (pointers.length > 0) {
+          const merged = literalTreeEntries(repoRoot, expectedSquash.tree, pointers.map((entry) => entry.relative));
+          for (const entry of pointers) {
+            // Merge-tree left a gitlink there, every stage of it if conflicted.
+            const stages = expectedSquash.conflicts.get(entry.relative);
+            const found = stages ? Object.values(stages) : [merged.get(entry.relative)];
+            if (found.length === 0 || found.some((value) => !String(value || "").startsWith("160000 "))) {
+              throw new Error(`Main merge would replace the gitlink at ${entry.path}`);
+            }
+            entries.set(entry.relative, `160000 ${entry.commit}`);
+          }
+        }
+        let unresolved = expectedSquash.conflicted.filter((file) => !entries.has(file));
+        if (!expectedSquash.clean && expectedSquash.conflicted.length === 0) throw squashConflictError(branch, targetBranch, expectedSquash, []);
+        if (unresolved.length > 0) {
+          let resolution = null;
+          let transient = false;
+          if (hasSubRepositoryWork || !sentBackImports.length) {
+            try {
+              resolution = resolveHandoffMergeConflicts({ exec: gitMergeExec, cwd, head: preMergeHead, source: acceptedSourceHead,
+                conflicts: new Map(unresolved.map((file) => [file, expectedSquash.conflicts.get(file)])) });
+              transient = resolution.transient === true;
+            } catch (error) {
+              transient = true;
+              log(`Handoff conflict auto-resolution failed: ${firstGitLine(error)}`, {
+                json: { branch, target: targetBranch, error: firstGitLine(error) },
+              });
+            }
+          }
+          if (resolution?.resolved) {
+            log(`Auto-resolved ${resolution.files.length} handoff-duplication conflict(s) for ${branch}`, {
+              json: { branch, target: targetBranch, auto_resolved_handoff_files: resolution.files.slice(0, 50) },
+            });
+            for (const [file, entry] of resolution.entries) entries.set(file, entry);
+            unresolved = unresolved.filter((file) => !entries.has(file));
+          } else if (resolution?.reason && resolution.reason !== "no_conflicted_files") {
+            log(`Handoff conflict auto-resolution declined: ${resolution.reason}`, {
+              json: { branch, target: targetBranch, reason: resolution.reason },
+            });
+          }
+          if (unresolved.length > 0) throw squashConflictError(branch, targetBranch, expectedSquash, unresolved, { transient });
+        }
+        if (entries.size === 0) return expectedSquash.tree;
+        const tree = treeWithEntries(repoRoot, expectedSquash.tree, entries);
+        // It differs from merge-tree's tree at exactly those paths, each at
+        // exactly its entry: a resolved conflict never reaches the commit
+        // holding anything else (19a0a31 conflict attribution recheck 2).
+        const differing = [...treeChanges(gitMergeExec, cwd, expectedSquash.tree, tree).keys()];
+        const placed = literalTreeEntries(repoRoot, tree, [...entries.keys()]);
+        const wrong = [...differing.filter((file) => !entries.has(file)),
+          ...[...entries].filter(([file, entry]) => placed.get(file) !== entry).map(([file]) => file)];
+        if (wrong.length > 0) throw new Error(`The squash tree of ${branch} did not come out as built at ${wrong.slice(0, 5).join(", ")}; nothing was merged`);
+        return tree;
       };
 
       // Execute the squash + (optional) commit sequence and return the new
       // HEAD. Extracted so the untracked-overwrite recovery path can re-run
       // the same body after snapshotting and cleaning blockers.
       const attemptSquashMerge = (label = "merge") => {
-        acceptedSourceHead = gitMergeExec(["rev-parse", branch], cwd);
+        expectedSquash = null;
+        squashTree = null;
+        squashChanges = new Map();
+        preparedCommit = null;
+        // The local branch, never a tag or remote ref of the same name.
+        acceptedSourceHead = gitMergeExec(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`], cwd);
+        if (acceptedSourceHead !== allowedSourceHead) {
+          mergeStep = "source-identity";
+          throw sourceMovedMergeError(branch, allowedSourceHead, acceptedSourceHead);
+        }
         mergeStep = "runtime-path-preflight";
         const branchPaths = String(gitMergeExec([
           "-c", "core.quotePath=false", "ls-tree", "-rz", "--name-only", acceptedSourceHead,
         ], cwd, { trim: false }) || "").split("\0").filter(Boolean);
         const branchRuntimePaths = filterPosseRuntimePaths(branchPaths);
         if (branchRuntimePaths.length > 0) throw reservedRuntimeMergeError(branchRuntimePaths);
-        mergeStep = "ignored-path-preflight";
-        const ignoredCollisions = ignoredLocalFilesInMergePath(gitMergeExec, cwd, acceptedSourceHead);
-        if (ignoredCollisions.length > 0) throw ignoredPathCollisionMergeError(ignoredCollisions);
 
         mergeStep = "merge";
+        repoRoot = gitWorktreeRoot(gitMergeExec, cwd);
+        targetTree = gitMergeExec(["rev-parse", `${preMergeHead}^{tree}`], cwd);
+        assertBranchInPlace(gitMergeExec, cwd, targetBranch, preMergeHead);
         emitMergePhase(onPhase, "merge", `${label === "merge" ? "Merging" : "Retrying merge of"} ${branch} into ${targetBranch}`, { branch, target: targetBranch });
         writeMergeInProgressMarker(gitMergeExec, cwd, {
           branch,
           target: targetBranch,
           pre_merge_head: preMergeHead,
           wi_id: wiId,
+          ...mergeGeneration,
           subject: expectedSquashSubject(branch, targetBranch),
-        });
+          target_tree: targetTree,
+        }, { replace: mergeMarkerWritten });
         mergeMarkerWritten = true;
+        // The squash starts from the target commit exactly.
+        mergeStep = "target-index";
+        if (gitMergeExec(["write-tree"], cwd) !== targetTree) {
+          throw targetStagedMergeError(branch, targetBranch, gitNameList(gitMergeExec, cwd, ["diff", "--cached", "--name-only", "--no-renames", preMergeHead]));
+        }
+        mergeStep = "expected-squash";
+        expectedSquash = expectedSquashOf(repoRoot, preMergeHead, acceptedSourceHead);
+        mergeStep = "merge";
         if (hasSubRepositoryWork) {
           mergeStep = "sub_repository_gate";
           prepareSubRepositorySquashes({ git: gitMergeExec, entries: repositories, branch,
             jobs: mergeJobs, wiId, deadlineMs: Math.min(budgetEndMs, Date.now() + MERGE_GATE_WALL_BUDGET_MS),
             run: runCloseoutTestCommand,
-            checkCollisions: (primary, head) => {
-              const paths = ignoredLocalFilesInMergePath(gitMergeExec, primary, head);
-              if (paths.length) throw ignoredPathCollisionMergeError(paths);
-            },
+            checkCollisions: assertNoIgnoredFilesInTheWay,
           });
           mergeStep = "merge";
         }
-        try {
-          gitMergeExec(["merge", "--squash", acceptedSourceHead], cwd);
-        } catch (error) {
-          if (!hasSubRepositoryWork || isGitTimeoutError(error)) throw error;
-          const conflicts = gitNameList(gitMergeExec, cwd, ["diff", "--name-only", "--diff-filter=U"]);
-          if (!conflicts.length) throw error;
-          stageSubRepositoryPointers(gitMergeExec, cwd, repositories);
-          const remaining = gitNameList(gitMergeExec, cwd, ["diff", "--name-only", "--diff-filter=U"]);
-          if (remaining.length) {
-            const resolution = resolveHandoffSquashConflicts({ exec: gitMergeExec, cwd, branch });
-            if (!resolution?.resolved) throw error;
-            log(`Auto-resolved ${resolution.files.length} handoff-duplication conflict(s) for ${branch}`, {
-              json: { branch, target: targetBranch, auto_resolved_handoff_files: resolution.files.slice(0, 50) },
-            });
-          }
-        }
-        stageSubRepositoryPointers(gitMergeExec, cwd, repositories);
-        assertSubRepositoryPathsPreserved(gitMergeExec, cwd, repositories);
-        mergeStep = "diff";
-        const staged = gitMergeExec(["-c", "core.quotePath=false", "diff", "--cached", "--name-only"], cwd);
-        const stagedFiles = staged.split("\n").map((line) => line.trim()).filter(Boolean);
-        const candidateRuntimePaths = candidateIndexRuntimePaths(cwd);
+        squashTree = buildSquashTree();
+        assertSubRepositoryPathsPreserved(gitMergeExec, cwd, repositories, squashTree);
+        squashChanges = treeChanges(gitMergeExec, cwd, targetTree, squashTree);
+        const stagedFiles = [...squashChanges.keys()];
+        const candidateRuntimePaths = candidateRuntimePathsOf(cwd, squashTree);
         if (candidateRuntimePaths.length > 0) throw reservedRuntimeMergeError(candidateRuntimePaths);
-        if (stagedFiles.length > 0 || hasSubRepositoryWork) runProjectedCandidateGate(stagedFiles);
-        if (hasSubRepositoryWork) {
-          mergeStep = "sub_repository_land";
-          if (gitMergeExec(["rev-parse", "HEAD"], cwd) !== preMergeHead
-            || gitMergeExec(["rev-parse", branch], cwd) !== acceptedSourceHead
-            || gitMergeExec(["write-tree"], cwd) !== gateOutcome?.tree) {
-            throw new Error("The main merge candidate moved during verification; retry the merge");
-          }
-          landSubRepositorySquashes({ git: gitMergeExec, entries: repositories, branch, wiId, withWorktreeLock });
+        // Whether the checkout can take it, asked before the gate runs.
+        if (stagedFiles.length > 0) {
+          assertCheckoutFree();
+          moveCheckout(gitMergeExec, cwd, targetTree, squashTree, { dryRun: true });
         }
+        if (stagedFiles.length > 0 || hasSubRepositoryWork) runProjectedCandidateGate(stagedFiles);
         if (stagedFiles.length > 0) {
           log(`Creating squash merge commit for ${branch} into ${targetBranch}`, {
             json: {
@@ -1828,34 +2549,45 @@ export function createMergeWorkflowHelpers(context, {
             },
           });
           emitMergePhase(onPhase, "commit", `Committing squash merge of ${branch}`, { branch, target: targetBranch });
-          mergeStep = "commit";
-          gitMergeExec(squashCommitArgs(expectedSquashSubject(branch, targetBranch), sharedTrunkOperationId, wiId, { branch, targetBranch, cwd, sourceHead: acceptedSourceHead }), cwd);
-          mergeCreated = true;
-          mergeStep = "postcommit";
-        } else {
-          log(`No staged changes after squash merge of ${branch}; branch likely already integrated`, {
-            json: { branch, target: targetBranch },
-          });
-          cleanupSquashMessage(cwd);
+          // Before anything lands, here or in a nested repository.
+          prepareLanding();
         }
-        return gitMergeExec(["rev-parse", "HEAD"], cwd);
+        if (hasSubRepositoryWork) {
+          mergeStep = "sub_repository_land";
+          assertTargetReady();
+          if (gitMergeExec(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`], cwd) !== acceptedSourceHead
+            || (stagedFiles.length === 0 && gitMergeExec(["write-tree"], cwd) !== gateOutcome?.tree)) {
+            throw new Error("The main merge candidate moved during verification; retry the merge");
+          }
+          if (stagedFiles.length > 0) assertCheckoutFree();
+          // No main commit: the main checks' outcome travels with the
+          // nested landings, the only commits this merge makes.
+          landSubRepositorySquashes({ git: gitMergeExec, entries: repositories, branch, wiId, withWorktreeLock,
+            checkCollisions: assertNoIgnoredFilesInTheWay,
+            mainEvidence: gateOutcome ? compactMergeGateOutcome(gateOutcome) : null, mainCommitPending: stagedFiles.length > 0 });
+        }
+        if (stagedFiles.length > 0) return landSquash();
+        log(`No staged changes after squash merge of ${branch}; branch likely already integrated`, {
+          json: { branch, target: targetBranch },
+        });
+        // True of the commit it was worked out on, and of no other: a target
+        // that moved meanwhile may not hold the work (a19aa6899 review D4).
+        assertBranchInPlace(gitMergeExec, cwd, targetBranch, preMergeHead);
+        return preMergeHead;
       };
 
       try {
         mergeHash = attemptSquashMerge();
       } catch (mergeErr) {
         let finalMergeErr = mergeErr;
-        let resolverTransientFailure = false;
-        // `git merge --squash` can fail BEFORE touching the index when an
-        // untracked file would be overwritten. The pre-checkout snapshot
-        // path doesn't catch this because no checkout occurred (we were
-        // already on targetBranch). Mirror that recovery here: snapshot
-        // the blockers, clean the named paths only, and retry once.
-        const mergeErrText = String(mergeErr?.stderr || mergeErr?.stdout || mergeErr?.message || "");
-        const untrackedBlocked = mergeStep === "merge"
-          && /untracked working tree files would be overwritten by merge/i.test(mergeErrText);
+        // The squash is refused, changing nothing, when an untracked file is
+        // in the way (asked before the gate). The pre-checkout snapshot path
+        // doesn't catch this because no checkout occurred (we were already on
+        // targetBranch). Mirror that recovery here: snapshot the blockers,
+        // clean the named paths only, and retry once.
+        const untrackedBlocked = mergeStep === "merge" && Array.isArray(mergeErr?.untrackedBlockers);
         if (untrackedBlocked) {
-          const blockers = parseOverwritePaths(mergeErr);
+          const blockers = mergeErr.untrackedBlockers;
           if (blockers.length > 0) {
             let snapshotRef = null;
             try {
@@ -1895,63 +2627,6 @@ export function createMergeWorkflowHelpers(context, {
           }
         }
 
-        // Cross-WI handoff duplication: a dependent branch carries a
-        // pipeline-authored copy of a source WI's edits; after the source
-        // squash-merges, the dependent's squash merge conflicts even though
-        // the branch side is a pure addition. That shape is precisely
-        // recognizable and safe to resolve by union — try it before
-        // aborting. Any gate failure falls through to the normal abort,
-        // which cleans the partially conflicted index.
-        if (mergeHash == null && mergeStep === "merge" && !hasSubRepositoryWork && !isGitTimeoutError(finalMergeErr)) {
-          // Only a throw from the resolver itself is environmental; failures
-          // in the post-resolution gate/commit/rev-parse below are
-          // content-determined and must not suppress the deterministic-conflict
-          // memo.
-          let resolution = null;
-          try {
-            resolution = resolveHandoffSquashConflicts({ exec: gitMergeExec, cwd, branch });
-            resolverTransientFailure = resolution.transient === true;
-          } catch (resolveErr) {
-            resolverTransientFailure = true;
-            log(`Handoff conflict auto-resolution failed: ${firstGitLine(resolveErr)}`, {
-              json: { branch, target: targetBranch, error: firstGitLine(resolveErr) },
-            });
-          }
-          try {
-            if (resolution?.resolved) {
-              log(`Auto-resolved ${resolution.files.length} handoff-duplication conflict(s) for ${branch}`, {
-                json: {
-                  branch,
-                  target: targetBranch,
-                  auto_resolved_handoff_files: resolution.files.slice(0, 50),
-                },
-              });
-              const staged = gitMergeExec(["-c", "core.quotePath=false", "diff", "--cached", "--name-only"], cwd);
-              const stagedFiles = staged.split("\n").map((line) => line.trim()).filter(Boolean);
-              const candidateRuntimePaths = candidateIndexRuntimePaths(cwd);
-              if (candidateRuntimePaths.length > 0) throw reservedRuntimeMergeError(candidateRuntimePaths);
-              if (stagedFiles.length > 0) runProjectedCandidateGate(stagedFiles);
-              emitMergePhase(onPhase, "commit", `Committing squash merge of ${branch}`, { branch, target: targetBranch });
-              mergeStep = "commit";
-              gitMergeExec(squashCommitArgs(expectedSquashSubject(branch, targetBranch), sharedTrunkOperationId, wiId, { branch, targetBranch, cwd, sourceHead: acceptedSourceHead }), cwd);
-              mergeCreated = true;
-              mergeStep = "postcommit";
-              mergeHash = gitMergeExec(["rev-parse", "HEAD"], cwd);
-            } else if (resolution?.reason && resolution.reason !== "no_conflicted_files") {
-              log(`Handoff conflict auto-resolution declined: ${resolution.reason}`, {
-                json: { branch, target: targetBranch, reason: resolution.reason },
-              });
-            }
-          } catch (commitErr) {
-            finalMergeErr = commitErr;
-            if (commitErr?.code !== "POSSE_MERGE_CANDIDATE_TEST_FAILED") {
-              log(`Handoff conflict auto-resolution failed post-resolution: ${firstGitLine(commitErr)}`, {
-                json: { branch, target: targetBranch, error: firstGitLine(commitErr) },
-              });
-            }
-          }
-        }
-
         if (mergeHash != null) {
           // Recovery succeeded — drop into the post-merge success block.
         } else {
@@ -1961,28 +2636,33 @@ export function createMergeWorkflowHelpers(context, {
         const conflictError = mergeConflictSummary(finalMergeErr);
         const error = conflictError || firstGitLine(finalMergeErr);
         const timedOut = isGitTimeoutError(finalMergeErr);
-        let unmergedFiles = [];
-        try {
-          unmergedFiles = gitMergeExec(["diff", "--name-only", "--diff-filter=U"], cwd)
-            .split("\n").map((line) => line.trim()).filter(Boolean);
-        } catch { /* the merge error remains authoritative */ }
-        const hasUnmergedFiles = unmergedFiles.length > 0;
+        // The squash's conflicts as merge-tree reported them, never the
+        // shared index (where another writer's merge may be under way).
+        const squashConflicts = Array.isArray(finalMergeErr?.conflictFiles) ? finalMergeErr.conflictFiles : [];
+        const resolverTransientFailure = finalMergeErr?.resolverTransient === true;
         const subRepositoryConflict = finalMergeErr?.subRepositoryConflict || null;
+        // Only a conflict one of those merges reported: a hook's output that
+        // says CONFLICT is its own refusal.
         const deterministicConflict = !timedOut
           && !resolverTransientFailure
-          && (!!conflictError || hasUnmergedFiles || !!subRepositoryConflict);
+          && (Array.isArray(finalMergeErr?.conflictFiles) || !!subRepositoryConflict);
         if (timedOut) {
           const recovered = recoverTimedOutMerge(branch, cwd, log, onPhase, {
             step: mergeStep,
             targetBranch,
             preMergeHead,
-            sharedTrunkOperationId,
-            wiId,
-            sourceHead: acceptedSourceHead,
+            verifiedTree: gateOutcome?.tree || null,
+            landingCommit,
+            // Not with nothing to commit, or nested repositories still to land.
+            land: squashChanges.size > 0 && repositories.every((entry) => !entry.active || entry.landed) ? landSquash : null,
           });
           if (recovered?.ok) {
-            recordReviewedSourceMerge({ workItemId: wiId, sourceHead: acceptedSourceHead, mergeHash: recovered.mergeHash, cwd, git: gitMergeExec });
-            recordMergeGateOutcome({ wiId, mergeHash: recovered.mergeHash, targetBranch, outcome: gateOutcome });
+            recovered.sourceHead = acceptedSourceHead;
+            const outstanding = settleLandedMerge(recovered.mergeHash, gateOutcome, cwd);
+            if (outstanding) {
+              Object.assign(recovered, { settlementOutstanding: true,
+                message: `${recovered.message}; its evidence is not recorded yet (${outstanding}): the next merge or startup records it` });
+            }
             if (!suppressPostMergeEffects) {
               emitAtlasMainAdvancedAfterMerge({
                 wiId,
@@ -2008,21 +2688,70 @@ export function createMergeWorkflowHelpers(context, {
             timeout_ms: timedOut ? GIT_MERGE_TIMEOUT_MS : null,
           },
         });
-        // Abort the failed merge so the tree is clean — fall back to reset --merge
-        try { gitMergeExec(["merge", "--abort"], cwd); } catch {
-          try { gitMergeExec(["reset", "--merge"], cwd); } catch { /* last resort */ }
+        // Undo what this attempt did, and only that. Everything but the last
+        // step happened apart from the target checkout. Once that touched it,
+        // what it left is taken back, whatever branch the checkout is on now:
+        // the whole move where nothing has changed since, or the files a
+        // failed one had written (19a0a31 isolated squash review 3 and 4).
+        // Otherwise the checkout stays as it is, and the marker with it, for
+        // the next repair. A move that timed out may not have stopped yet.
+        let checkoutProblem = null;
+        if (checkoutTouched && !mergeCreated) {
+          try {
+            if (checkoutTimedOut) throw new Error(`the ${targetBranch} checkout may hold part of the merge, which was cut short; the next merge or startup takes it back`);
+            const taken = takeBackUnfinishedMove(gitMergeExec, cwd, { from: targetTree, to: squashTree }, {
+              snapshot: () => snapshotTargetCheckout(cwd, { reason: "interrupted-merge-gate", branchName: targetBranch, wiId,
+                onMsg: (msg) => log(msg, { json: { branch, target: targetBranch } }) }),
+            });
+            if (taken.state === "blocked") throw new Error(taken.reason);
+            if (taken.snapshotRef) {
+              log(`Took back ${taken.paths.length} file(s) an unfinished merge of ${branch} had written; preserved at ${snapshotLabel(taken.snapshotRef)}`, {
+                json: { branch, target: targetBranch, files: taken.paths.slice(0, 50), snapshot_ref: snapshotLabel(taken.snapshotRef) },
+              });
+            }
+          } catch (undoError) {
+            keepMergeMarker = true;
+            checkoutProblem = firstGitLine(undoError);
+            log(`Could not take back the squash of ${branch} from the ${targetBranch} checkout: ${checkoutProblem}`, {
+              json: { branch, target: targetBranch, error: checkoutProblem },
+            });
+          }
         }
-        // Restore original branch if we switched
-        if (currentBranch !== targetBranch) {
-          try { gitMergeExec(["checkout", currentBranch], cwd); } catch { /* keep original merge error */ }
+        // Another writer may have moved the branch under this checkout, which
+        // is then behind it however little this merge did. Startup would
+        // commit that as a change of the operator's, undoing the other
+        // writer's commit: the marker stays until it is settled (19a0a31
+        // expanded review C9).
+        if (mergeMarkerWritten && targetTree && !mergeCreated && !checkoutProblem) {
+          try {
+            const behind = pathsBehindHead(gitMergeExec, cwd, checkoutTouched ? [targetTree, squashTree] : [targetTree]);
+            if (behind.length > 0) checkoutProblem = behindHeadGuidance(behind);
+          } catch (inspectError) {
+            checkoutProblem = `could not compare the ${targetBranch} checkout with its commit: ${firstGitLine(inspectError)}`;
+          }
+          if (checkoutProblem) {
+            keepMergeMarker = true;
+            log(`The ${targetBranch} checkout needs settling after the failed merge of ${branch}: ${checkoutProblem}`, {
+              json: { branch, target: targetBranch, error: checkoutProblem },
+            });
+          }
         }
+        // Nothing of this merge's is in the checkout: its marker goes, whatever
+        // else is staged there.
+        if (!keepMergeMarker && mergeMarkerWritten) {
+          try { removeMergeInProgressMarker(gitMergeExec, cwd); mergeMarkerWritten = false; } catch { /* settled below */ }
+        }
+        returnToPreviousCheckout(cwd, previousCheckout, targetBranch, log);
         const restoreWarning = autoStash
           ? restoreAutoStash(cwd, autoStash, log, `failed merge of ${branch}`)
           : null;
-        const failureHeads = mergeHeads(branch, targetBranch, cwd);
+        // The commits that were merged and failed, not what the branches hold
+        // by now: a resolution committed meanwhile is another pair
+        // (a19aa6899 review D7).
+        const failureHeads = { branchHead: acceptedSourceHead, targetHead: preMergeHead };
         const conflictFiles = !deterministicConflict ? []
           : subRepositoryConflict ? subRepositoryConflict.files
-          : unmergedFiles.length > 0 ? unmergedFiles : conflictFilesFromMergeError(error);
+          : squashConflicts.length > 0 ? squashConflicts : conflictFilesFromMergeError(error);
         if (deterministicConflict) {
           recordDeterministicMergeFailure(wiId, branch, targetBranch, failureHeads, error, conflictFiles, subRepositoryMergeHeads(repositories));
         }
@@ -2039,13 +2768,18 @@ export function createMergeWorkflowHelpers(context, {
             ? { ignoredPathCollision: true, ignoredPaths: finalMergeErr.ignoredPaths || [] } : {}),
           ...(finalMergeErr?.code === "POSSE_MERGE_REVIEW_STALE"
             ? { reviewStale: true, gateJobId: finalMergeErr.gateJobId ?? null } : {}),
+          ...(finalMergeErr?.code === "POSSE_MERGE_SOURCE_MOVED" ? { superseded: true, reason: "source_moved" } : {}),
+          ...(finalMergeErr?.code === "POSSE_MERGE_TARGET_MOVED" ? { reason: "target_moved" } : {}),
+          ...(finalMergeErr?.code === "POSSE_MERGE_TARGET_BUSY" ? { reason: "target_busy" } : {}),
+          ...(finalMergeErr?.code === "POSSE_MERGE_TARGET_STAGED" ? { reason: "target_staged" } : {}),
+          ...(finalMergeErr?.code === "POSSE_MERGE_TARGET_EDITED" ? { reason: "target_edited" } : {}),
           integrationGateFailed: finalMergeErr?.code === "POSSE_MERGE_CANDIDATE_TEST_FAILED",
           integrationGate: finalMergeErr?.integrationGate || null,
           deterministicConflict,
           conflictFiles,
           branchHead: failureHeads.branchHead,
           targetHead: failureHeads.targetHead,
-          message: `${timedOut ? "Merge timed out" : "Merge failed"}: ${error}${restoreWarning ? `; ${restoreWarning}` : ""}${guidance}${partial}`,
+          message: `${timedOut ? "Merge timed out" : "Merge failed"}: ${error}${checkoutProblem ? `; ${checkoutProblem}` : ""}${restoreWarning ? `; ${restoreWarning}` : ""}${guidance}${partial}`,
           stashPopWarning: restoreWarning,
         };
         }
@@ -2068,9 +2802,15 @@ export function createMergeWorkflowHelpers(context, {
       }
 
       log(`Merged ${branch} into ${targetBranch} at ${mergeHash}`, { json: { branch, target: targetBranch, merge_hash: mergeHash } });
-      recordReviewedSourceMerge({ workItemId: wiId, sourceHead: acceptedSourceHead, mergeHash, cwd, git: gitMergeExec });
-      clearDeterministicMergeFailure(wiId);
-      if (mergeCreated) recordMergeGateOutcome({ wiId, mergeHash, targetBranch, outcome: gateOutcome });
+      // Main's results need main's commit; nested evidence was recorded as
+      // each repository landed. With no main commit there is no marker to
+      // repair from, and a failure is the merge's.
+      let outstanding = null;
+      if (mergeCreated) {
+        outstanding = settleLandedMerge(mergeHash, gateOutcome, cwd);
+      } else {
+        recordMergedWork(mergeHash, cwd);
+      }
       if (!suppressPostMergeEffects) {
         for (const entry of repositories) {
           // Only a repository this merge moved needs a new index.
@@ -2094,20 +2834,23 @@ export function createMergeWorkflowHelpers(context, {
       }
       return {
         ok: true,
-        message: `Merged ${branch} into ${targetBranch}`,
+        message: outstanding
+          ? `Merged ${branch} into ${targetBranch}; its evidence is not recorded yet (${outstanding}): the next merge or startup records it`
+          : `Merged ${branch} into ${targetBranch}`,
+        ...(outstanding ? { settlementOutstanding: true } : {}),
         stashPopWarning,
         mergeHash,
+        // The source commit this merge took (a close-out refresh's own, when
+        // it ran): a later commit on the branch is not merged.
+        sourceHead: acceptedSourceHead,
+        // Whose work that is, for a cleanup that runs later (`expectedWork`).
+        ...(wiId != null && acceptedSourceHead
+          ? { mergedWork: { branch, reopenEventId: mergeGeneration.reopen_event_id ?? null, sourceHead: acceptedSourceHead } } : {}),
         targetBranch,
       };
     } catch (err) {
       log(`Merge setup failed: ${firstGitLine(err)}`, { json: { branch, error: firstGitLine(err) } });
-      // Restore original branch if we ended up on targetBranch unexpectedly
-      try {
-        const nowOn = gitMergeExec(["rev-parse", "--abbrev-ref", "HEAD"], cwd);
-        if (currentBranch && nowOn === targetBranch && nowOn !== currentBranch) {
-          gitMergeExec(["checkout", currentBranch], cwd);
-        }
-      } catch { /* best effort — don't mask the original error */ }
+      returnToPreviousCheckout(cwd, previousCheckout, targetBranch, log);
       const restoreWarning = autoStash
         ? restoreAutoStash(cwd, autoStash, log, `setup failure for ${branch}`)
         : null;
@@ -2116,7 +2859,7 @@ export function createMergeWorkflowHelpers(context, {
       // Every exit that reaches here committed or aborted the squash. Keep the
       // marker only if the squash is somehow still staged, so the next merge or
       // startup repairs it instead of a dirty-tree policy committing it.
-      if (mergeMarkerWritten) settleMergeInProgressMarker(cwd);
+      if (mergeMarkerWritten && !keepMergeMarker) settleMergeInProgressMarker(cwd);
     }
   }
 
@@ -2152,6 +2895,7 @@ export function createMergeWorkflowHelpers(context, {
         wiId: marker?.wi_id ?? null,
         onMsg: (msg) => record(msg),
       }),
+      onLandedCommit: (marker, landedCommit) => settleLandedInterruptedMerge({ marker, landedCommit, cwd, git: gitMergeExec }),
       log: record,
     });
     return worktreeLockAlreadyHeld ? run() : withWorktreeLock(cwd, projectDir, run);
@@ -2171,6 +2915,7 @@ export function createMergeWorkflowHelpers(context, {
     purposeKey = null,
     mergeLockAlreadyHeld = false,
     testWaiver = null,
+    expectedWork = null,
   } = {}) {
     const runLocal = async ({ suppressPostMergeEffects = false, worktreeLockAlreadyHeld = false, operationId = null } = {}) => {
       const limitMs = Number(timeoutMs == null ? GIT_WORKFLOW_TASK_TIMEOUT_MS : timeoutMs);
@@ -2187,6 +2932,10 @@ export function createMergeWorkflowHelpers(context, {
             worktreeLockAlreadyHeld,
             sharedTrunkOperationId: operationId,
             testWaiver,
+            // Checked above, on this thread; the merge stamps the generation
+            // and squashes only the asked-for commit.
+            ...(expectedWork ? { generationReopenEventId: expectedWork.reopenEventId ?? null } : {}),
+            ...(expectedWork?.sourceHead !== undefined ? { expectedSourceHead: expectedWork.sourceHead } : {}),
             taskDeadlineMs: Number.isFinite(limitMs) && limitMs > 0 ? Date.now() + limitMs : null,
           },
           { onPhase, signal, timeoutMs: taskTimeoutMs },
@@ -2214,6 +2963,10 @@ export function createMergeWorkflowHelpers(context, {
         throw error;
       }
     };
+    const superseded = expectedWorkSuperseded(branch, wiId, expectedWork, currentTargetBranch(), (message, extra = {}) => logEvent({
+      work_item_id: wiId, event_type: EVENT_TYPES.GIT_MERGE, actor_type: EVENT_ACTORS.SYSTEM, message,
+      event_json: extra.json ? JSON.stringify(extra.json) : undefined }));
+    if (superseded) return superseded;
     const result = await mergeToSharedTrunkAsync({
       projectDir,
       branch,

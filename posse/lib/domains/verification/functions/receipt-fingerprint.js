@@ -2,6 +2,8 @@ import { createHash } from "crypto";
 import fs from "fs";
 import path from "path";
 import { gitExecAsync } from "../../git/functions/utils.js";
+import { listSubRepositoriesAsync } from "../../git/functions/sub-repositories.js";
+import { POINTER_SUB_REPOSITORY_KINDS } from "../../../catalog/sub-repository.js";
 import { DIRTY_INPUT_FINGERPRINT_LIMITS, VERIFICATION_ENVIRONMENT_FILES } from "../../../catalog/verification.js";
 import { sha256 } from "../../../shared/format/functions/sha256.js";
 
@@ -130,6 +132,34 @@ export async function isAncestorCommit(cwd, ancestor, descendant) {
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * The nested checkouts a run under `cwd` read, as it read them: path (from
+ * `cwd`), `HEAD^{tree}` and whether it was clean. That is every ignored or
+ * untracked clone (or a mounted worktree of one), and every submodule that is
+ * actually checked out there. A gitlink alone proves nothing: a detached
+ * checkout has the gitlink and an empty folder (dc381d3 follow-up F2). The
+ * merge gate reuses a receipt only when what it mounts is exactly this set
+ * (merge-candidate-checks.js). Empty when there are none; null when they
+ * could not be read, which makes the receipt unusable rather than wrong.
+ * @returns {Promise<Array<{ path: string, tree: string|null, clean: boolean }>|null>}
+ */
+export async function nestedRepositoryTrees(cwd) {
+  try {
+    const own = (await listSubRepositoriesAsync(cwd, gitExecAsync))
+      .filter((repository) => !POINTER_SUB_REPOSITORY_KINDS.has(repository.kind)
+        || fs.existsSync(path.join(cwd, repository.path, ".git")));
+    if (own.length === 0) return [];
+    const trees = await Promise.all(own.map(async (repository) => {
+      const dir = path.join(cwd, repository.path);
+      const tree = String(await gitExecAsync(["rev-parse", "HEAD^{tree}"], dir) || "").trim() || null;
+      return { path: String(repository.path).replace(/\/+$/u, ""), tree, clean: (await porcelain(dir)) === "" };
+    }));
+    return trees.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
+  } catch {
+    return null;
   }
 }
 

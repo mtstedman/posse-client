@@ -1,4 +1,5 @@
 import { adminGitExecAsync } from "../../git/functions/admin-git.js";
+import { offerGitHubSshSetup } from "../../git/functions/github-ssh-setup.js";
 import { GIT_OPERATION_TIMEOUT_MS, gitExecAsync, isGitCommandFailure } from "../../git/functions/utils.js";
 import { ensureRestrictivePushRefspecsAsync, remotePushConfigsAreClearlyRestrictive } from "../../git/functions/push-guard.js";
 import {
@@ -37,7 +38,9 @@ function firstGitErrorLine(err) {
     .find((line) => line.trim()) || "unknown";
 }
 
-export function createGitReadiness({ projectDir, command, nonInteractive, ask }) {
+export function createGitReadiness({
+  projectDir, command, nonInteractive, dryRun = false, ask, offerSshSetup = offerGitHubSshSetup,
+}) {
   async function ensureGitRepositoryInitialized({ verbose = false } = {}) {
     // Repository bootstrap runs for intake/admin commands that do not own native
     // Git readiness, so it uses the direct system-Git adapter: a fresh or
@@ -266,6 +269,9 @@ export function createGitReadiness({ projectDir, command, nonInteractive, ask })
     }
 
     await ensureSnapshotPushRefsGuarded({ verbose: true });
+    if (!dryRun && !nonInteractive && process.stdin.isTTY && process.stdout.isTTY) {
+      await offerSshSetup(projectDir, { ask });
+    }
     return true;
   }
 

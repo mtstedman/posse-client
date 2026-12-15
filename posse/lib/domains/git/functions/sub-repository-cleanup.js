@@ -3,31 +3,37 @@ import path from "node:path";
 import { getWorkItem } from "../../queue/functions/index.js";
 import { disposeWorkItemAtlasGraph } from "../../integrations/functions/atlas.js";
 import { isAbortError } from "../../runtime/functions/yield.js";
+import { checkoutKeepReason } from "./checkout-ownership.js";
 import { gitProjectPrefix } from "./project-paths.js";
 import { isSubRepositoryCheckout, listSubRepositories, listSubRepositoriesAsync } from "./sub-repositories.js";
 import { archiveSubRepositoryMerge, subRepositoryMergeJournal } from "./sub-repository-merge.js";
+import { mountClaim, SUB_REPOSITORY_MOUNT_KEPT } from "./sub-repository-worktrees.js";
 import { deleteBranchPreservingTipAsync } from "./worktree-branch-ops.js";
 import { gitExecAsync } from "./utils.js";
 
-/** A mount holds work, or is not this project's: its worktree must stay. */
-export const SUB_REPOSITORY_MOUNT_KEPT = "SUB_REPOSITORY_MOUNT_KEPT";
-
-export function unmountSubRepositoriesForCleanup(git, projectDir, worktreePath) {
+/** As unmountSubRepositoriesAsync, with a synchronous Git executor. */
+export function unmountSubRepositoriesForCleanup(git, projectDir, worktreePath, claim = {}) {
   const prefix = gitProjectPrefix(git, projectDir);
-  const mounts = listSubRepositories(projectDir, git).flatMap(repository => {
-    const mount = path.join(worktreePath, prefix, repository.path);
-    if (!fs.existsSync(path.join(mount, ".git"))) return [];
-    const primary = path.join(projectDir, repository.path);
+  const mounts = listSubRepositories(projectDir, git)
+    .map((repository) => ({ repository: repository.path, mount: path.join(worktreePath, prefix, repository.path), primary: path.join(projectDir, repository.path) }))
+    .filter(({ mount }) => fs.existsSync(path.join(mount, ".git")));
+  const kept = (message) => Object.assign(new Error(message), { code: SUB_REPOSITORY_MOUNT_KEPT });
+  const assertRemovable = ({ repository, mount, primary }) => {
     const commonDir = cwd => fs.realpathSync(path.resolve(cwd, git(["rev-parse", "--git-common-dir"], cwd)));
-    if (!isSubRepositoryCheckout(projectDir, repository.path) || commonDir(mount) !== commonDir(primary)) {
-      throw Object.assign(new Error(`Sub-repository worktree ${mount} does not belong to ${primary}`), { code: SUB_REPOSITORY_MOUNT_KEPT });
+    if (!isSubRepositoryCheckout(projectDir, repository) || commonDir(mount) !== commonDir(primary)) {
+      throw kept(`Sub-repository worktree ${mount} does not belong to ${primary}`);
     }
     if (git(["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"], mount)) {
-      throw Object.assign(new Error(`Sub-repository worktree ${mount} has uncommitted changes`), { code: SUB_REPOSITORY_MOUNT_KEPT });
+      throw kept(`Sub-repository worktree ${mount} has uncommitted changes`);
     }
-    return [{ mount, primary }];
-  });
-  for (const { mount, primary } of mounts) git(["worktree", "remove", mount], primary);
+    const keep = checkoutKeepReason(git, primary, mount, mountClaim(claim));
+    if (keep) throw kept(`Sub-repository worktree ${mount} must stay: ${keep}`);
+  };
+  if (mounts.length > 1) mounts.forEach(assertRemovable);
+  for (const entry of mounts) {
+    assertRemovable(entry);
+    git(["worktree", "remove", entry.mount], entry.primary);
+  }
 }
 
 export function cleanupMergedSubRepositoryBranches({ projectDir, workItemId, branch, deleteBranch }) {
@@ -37,6 +43,7 @@ export function cleanupMergedSubRepositoryBranches({ projectDir, workItemId, bra
     if (!isSubRepositoryCheckout(projectDir, entry.path)) return false;
     const result = deleteBranch(cwd, branch, {
       targetBranch: entry.target, wiId: workItemId, reason: "sub-repository-merge-cleanup",
+      ...(entry.source ? { expectedTip: entry.source } : {}),
     });
     if (!result.ok) return false;
     // The branch is gone; a later branch of the same name starts a new record.
@@ -54,9 +61,12 @@ export async function gcSubRepositoryBranchesAsync(projectDir, onMsg, signal) {
     if (!isSubRepositoryCheckout(projectDir, repository.path)) continue;
     try {
       await git(["worktree", "prune"], cwd);
-      const refs = await git(["for-each-ref", "--format=%(refname:short)%09%(worktreepath)", "refs/heads/posse/"], cwd);
+      // The full ref: the short one of a branch a tag shares its name with
+      // starts with `heads/` (19a0a31 expanded review C11).
+      const refs = await git(["for-each-ref", "--format=%(refname)%09%(worktreepath)", "refs/heads/posse/"], cwd);
       for (const record of refs.split("\n")) {
-        const [branch, worktree] = record.split("\t");
+        const [ref, worktree] = record.split("\t");
+        const branch = ref.replace(/^refs\/heads\//u, "");
         const match = /^posse\/wi-(\d+)(?:-|$)/u.exec(branch);
         if (!match || worktree) continue;
         const wiId = Number(match[1]);
@@ -67,8 +77,11 @@ export async function gcSubRepositoryBranchesAsync(projectDir, onMsg, signal) {
         if (wi && !entry) continue;
         const targetBranch = entry?.target || await git(["branch", "--show-current"], cwd);
         if (!targetBranch || targetBranch === branch) continue;
+        // Only at the commit the nested merge took: a later commit keeps
+        // the branch (19a0a31 branch deletion review).
         const result = await deleteBranchPreservingTipAsync(cwd, branch, {
           targetBranch, wiId, reason: "sub-repository-gc", signal, onMsg,
+          ...(entry?.source ? { expectedTip: entry.source } : {}),
         });
         if (result.ok) {
           if (entry) archiveSubRepositoryMerge(wiId, repository.path, branch);

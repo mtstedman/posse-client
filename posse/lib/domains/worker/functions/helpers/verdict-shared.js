@@ -21,7 +21,7 @@ import { assertTestContext } from "../../../runtime/functions/test-context.js";
 import { EVENT_TYPES, EVENT_ACTORS } from "../../../../catalog/event.js";
 import { latestTestReceiptDelta } from "./test-execution-receipt.js";
 import { attributedDebtCoverageEstablished, debtCoverageEstablished, renderTestFailureSummary } from "./test-failure-evidence.js";
-import { verificationOutcome, isAdvisoryTestResult, isUnrunnableTestResult, isVerificationInfrastructureOutcome } from "./verification-outcome.js";
+import { verificationOutcome, isAdvisoryTestResult, isCouldNotRunTestResult, isTimedOutTestResult, isVerificationInfrastructureOutcome } from "./verification-outcome.js";
 import { requiresTestVerification } from "../../../settings/functions/test-strictness.js";
 import { getDb } from "../../../../shared/storage/functions/index.js";
 import { getMaxFixChainDepth, getWiFailureThreshold } from "../../../settings/functions/tunables.js";
@@ -144,8 +144,9 @@ export function capVerdictForVerificationInfrastructure(verdict, testRun = null,
   const strict = requiresTestVerification(options);
   // Unknown coverage means the output parser could not count cases, not
   // that a successful command failed to verify the change. Strict mode gates
-  // explicit empty or aborted coverage without treating parser gaps as failures.
-  const knownCoverageGap = (run) => strict && run.coverage_status !== "unknown"
+  // aborted coverage without treating parser gaps as failures. A passing run
+  // that executed no test cases just passes (Mason 2026-12-14).
+  const knownCoverageGap = (run) => strict && !["unknown", "none_executed"].includes(run.coverage_status)
     && UNESTABLISHED_COVERAGE_STATUSES.includes(run.coverage_status);
   if (verdict?.verdict === "pass" && changed?.paths?.length > 0
     && !isAdvisoryTestResult(changed, options)
@@ -163,24 +164,15 @@ export function capVerdictForVerificationInfrastructure(verdict, testRun = null,
       ],
     };
   }
-  // Strict mode requires a runnable verification plan at every risk level.
-  // The planner can replan its own command; only the repository can fix its
-  // committed registry. Permissive mode retains these as diagnostics.
-  if (strict && verdict?.verdict === "pass" && !isUnrunnableTestResult(post) && ["rejected", "invalid_test_plan"].includes(post?.status)) {
+  // Strict mode replans the planner's own invalid recipe at every risk level.
+  // A committed registry that cannot run is a check that could not run: noted,
+  // never a stop (Mason 2026-12-14); only the repository can fix it.
+  // Permissive mode retains both as diagnostics.
+  if (strict && verdict?.verdict === "pass" && !isCouldNotRunTestResult(post) && ["rejected", "invalid_test_plan"].includes(post?.status)) {
     const detail = post.validation_error || post.reason || post.status;
     if (rejectedByRepositoryPlan(post)) {
-      return {
-        ...verdict,
-        verdict: "needs_review",
-        verification_status: "repository_verification_plan_invalid",
-        _verification_failure_class: "verification_plan_invalid",
-        _verification_blocked: true,
-        _disable_internal_retry: true,
-        reasons: [
-          `The committed repository verification plan cannot run (${detail}); fix posse.verification.json, then recover verification for the preserved candidate.`,
-          ...(Array.isArray(verdict.reasons) ? verdict.reasons : []),
-        ],
-      };
+      return { ...verdict, verification_notes: [...new Set([...(verdict.verification_notes || []),
+        `The committed repository verification plan cannot run (${detail}); fix posse.verification.json. The reviewer verdict is retained.`])] };
     }
     return {
       ...verdict,
@@ -217,7 +209,7 @@ export function capVerdictForVerificationInfrastructure(verdict, testRun = null,
   const singleCheckDebt = post?.status === "failed" && !Array.isArray(post?.check_runs)
     && testRun?.delta !== "out_of_scope_failure"
     && (testRun?.debt_only === true || testRun?.delta === "persistent_failure" || post?.baseline_attribution?.debt_only === true);
-  if (verdict?.verdict === "pass" && singleCheckDebt && !isUnrunnableTestResult(post)
+  if (verdict?.verdict === "pass" && singleCheckDebt && !isCouldNotRunTestResult(post)
     && !debtCoverageEstablished(post, testRun?.baseline) && !attributedDebtCoverageEstablished(post)) {
     return {
       ...verdict,
@@ -237,12 +229,10 @@ export function capVerdictForVerificationInfrastructure(verdict, testRun = null,
   const unavailablePost = post && !isAdvisoryTestResult(post, options)
     && (isVerificationInfrastructureOutcome(post)
       || ["infrastructure_error", "unavailable", "invalid", "skipped", "timed_out"].includes(post.status));
-  if (verdict?.verdict === "pass" && (unverifiedCoverage || incompleteChecks.length > 0
-    || unavailablePost || (strict && declaredCommand && !post))) {
+  if (verdict?.verdict === "pass" && (unverifiedCoverage || incompleteChecks.length > 0 || unavailablePost)) {
     const detail = incompleteChecks.length > 0
       ? incompleteChecks.map((check) => `${check.check_id || check.command}: ${check.reason || check.coverage_status || check.status}`).join("; ")
       : post?.reason || post?.coverage_status || "no post-change receipt";
-    const registryUnavailable = incompleteChecks.some((check) => check.check_id === REPOSITORY_PLAN_UNAVAILABLE_CHECK_ID);
     return {
       ...verdict,
       verdict: "needs_review",
@@ -251,21 +241,55 @@ export function capVerdictForVerificationInfrastructure(verdict, testRun = null,
       _verification_blocked: true,
       _disable_internal_retry: true,
       reasons: [
-        `Required test coverage is unverified (${detail}). Preserve the candidate and recover the missing verification before accepting it.${registryUnavailable ? " The committed repository verification plan cannot run; fix posse.verification.json." : ""}`,
+        `Required test coverage is unverified (${detail}). Preserve the candidate and recover the missing verification before accepting it.`,
         ...(Array.isArray(verdict.reasons) ? verdict.reasons : []),
       ],
     };
   }
   const unavailableRuns = [post, changed, ...(post?.check_runs || [])]
     .filter((run) => run && run.status !== "passed" && isAdvisoryTestResult(run, options));
-  if (!unavailableRuns.length) return verdict;
+  // A declared check that left no receipt could not run: noted, not a stop.
+  const missingReceipt = strict && declaredCommand && !post;
+  if (!unavailableRuns.length && !missingReceipt) return verdict;
   return { ...verdict, verification_notes: [...new Set([
     ...(verdict?.verification_notes || []),
+    ...(missingReceipt ? [`The declared check (${declaredCommand}) left no post-change receipt; it is unverified and the reviewer verdict is retained.`] : []),
     ...unavailableRuns.map((run) => (run === post && run.reason === "no_declared_tests" && changed?.status === "passed"
       // The job declared no test command, but the tests it changed did run.
       ? `No test command was declared for this job; the tests it changed passed${changed.paths?.length ? `: ${changed.paths.join(", ")}` : ""}.`
-      : `Verification unavailable (${run.reason || run.status})${run.paths?.length ? `: ${run.paths.join(", ")}` : ""}; the reviewer verdict is retained.`)),
+      : isTimedOutTestResult(run)
+        ? `Verification timed out${run.paths?.length ? `: ${run.paths.join(", ")}` : ""}; treated as a flake, not a failure, and the reviewer verdict is retained.`
+        : run.reason === "no_tests_executed" || run.coverage_status === "none_executed"
+          ? `No test cases ran${run.paths?.length ? `: ${run.paths.join(", ")}` : run.command ? ` for ${run.command}` : ""}; the reviewer verdict is retained.`
+        : run.check_id === REPOSITORY_PLAN_UNAVAILABLE_CHECK_ID
+          ? `The committed repository verification plan cannot run (${run.reason || run.status}); fix posse.verification.json. The reviewer verdict is retained.`
+          : `Verification unavailable (${run.reason || run.status})${run.paths?.length ? `: ${run.paths.join(", ")}` : ""}; the reviewer verdict is retained.`)),
   ])] };
+}
+
+// A deterministic cap that overrides the reviewer's pass is the one
+// actionable verdict: its reasons replace the reviewer's, which stay as
+// reviewer_reasons, a record and never the verdict text ("must be repaired"
+// beside "meets the task contract", wowiekowie jobs 2899/2909/2914). Over any
+// other verdict the reviewer's concerns still apply and follow the cap's.
+function overrideReviewerVerdict(prior, capped, capReasons) {
+  const reviewerReasons = Array.isArray(prior?.reasons) ? prior.reasons : [];
+  return prior?.verdict === "pass"
+    ? { ...capped, reasons: capReasons, ...(reviewerReasons.length > 0 ? { reviewer_reasons: reviewerReasons } : {}) }
+    : { ...capped, reasons: [...capReasons, ...reviewerReasons] };
+}
+
+// The argv each runner reported for the runs a repair must fix, so the
+// repair sees exactly what was invoked.
+function executedInvocations(result, paths = null) {
+  const invocations = new Map();
+  for (const row of [result, ...(Array.isArray(result?.file_results) ? result.file_results : [])]) {
+    if (!Array.isArray(row?.execution_argv) || row.execution_argv.length === 0 || row.status === "passed"
+      || (Array.isArray(paths) && row.path && !paths.includes(row.path))) continue;
+    const entry = { path: row.path || null, execution_argv: row.execution_argv };
+    invocations.set(JSON.stringify(entry), entry);
+  }
+  return [...invocations.values()].slice(0, 8);
 }
 
 export function capVerdictForDeterministicTestRegression(verdict, testRun = null) {
@@ -274,12 +298,12 @@ export function capVerdictForDeterministicTestRegression(verdict, testRun = null
   // no runnable suite. Its absence cannot be inherited as baseline debt.
   const requiredMissing = [postChange, ...(postChange?.check_runs || []), ...(postChange?.file_results || [])]
     .some((result) => result?.reason === TEST_REQUIRED_FILE_MISSING_REASON);
-  if (isUnrunnableTestResult(postChange)) return verdict;
+  if (isCouldNotRunTestResult(postChange)) return verdict;
   // Legacy runners can report failed alongside a typed infrastructure result.
-  // Never turn that harness failure into a product repair. A demonstrated
-  // pass-to-timeout regression remains actionable.
-  if (postChange && isVerificationInfrastructureOutcome(postChange)
-    && !(postChange.status === "timed_out" && testRun?.delta === "regression")) return verdict;
+  // Never turn that harness failure into a product repair. A timeout is a
+  // flake even after a passing base run (Mason 2026-12-14), including on a
+  // receipt stored before that typed it product_failed.
+  if (postChange && (isVerificationInfrastructureOutcome(postChange) || postChange.status === "timed_out")) return verdict;
   if (!requiredMissing && testRun?.debt_only === true && postChange?.status === "failed") {
     return {
       ...verdict,
@@ -295,11 +319,11 @@ export function capVerdictForDeterministicTestRegression(verdict, testRun = null
   }
   if (["fail", "needs_replan"].includes(verdict?.verdict)
     || (!requiredMissing && !["regression", "changed_failure", "post_only", "infrastructure_unavailable"].includes(testRun?.delta))
-    || !["failed", "timed_out"].includes(postChange?.status)
-    || (postChange?.status === "timed_out" && testRun?.delta !== "regression")) return verdict;
+    || postChange?.status !== "failed") return verdict;
   const outputTail = compactTestFailureOutput(postChange);
   const failureSummary = renderTestFailureSummary(postChange);
-  return {
+  const executions = executedInvocations(postChange);
+  return overrideReviewerVerdict(verdict, {
     ...verdict,
     verdict: "fail",
     human_questions: [],
@@ -313,14 +337,13 @@ export function capVerdictForDeterministicTestRegression(verdict, testRun = null
       execution_root: postChange.execution_root || null,
       status: postChange.status,
       delta: testRun.delta,
+      ...(executions.length > 0 ? { executions } : {}),
       failure_summary: failureSummary || null,
       output_tail: outputTail || null,
     },
-    reasons: [
-      `The automatic post-change test ${testRun.delta === "regression" ? "regressed from passing at baseline" : "has an unverified failure"} (${postChange.status}); the change must be repaired before it can pass.`,
-      ...(Array.isArray(verdict?.reasons) ? verdict.reasons : []),
-    ],
-  };
+  }, [
+    `The automatic post-change test ${testRun.delta === "regression" ? "regressed from passing at baseline" : "has an unverified failure"} (${postChange.status}); the change must be repaired before it can pass.`,
+  ]);
 }
 
 // The post-change receipt runs the test files the change created or edited
@@ -332,28 +355,25 @@ export function capVerdictForDeterministicTestRegression(verdict, testRun = null
 export function capVerdictForChangedTestFailure(verdict, testRun = null) {
   const postChange = testRun?.postChange || testRun?.post_change || null;
   const changed = postChange?.changed_tests || null;
-  if (isUnrunnableTestResult(changed)) return verdict;
+  if (isCouldNotRunTestResult(changed)) return verdict;
   const attribution = changed?.baseline_attribution || null;
-  // A timeout keeps its uncertainty unless the base run shows that same file
-  // passing before the change (delta "regression"); a new file that hangs has
-  // no base run and stays gated as infrastructure.
-  const regressedTimeouts = changed?.status === "timed_out" && Array.isArray(attribution?.files)
-    ? attribution.files
-      .filter((file) => file?.status === "timed_out" && file?.delta === "regression" && file?.path)
-      .map((file) => file.path)
-    : [];
-  if (changed && isVerificationInfrastructureOutcome(changed) && regressedTimeouts.length === 0) return verdict;
+  // A timeout is a flake, even where the base run passed (Mason 2026-12-14):
+  // a timed-out file is never the failure a repair is sent for.
+  if (changed && (isVerificationInfrastructureOutcome(changed) || changed.status === "timed_out")) return verdict;
   if (["fail", "needs_replan"].includes(verdict?.verdict)
-    || (changed?.status !== "failed" && regressedTimeouts.length === 0)
+    || changed?.status !== "failed"
     || attribution?.debt_only === true) return verdict;
-  const paths = regressedTimeouts.length > 0
-    ? regressedTimeouts
-    : Array.isArray(attribution?.introduced_paths)
-      ? attribution.introduced_paths
-      : Array.isArray(changed.paths) ? changed.paths : [];
+  const timedOutPaths = new Set([...(Array.isArray(attribution?.files) ? attribution.files : []),
+    ...(Array.isArray(changed.file_results) ? changed.file_results : [])]
+    .filter((file) => file?.status === "timed_out" && file?.path).map((file) => file.path));
+  const paths = (Array.isArray(attribution?.introduced_paths)
+    ? attribution.introduced_paths
+    : Array.isArray(changed.paths) ? changed.paths : []).filter((file) => !timedOutPaths.has(file));
+  if (paths.length === 0 && timedOutPaths.size > 0) return verdict;
   const outputTail = compactTestFailureOutput(changed);
   const failureSummary = renderTestFailureSummary(changed);
-  return {
+  const executions = executedInvocations(changed, paths);
+  return overrideReviewerVerdict(verdict, {
     ...verdict,
     verdict: "fail",
     human_questions: [],
@@ -364,14 +384,13 @@ export function capVerdictForChangedTestFailure(verdict, testRun = null) {
       kind: "changed_test_failure",
       status: changed.status,
       paths,
+      ...(executions.length > 0 ? { executions } : {}),
       failure_summary: failureSummary || null,
       output_tail: outputTail || null,
     },
-    reasons: [
-      `The test files this change created or edited (${paths.join(", ")}) ${changed.status === "timed_out" ? "timed out" : "failed"} on the assessed commit; the change must be repaired before it can pass.`,
-      ...(Array.isArray(verdict?.reasons) ? verdict.reasons : []),
-    ],
-  };
+  }, [
+    `The test files this change created or edited (${paths.join(", ")}) failed on the assessed commit; the change must be repaired before it can pass.`,
+  ]);
 }
 
 // A declared test that fails after the change against a baseline that ran
@@ -379,12 +398,12 @@ export function capVerdictForChangedTestFailure(verdict, testRun = null) {
 // plan problem at every risk level, not a pass.
 export function capVerdictForNonDiscriminatingTestFailure(verdict, testRun = null) {
   const postChange = testRun?.postChange || testRun?.post_change || null;
-  if (isUnrunnableTestResult(postChange)) return verdict;
+  if (isCouldNotRunTestResult(postChange)) return verdict;
   if (postChange && isVerificationInfrastructureOutcome(postChange)) return verdict;
   if (verdict?.verdict !== "pass"
     || testRun?.delta !== "indeterminate"
     || testRun?.debt_only === true
-    || !["failed", "timed_out"].includes(postChange?.status)) return verdict;
+    || postChange?.status !== "failed") return verdict;
   const detail = postChange.validation_error || postChange.reason || null;
   return {
     ...verdict,
@@ -421,7 +440,8 @@ function failedUnitTestRunsAtCommit(jobId, assessedCommitHash) {
       if (!result || result.executed_commit_hash !== requiredCommit || !result.path) continue;
       if (!latestByPath.has(result.path)) latestByPath.set(result.path, result);
     }
-    return [...latestByPath.values()].filter((result) => ["product_failed", "timed_out"].includes(result.outcome));
+    // A timed-out run is a flake, not a failure an operator must explain.
+    return [...latestByPath.values()].filter((result) => result.outcome === "product_failed");
   } catch {
     return [];
   }
@@ -616,16 +636,8 @@ export function capVerdictForHighRiskVerificationGap(
         verification_commit_hash: requiredCommit,
       };
     }
-    return {
-      ...verdict,
-      verdict: "needs_review",
-      verification_status: "scoped_check_coverage_incomplete",
-      _verification_failure_class: "verification_coverage_incomplete",
-      reasons: [
-        `Deterministic changed-file verification was incomplete: ${scopedVerification?.summary || "not every changed file was checked"}.`,
-        ...(Array.isArray(verdict?.reasons) ? verdict.reasons : []),
-      ],
-    };
+    // Changed-file checks that could not run are noted below, not a stop
+    // (Mason 2026-12-14).
   }
 
   if (scopedVerification && (scopedOutcome?.actionability === "infrastructure"
@@ -690,6 +702,8 @@ export function capVerdictForHighRiskVerificationGap(
 
   if (command && postChange && postChange.status !== "passed"
     && !isAdvisoryTestResult(postChange, options)
+    // A committed registry that cannot run is noted; a replan cannot fix it.
+    && !(["invalid_test_plan", "rejected"].includes(postChange.status) && rejectedByRepositoryPlan(postChange))
     && testRun?.debt_only !== true
     && testRun?.delta !== "persistent_failure") {
     const status = postChange.status || "not_run";
@@ -778,28 +792,24 @@ export function capVerdictForHighRiskVerificationGap(
     };
   }
 
-  if (!strict || isUnrunnableTestResult(postChange)
+  // A check that exists but could not run, timed out or left no receipt is
+  // unverified and noted, not a stop, even for high-risk code in strict mode
+  // (Mason 2026-12-14); so is a changed-file check whose runner is missing.
+  // Strict mode still stops high-risk code that no check covers at all.
+  if (!strict || isCouldNotRunTestResult(postChange) || isTimedOutTestResult(postChange)
+    || (command && !postChange)
+    || (["invalid_test_plan", "rejected"].includes(postChange?.status) && rejectedByRepositoryPlan(postChange))
+    || (!command && (scopedOutcome?.type === "runner_unavailable" || scopedOutcome?.actionability === "infrastructure"))
     || (!postChange && payload?._pruned_tests?.length && !payload.test_command && !payload.tests_to_run?.length)) return verdict;
 
-  // When the verification gap is structural (no runner for the changed files,
-  // no toolchain in the repository), a stronger assessor cannot close it: it
-  // would read the same source and reach the same unverifiable pass. Skip the
-  // paid tier escalation and go straight to the operator decision the policy
-  // asks for. Live case 2026-09-18: a plain PHP/JS site with no typecheck
-  // runner escalated a correct pass to a Fable re-assessment before gating.
-  const structuralGap = !command
-    && (scopedOutcome?.type === "runner_unavailable" || scopedOutcome?.actionability === "infrastructure");
   return {
     ...verdict,
     verdict: "needs_review",
     verification_status: command
       ? "declared_verification_unavailable"
       : "source_assessment_only",
-    ...(structuralGap ? { _disable_internal_retry: true, _assessment_confidence_review: true } : {}),
     reasons: [
-      structuralGap
-        ? "High-risk code cannot pass on source assessment alone and no verification runner is available for the changed files; explicit human review is required."
-        : "High-risk code cannot pass on source assessment alone; verification for the assessed commit or explicit human review is required.",
+      "High-risk code cannot pass on source assessment alone; verification for the assessed commit or explicit human review is required.",
       ...(Array.isArray(verdict?.reasons) ? verdict.reasons : []),
     ],
   };
@@ -1120,14 +1130,9 @@ export function prepareVerdictForDispatch(job, verdict, { assessedCommitHash: cu
   const canonicalOutcome = canonicalVerification?.verification_outcome
     || (canonicalVerification ? verificationOutcome({ ...canonicalVerification, phase: "post_change" }) : null);
   if (prepared.verdict === "pass" && canonicalOutcome?.type === "product_failed") {
-    prepared = {
-      ...prepared,
-      verdict: "fail",
-      reasons: [
-        `Required repository verification failed for the assessed commit: ${canonicalVerification.command}`,
-        ...(Array.isArray(prepared.reasons) ? prepared.reasons : []),
-      ],
-    };
+    prepared = overrideReviewerVerdict(prepared, { ...prepared, verdict: "fail" }, [
+      `Required repository verification failed for the assessed commit: ${canonicalVerification.command}`,
+    ]);
   }
   prepared = capVerdictForVerificationInfrastructure(prepared, assessedReceipt, payload, { projectDir });
   prepared = capVerdictForHighRiskVerificationGap(

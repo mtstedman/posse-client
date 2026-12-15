@@ -453,16 +453,21 @@ export class RunDisplayActions {
     return gate.status === "queued";
   }
 
-  noteRejectedGateAnswer(gate, reason) {
-    try { noteHumanGateAnswerNotApplied(gate.id, reason); } catch { /* diagnostics only */ }
+  // Returns the reason the gate now records: a resolver's specific reason
+  // survives a bare code or a relay of itself (noteHumanGateAnswerNotApplied).
+  noteRejectedGateAnswer(gate, reason, { relayed = false } = {}) {
+    try { noteHumanGateAnswerNotApplied(gate.id, reason, { relayed }); } catch { /* diagnostics only */ }
+    let recorded = reason;
+    try { recorded = this.getHumanGate?.(gate.id)?.resolution_error || reason; } catch { /* diagnostics only */ }
     this.logEvent?.({
       work_item_id: gate.work_item_id, job_id: gate.id,
       event_type: EVENT_TYPES.JOB_HUMAN_ANSWER_NOT_APPLIED,
       actor_type: EVENT_ACTORS.SYSTEM,
-      message: `Answer to gate #${gate.id} was not applied: ${reason}`,
+      message: `Answer to gate #${gate.id} was not applied: ${recorded}`,
       event_json: JSON.stringify({ reason, source: "tui" }),
     });
     this.refreshDisplaySnapshotsForQueue?.();
+    return recorded;
   }
 
   surfaceActionableHumanGates(activeJobs = [], { authoritative = true, explicit = false } = {}) {
@@ -632,11 +637,13 @@ export class RunDisplayActions {
         });
         const accepted = result?.outcome === "accepted" || result?.ok === true;
         if (!accepted) {
+          let reason = result?.message || result?.safe_reason || result?.reason || result?.outcome || "Answer was not applied";
           if (this.getJob?.(gate.id)?.status === "waiting_on_human") {
-            this.noteRejectedGateAnswer(gate, result?.safe_reason || result?.reason || result?.outcome || "Answer was not applied");
+            // Relays the resolver's refusal; it decided whether to ask again.
+            reason = this.noteRejectedGateAnswer(gate, reason, { relayed: true });
             this.humanGatePromptSuppressions.delete(gate.id);
           }
-          this.display.addEvent?.(`${this.C.yellow}Gate #${gate.id} could not be resolved: ${result?.safe_reason || result?.reason || result?.outcome || "unknown error"}. It remains parked; press Answer to retry.${this.C.reset}`);
+          this.display.addEvent?.(`${this.C.yellow}Gate #${gate.id} could not be resolved: ${reason}. It remains parked; press Answer to retry.${this.C.reset}`);
           return result;
         }
         this.humanGatePromptSuppressions.delete(gate.id);

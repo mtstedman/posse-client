@@ -651,8 +651,18 @@ export function humanInputChoicesForReviewType(reviewType) {
 // Creation, presentation and answer dispatch share this eligibility rule.
 // An explicit narrower offer (e.g. after the target moved) cannot regain a
 // waiver just because historical candidate evidence remains in the payload.
+// A nested repository's failing check stops the merge while that repository
+// is prepared, before the main gate reads a waiver: a waiver cannot cover it,
+// so none is offered.
+function nestedRepositoryBlocks(gate) {
+  const checks = Array.isArray(gate?.blocking_checks) ? gate.blocking_checks
+    : (Array.isArray(gate?.results) ? gate.results : []).filter((result) => result?.ok !== true && result?.advisory !== true && result?.blocking !== false);
+  return checks.some((check) => !!check?.repository);
+}
+
 export function mergeFailureRecoveryChoices({ integrationGate = null, allowWaive = null, choices = null } = {}) {
   const canWaive = allowWaive !== false && !!integrationGate?.candidate_tree && !!integrationGate?.target_head
+    && !nestedRepositoryBlocks(integrationGate)
     && (!Array.isArray(choices) || choices.length === 0 || choices.includes("waive_tests"));
   return humanInputChoicesForReviewType(MERGE_FAILURE_RECOVERY_REVIEW_TYPE)
     .filter((choice) => choice !== "waive_tests" || canWaive);

@@ -1,12 +1,13 @@
-import { isNativePulseColdError } from "./native/invoke.js";
-import { cleanupMergedSubRepositoryBranches, SUB_REPOSITORY_MOUNT_KEPT, unmountSubRepositoriesForCleanup } from "./sub-repository-cleanup.js";
+import { cleanupMergedSubRepositoryBranches, unmountSubRepositoriesForCleanup } from "./sub-repository-cleanup.js";
+import { SUB_REPOSITORY_MOUNT_KEPT } from "./sub-repository-worktrees.js";
 // lib/domains/git/functions/workflow-cleanup.js
 // Worktree GC, snapshot removal, and WI branch cleanup helpers.
 
 import fs from "fs";
 import path from "path";
 import { getDb } from "../../../shared/storage/functions/index.js";
-import { logEvent, setMergeState } from "../../queue/functions/index.js";
+import { getWorkItem, latestWorkItemReopen, logEvent, setMergeState } from "../../queue/functions/index.js";
+import { runImmediateTransaction } from "../../queue/functions/common.js";
 import { disposeWorkItemAtlasGraph } from "../../integrations/functions/atlas.js";
 import { emitWiCleanup as emitAtlasV2WiCleanup, isAtlasV2EmissionEnabled } from "../../atlas/classes/v2/PipelineHooks.js";
 import { C } from "../../../shared/format/functions/colors.js";
@@ -26,6 +27,9 @@ import {
   withWorktreeLock as nativeWithWorktreeLock,
 } from "./worktree.js";
 import { GIT_WORKFLOW_TASK_TIMEOUT_MS } from "./workflow-context.js";
+import { mergedSourceState } from "./merged-source.js";
+import { isStillMergeWork } from "./merge-work.js";
+import { checkoutKeepReason, isRegisteredCheckout } from "./checkout-ownership.js";
 
 export function createCleanupWorkflowHelpers(context, { guardStartupDirtyTreeAsync }) {
   const { projectDir, currentTargetBranch, runGitWorkflowTaskOffMainThread, gitExec } = context;
@@ -131,11 +135,15 @@ export function createCleanupWorkflowHelpers(context, { guardStartupDirtyTreeAsy
       .map((entry) => entry.path);
   }
 
-  function gitWorktreeIsRegistered(worktreePath, cwd) {
-    return gitWorktreeEntries(cwd).some((entry) => sameFsPath(entry.path, worktreePath));
-  }
-
-  function gitWorktreeRemove(worktreePath, cwd) {
+  /**
+   * Remove a checkout Git has registered, or a directory it has not. False
+   * when it stays: `onKept` hears why. A checkout Git lists is removed by Git
+   * alone, whose refusal stands (19a0a31 expanded review C2).
+   * @param {string} worktreePath
+   * @param {string} cwd
+   * @param {{ claim?: import("./checkout-ownership.js").CheckoutClaim, onKept?: ((reason: string) => void) | null }} [options]
+   */
+  function gitWorktreeRemove(worktreePath, cwd, { claim = { mergeOk: true }, onKept = null } = {}) {
     const target = path.resolve(worktreePath);
     const projectRoot = path.resolve(cwd);
     const mainRoot = gitTopLevelPath(cwd);
@@ -143,23 +151,27 @@ export function createCleanupWorkflowHelpers(context, { guardStartupDirtyTreeAsy
       return false;
     }
 
-    // A mount with uncommitted work, or one that is not this project's, keeps
-    // the worktree: the removal is reported as not done. A native
-    // authorization failure is the caller's to see. Any other failure to list
-    // mounts leaves the removal to Git, which refuses what it cannot remove.
-    try { unmountSubRepositoriesForCleanup(gitExec, cwd, target); }
+    const kept = (reason) => { onKept?.(reason); return false; };
+    const keep = checkoutKeepReason(gitExec, cwd, target, claim);
+    if (keep) return kept(keep);
+    // A mount that must stay keeps the worktree: the forced removal below
+    // would delete it. A failure to look at the mounts is the caller's to
+    // see.
+    try { unmountSubRepositoriesForCleanup(gitExec, cwd, target, claim); }
     catch (error) {
-      if (error?.code === SUB_REPOSITORY_MOUNT_KEPT) return false;
-      if (isNativePulseColdError(error)) throw error;
+      if (error?.code === SUB_REPOSITORY_MOUNT_KEPT) return kept(error.message);
+      throw error;
     }
-    const registered = gitWorktreeIsRegistered(target, cwd);
-    if (registered) {
+    if (isRegisteredCheckout(gitExec, cwd, target)) {
       try {
         gitExec(["worktree", "remove", worktreePath, "--force"], cwd, { timeoutMs: GIT_OPERATION_TIMEOUT_MS });
       } catch (err) {
         const removalFailedOnFilesystem = /failed to delete ['"].+['"]:/i.test(String(err?.message || err || ""));
         if (isWorktreeInUseError(err) || !removalFailedOnFilesystem) throw err;
         try { gitExec(["worktree", "prune"], cwd, { timeoutMs: GIT_OPERATION_TIMEOUT_MS }); } catch { /* retry after filesystem cleanup */ }
+        // Git unregisters a checkout it could not delete whole; what it left
+        // is then only files. One it still lists, it did not give up.
+        if (isRegisteredCheckout(gitExec, cwd, target)) throw err;
         if (fs.existsSync(worktreePath)) {
           try {
             fs.rmSync(worktreePath, FORCE_REMOVE_OPTIONS);
@@ -339,9 +351,53 @@ export function createCleanupWorkflowHelpers(context, { guardStartupDirtyTreeAsy
    * admin lane may remove after any successful snapshot. Shared by
    * snapshotAndRemoveWorktreeOnly and cleanupWiBranch.
    */
-  function snapshotGateAndRemoveWorktree(wi, wtDir, reason, { requireCleanWorktree = false } = {}) {
+  /**
+   * `ownership`, when given, is re-checked under the worktree lock before the
+   * checkout is touched, and again just before it is removed: `stillOwned()`
+   * re-reads the queue, and Git must have nothing against the claim
+   * (checkout-ownership.js): the checkout still on `branch` at `expectedTip`,
+   * or detached at a commit some ref holds, not locked, and with no operation
+   * unfinished in it (85bd754 operator merge recheck F2; 19a0a31 squash and
+   * checkout ownership review 2; expanded review C2-C4). On a mismatch
+   * nothing more is done to it and `onSuperseded()` is called; otherwise
+   * `beforeRemoval()` runs, under the lock. Without `ownership`, the claim is
+   * the work item's own: its branch, or another `posse/wi-<id>` one, while it
+   * is still `expectedWork` when that is given.
+   */
+  function snapshotGateAndRemoveWorktree(wi, wtDir, reason, { requireCleanWorktree = false, ownership = null, expectedWork = null } = {}) {
     let removed = false;
+    // Posse leaves an unfinished `git merge` for an agent to resolve, and a
+    // discard takes it along (its snapshot holds the files). In a merged work
+    // item's checkout it is somebody else's.
+    const claim = ownership
+      ? { branch: ownership.branch, expectedTip: ownership.expectedTip }
+      : { branch: wi.branch_name || null, workItemId: wi.id, mergeOk: true };
+    // Why the checkout stays, or null; false when this could not be told.
+    const keepReason = () => {
+      try {
+        if (ownership && !ownership.stillOwned()) return "the work item changed";
+        if (expectedWork && !isStillMergeWork(wi.id, expectedWork)) return "the work item was reopened or moved to another branch";
+        return checkoutKeepReason(gitExec, projectDir, wtDir, claim);
+      } catch (err) {
+        logWorktreeSnapshotCleanupFailure(wi, wtDir,
+          `Could not confirm the worktree is still this cleanup's; leaving it on disk: ${err?.message || String(err)}`,
+          { reason, error: err?.message || String(err) });
+        ownership?.onSuperseded({ error: err?.message || String(err) });
+        return false;
+      }
+    };
+    const stillThisCleanups = () => {
+      const keep = keepReason();
+      if (keep === null) return true;
+      if (keep === false) return false;
+      if (ownership) ownership.onSuperseded({ worktree_path: wtDir, kept_because: keep });
+      else logWorktreeSnapshotCleanupFailure(wi, wtDir, `Leaving worktree on disk: ${keep}`, { reason, kept_because: keep });
+      return false;
+    };
+    const onKept = (kept) => logWorktreeSnapshotCleanupFailure(wi, wtDir, `Leaving worktree on disk: ${kept}`, { reason, kept_because: kept });
     withWorktreeLock(wtDir, projectDir, () => {
+      if (!stillThisCleanups()) return;
+      ownership?.beforeRemoval?.();
       let topLevel = null;
       let topLevelError = null;
       try {
@@ -351,7 +407,7 @@ export function createCleanupWorkflowHelpers(context, { guardStartupDirtyTreeAsy
       }
       let registered = false;
       try {
-        registered = gitWorktreeIsRegistered(wtDir, projectDir);
+        registered = isRegisteredCheckout(gitExec, projectDir, wtDir);
       } catch (err) {
         logWorktreeSnapshotCleanupFailure(
           wi,
@@ -369,7 +425,7 @@ export function createCleanupWorkflowHelpers(context, { guardStartupDirtyTreeAsy
         });
         if (!preserved) return;
         try {
-          removed = gitWorktreeRemove(wtDir, projectDir);
+          removed = gitWorktreeRemove(wtDir, projectDir, { claim, onKept });
         } catch (err) {
           logWorktreeSnapshotCleanupFailure(
             wi,
@@ -455,8 +511,9 @@ export function createCleanupWorkflowHelpers(context, { guardStartupDirtyTreeAsy
         return;
       }
 
+      if (!stillThisCleanups()) return;
       try {
-        removed = gitWorktreeRemove(wtDir, projectDir);
+        removed = gitWorktreeRemove(wtDir, projectDir, { claim, onKept });
       } catch (err) {
         logWorktreeSnapshotCleanupFailure(
           wi,
@@ -474,7 +531,7 @@ export function createCleanupWorkflowHelpers(context, { guardStartupDirtyTreeAsy
    * branch (and its commits) so the user can retry a failed merge or re-approve.
    * Mirrors boot GC behavior (snapshot-then-remove), without touching the branch.
    */
-  function snapshotAndRemoveWorktreeOnly(wi, reason) {
+  function snapshotAndRemoveWorktreeOnly(wi, reason, { expectedWork = null } = {}) {
     if (!wi) return;
     const canonical = canonicalWorktreePath(projectDir, wi.id);
     const legacy = findLegacyWorktreeForWi(projectDir, wi.id);
@@ -483,18 +540,112 @@ export function createCleanupWorkflowHelpers(context, { guardStartupDirtyTreeAsy
 
     for (const wtDir of candidates) {
       if (!fs.existsSync(wtDir)) continue;
-      snapshotGateAndRemoveWorktree(wi, wtDir, reason);
+      snapshotGateAndRemoveWorktree(wi, wtDir, reason, { expectedWork });
     }
     try { gitExec(["worktree", "prune"], projectDir, { timeoutMs: 10000 }); } catch { /* best effort */ }
   }
 
-  /** Clean up a WI's branch and worktree. Uses canonical wi-{id} path and also reaps any legacy slug-suffixed worktree. */
+  /**
+   * Clean up a WI's branch and worktree. Uses canonical wi-{id} path and also
+   * reaps any legacy slug-suffixed worktree. `expectedWork` ({ branch,
+   * reopenEventId }) names the work a caller that ran earlier cleans up for,
+   * such as a merge: a work item reopened or moved to another branch since is
+   * a follow-up whose branch, worktree and record are left alone (73e8177
+   * operator review F3). Checked before anything is removed, before the
+   * branch is deleted, and in the transaction that clears the record.
+   *
+   * A cleanup after a merge (no `clearMergeState`) that names no work is for
+   * the merge the queue records now, and for nothing when there is none: a
+   * work item reopened before a delayed cleanup starts no longer says merged,
+   * whatever the row its caller kept (19a0a31 expanded review C1). A merge
+   * from before records were kept is held to its branch and latest reopen.
+   * `clearMergeState` discards the work item's branch, merged or not.
+   */
   function cleanupWiBranch(wi, {
     clearMergeState = false,
     requireCleanWorktree = false,
+    expectedWork = null,
   } = {}) {
     const targetBranch = currentTargetBranch();
     if (!wi.branch_name) return true;
+    const leftAlone = (why, detail) => {
+      logEvent({
+        work_item_id: wi.id,
+        event_type: EVENT_TYPES.GIT_BRANCH_PRESERVED,
+        actor_type: EVENT_ACTORS.SYSTEM,
+        message: `Left WI#${wi.id}'s branch and checkout as they are: ${why}`,
+        event_json: JSON.stringify({ branch: wi.branch_name, kept_because: why, ...detail }),
+      });
+      return false;
+    };
+    // A cleanup after any merge, not only the operator's, deletes the branch
+    // only at the commit the merge took, as recorded when it landed (19a0a31
+    // branch deletion review).
+    let namedByQueue = false;
+    if (!expectedWork) {
+      const current = getWorkItem(wi.id);
+      // Cleaned up already.
+      if (!clearMergeState && current && !current.branch_name) return true;
+      const merged = current?.merge_state === "merged" && current.branch_name === wi.branch_name ? mergedSourceState(current) : null;
+      expectedWork = merged?.work || null;
+      if (!clearMergeState) {
+        if (merged?.state === "missing") {
+          expectedWork = { branch: current.branch_name, reopenEventId: latestWorkItemReopen(wi.id)?.id ?? null, sourceHead: null };
+        }
+        if (!expectedWork) {
+          return leftAlone(merged ? `its merge record is not of ${wi.branch_name} as it is now`
+            : `WI#${wi.id} is not merged on ${wi.branch_name} now`, { superseded: true });
+        }
+        namedByQueue = true;
+      }
+    }
+    const stillExpectedWork = () => {
+      if (!expectedWork) return true;
+      const current = getWorkItem(wi.id);
+      return !!current && current.branch_name === expectedWork.branch && wi.branch_name === expectedWork.branch
+        && (!namedByQueue || current.merge_state === "merged")
+        && (latestWorkItemReopen(wi.id)?.id ?? null) === (expectedWork.reopenEventId ?? null);
+    };
+    // The commit the merge took: a branch that moved past it holds work not
+    // on the target (19a0a31 review). A branch already gone holds none.
+    const branchTip = () => {
+      const ref = `refs/heads/${expectedWork.branch}`;
+      const listing = String(gitExec(["for-each-ref", "--format=%(objectname) %(refname)", ref], projectDir, { timeoutMs: 10000, trim: false }) || "");
+      for (const line of listing.split(/\r?\n/u)) {
+        const [oid, ...name] = line.trim().split(" ");
+        if (name.join(" ") === ref) return oid;
+      }
+      return null;
+    };
+    const stillAtMergedCommit = () => {
+      if (!expectedWork?.sourceHead) return true;
+      const tip = branchTip();
+      return tip == null || tip === expectedWork.sourceHead;
+    };
+    const leftForFollowUp = (detail = null) => {
+      const moved = detail?.moved_past_merge === true;
+      logEvent({
+        work_item_id: wi.id,
+        event_type: EVENT_TYPES.GIT_BRANCH_PRESERVED,
+        actor_type: EVENT_ACTORS.SYSTEM,
+        message: moved
+          ? `Left WI#${wi.id}'s branch${detail?.worktree_path ? " and checkout" : ""} as it is: ${expectedWork.branch} has commits after the one that merged`
+          : detail?.kept_because
+            ? `Left WI#${wi.id}'s branch and checkout as they are: ${detail.kept_because}`
+            : `Left WI#${wi.id}'s branch${detail?.worktree_path ? " and checkout" : ""} as it is: it was reopened or moved off ${expectedWork.branch} since ${expectedWork.branch} merged`,
+        event_json: JSON.stringify({ branch: expectedWork.branch, superseded: true, merged_source: expectedWork.sourceHead || null, ...(detail || {}) }),
+      });
+      return false;
+    };
+    // Whether the queue still names the merge's work, and its branch still
+    // holds the merged commit, or what changed.
+    const stillTheMergedWork = () => {
+      if (!stillExpectedWork()) return { owned: false, detail: null };
+      if (!stillAtMergedCommit()) return { owned: false, detail: { moved_past_merge: true } };
+      return { owned: true };
+    };
+    const initial = stillTheMergedWork();
+    if (!initial.owned) return leftForFollowUp(initial.detail);
 
     const canonical = canonicalWorktreePath(projectDir, wi.id);
     const legacy = findLegacyWorktreeForWi(projectDir, wi.id);
@@ -526,10 +677,28 @@ export function createCleanupWorkflowHelpers(context, { guardStartupDirtyTreeAsy
       disposeWorkItemAtlasGraph({ projectDir: projectDir, workItemId: wi.id }),
     ];
     let managedWorktreeCleanupFailed = false;
+    let supersededAt = null;
     for (const wtPath of candidates) {
-      atlasCleanupResults.push(
+      const disposeWorktreeGraph = () => atlasCleanupResults.push(
         disposeWorkItemAtlasGraph({ projectDir: projectDir, workItemId: wi.id, worktreePath: wtPath }),
       );
+      // A cleanup for a merge disposes of a checkout only once it holds the
+      // checkout's lock and has found it still that merge's: the work item
+      // can be reopened, and the checkout switched to the follow-up, while
+      // the candidates are listed (85bd754 operator merge recheck F2).
+      let ownershipDetail = null;
+      const ownership = !expectedWork ? null : {
+        branch: expectedWork.branch,
+        expectedTip: expectedWork.sourceHead || null,
+        stillOwned: () => {
+          const now = stillTheMergedWork();
+          ownershipDetail = now.detail;
+          return now.owned;
+        },
+        onSuperseded: (detail) => { supersededAt = { ...(ownershipDetail || {}), ...detail }; },
+        beforeRemoval: disposeWorktreeGraph,
+      };
+      if (!ownership) disposeWorktreeGraph();
       // Snapshot-gated: reject/kill/requeue paths reach here with worktrees
       // that can hold uncommitted work (reviewer fixes, a just-killed agent's
       // writes) — bare force-removal destroyed it unsnapshotted. A refusal
@@ -539,8 +708,9 @@ export function createCleanupWorkflowHelpers(context, { guardStartupDirtyTreeAsy
         wi,
         wtPath,
         clearMergeState ? "wi-branch-discard" : "wi-branch-cleanup",
-        { requireCleanWorktree },
+        { requireCleanWorktree, ownership },
       );
+      if (supersededAt) return leftForFollowUp(supersededAt);
       if (!removed && fs.existsSync(wtPath)) managedWorktreeCleanupFailed = true;
     }
     try { gitExec(["worktree", "prune"], projectDir, { timeoutMs: 10000 }); } catch (err) {
@@ -562,11 +732,14 @@ export function createCleanupWorkflowHelpers(context, { guardStartupDirtyTreeAsy
       ]);
       return false;
     }
-    // 2. Delete branch
+    // 2. Delete branch: a merge's, only at the commit that merged.
+    const beforeDelete = expectedWork ? stillTheMergedWork() : { owned: true };
+    if (!beforeDelete.owned) return leftForFollowUp(beforeDelete.detail);
     const deleteResult = deleteBranchPreservingTip(projectDir, branchName, {
       targetBranch: targetBranch,
       reason: clearMergeState ? "wi-branch-discard" : "wi-branch-cleanup",
       wiId: wi.id,
+      ...(expectedWork?.sourceHead ? { expectedTip: expectedWork.sourceHead } : {}),
       onMsg: (msg) => logEvent({
         work_item_id: wi.id,
         event_type: EVENT_TYPES.GIT_BRANCH_PRESERVED,
@@ -575,6 +748,7 @@ export function createCleanupWorkflowHelpers(context, { guardStartupDirtyTreeAsy
         event_json: JSON.stringify({ branch: branchName, target_branch: targetBranch }),
       }),
     });
+    if (deleteResult.reason === "branch_moved") return leftForFollowUp({ moved_past_merge: true });
     const branchDeleted = deleteResult.ok;
     const branchStillExists = gitBranchExists(branchName, projectDir);
     if (!branchDeleted || branchStillExists) {
@@ -592,9 +766,14 @@ export function createCleanupWorkflowHelpers(context, { guardStartupDirtyTreeAsy
     })) return false;
     // 3. Clear branch info from WI record (only reset merge_state on rejection/deletion)
     const db = getDb();
-    db.prepare(`UPDATE work_items SET branch_name = NULL, merge_base_hash = NULL, updated_at = ? WHERE id = ?`)
-      .run(new Date().toISOString(), wi.id);
-    if (clearMergeState) setMergeState(wi.id, null);
+    const cleared = runImmediateTransaction(db, () => {
+      if (!stillExpectedWork()) return false;
+      db.prepare(`UPDATE work_items SET branch_name = NULL, merge_base_hash = NULL, updated_at = ? WHERE id = ?`)
+        .run(new Date().toISOString(), wi.id);
+      if (clearMergeState) setMergeState(wi.id, null);
+      return true;
+    });
+    if (!cleared) return leftForFollowUp();
     if (isAtlasV2EmissionEnabled()) {
       const atlasCleanupNeedsRetry = atlasCleanupResults.some((result) => result?.ok !== true);
       emitAtlasV2WiCleanup({
@@ -614,18 +793,19 @@ export function createCleanupWorkflowHelpers(context, { guardStartupDirtyTreeAsy
   function cleanupWiBranchAsync(wi, {
     clearMergeState = false,
     requireCleanWorktree = false,
+    expectedWork = null,
     signal = null,
     timeoutMs = GIT_WORKFLOW_TASK_TIMEOUT_MS,
   } = {}) {
     return runGitWorkflowTaskOffMainThread(
       "cleanupWiBranch",
-      { wi, clearMergeState, requireCleanWorktree },
+      { wi, clearMergeState, requireCleanWorktree, expectedWork },
       { signal, timeoutMs },
     );
   }
 
-  function snapshotAndRemoveWorktreeOnlyAsync(wi, reason, workerOptions = {}) {
-    return runGitWorkflowTaskOffMainThread("snapshotAndRemoveWorktreeOnly", { wi, reason }, workerOptions);
+  function snapshotAndRemoveWorktreeOnlyAsync(wi, reason, { expectedWork = null, ...workerOptions } = {}) {
+    return runGitWorkflowTaskOffMainThread("snapshotAndRemoveWorktreeOnly", { wi, reason, expectedWork }, workerOptions);
   }
 
 

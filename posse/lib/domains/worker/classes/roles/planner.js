@@ -352,6 +352,7 @@ export class PlannerRole extends BaseRole {
       plannerReadRoot = replanCwd.cwd;
       ctx.assessmentReplanCwd = replanCwd;
     }
+    if (plannerReadRoot) await testRunner.warm(plannerReadRoot);
     payload = pruneTestHandoff(payload, plannerReadRoot, { jobId: job.id });
     const assessmentReplanContext = assessmentReplan
       ? buildPlannerAssessmentReplanContext(payload, {

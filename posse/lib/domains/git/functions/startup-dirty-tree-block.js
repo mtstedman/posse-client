@@ -32,13 +32,20 @@ export function recordStartupDirtyTreeBlock(result = {}, {
     block_reason: result?.blockReason ?? null,
     dirty_count: dirtyCount,
     dirty_lines: dirtyLines,
+    // A failed startup commit: whether Git saved it ("landed", "head_moved",
+    // "not_committed") and the error itself, so the record cannot read as
+    // uncommitted work after Git already committed it.
+    ...(result?.commitOutcome ? { commit_outcome: result.commitOutcome } : {}),
+    ...(result?.commitError ? { error: String(result.commitError).slice(0, 2048) } : {}),
+    ...(result?.commitTimedOut ? { timed_out: true } : {}),
     ...(result?.repairProvenance ? { repair_provenance: result.repairProvenance } : {}),
   };
+  const errorText = detail.error ? `; ${detail.timed_out ? "commit timed out" : "commit failed"}${detail.commit_outcome ? ` (${detail.commit_outcome})` : ""}: ${detail.error.split("\n")[0].slice(0, 300)}` : "";
   try {
     logEvent?.({
       event_type: EVENT_TYPES.GIT_STARTUP_DIRTY_TREE_BLOCKED,
       actor_type: EVENT_ACTORS.SYSTEM,
-      message: `Startup dirty tree guard blocked ${reason}: ${dirtyCount} uncommitted change(s) (policy ${detail.policy}, ${detail.block_reason})`,
+      message: `Startup dirty tree guard blocked ${reason}: ${dirtyCount} uncommitted change(s) (policy ${detail.policy}, ${detail.block_reason})${errorText}`,
       event_json: JSON.stringify(detail),
     });
   } catch { /* the console message still reports the block */ }

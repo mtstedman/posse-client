@@ -321,7 +321,7 @@ export class ReviewSession {
           event_json: JSON.stringify({ branch: mergedBranch, merge_hash: mergeHash, target_branch: targetBranch }),
         });
         const cleanupFn = cleanupWiBranchAsync || cleanupWiBranch;
-        const cleanupOk = await cleanupFn(wi);
+        const cleanupOk = await cleanupFn(wi, { expectedWork: result.mergedWork || null });
         console.log(`     ${C.green}Approved + merged${C.reset} (${mergeHash.slice(0, 8)})${cleanupOk ? "" : ` ${C.yellow}(branch cleanup failed)${C.reset}`}\n`);
         mergedCount++;
       } else if (result.reviewHold) {
@@ -852,7 +852,7 @@ export class ReviewSession {
             event_json: JSON.stringify({ branch: mergedBranch, merge_hash: mergeHash, target_branch: targetBranch }),
           });
           const cleanupFn = cleanupWiBranchAsync || cleanupWiBranch;
-          const cleanupOk = await cleanupFn(getWorkItem(wiId) || freshWi);
+          const cleanupOk = await cleanupFn(getWorkItem(wiId) || freshWi, { expectedWork: result.mergedWork || null });
           if (typeof display.addEvent === "function") {
             display.addEvent(`${C.green}[review]${C.reset} WI#${wiId}: merged ${mergedBranch} into ${targetBranch} at ${mergeHash.slice(0, 8)}${cleanupOk ? "; cleaned up branch/worktree" : "; branch cleanup failed"}`);
           }

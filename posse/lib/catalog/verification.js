@@ -27,8 +27,19 @@ export const PERMISSIVE_TEST_OUTCOMES = Object.freeze([
   "runner_unavailable", "dependency_unavailable", "no_applicable_suite", "invalid_plan", "unsafe_command",
 ]);
 
-// A merge candidate may proceed past an unavailable runner, but a process
-// that started and failed to finish has not supplied advisory evidence.
+// Why a merge check did not pass. A check that ran and failed blocks the merge
+// until it passes, the operator waives it, or the target comparison proves it
+// target debt (MERGE_TARGET_PROCEEDING_OUTCOMES). A check that could not run
+// (missing runner, no tests collected, worker or budget gone) is advisory at
+// merge as at assessment, whatever the strictness: the merge proceeds and
+// records it unverified. The exception is a declared check the target passes
+// and the candidate cannot run: the change disabled it (candidate_only), which
+// blocks. A check that timed out is a flake (Mason 2026-12-14): status
+// timed_out, never blocking, recorded and shown as timed out. A process killed
+// by a signal did not finish: it never blocks either (Mason 2026-12-14),
+// merges unverified like a check that could not run, keeps failure kind
+// signal and its signal, and is never compared with the target. A process
+// overflowing its output or failing to spawn still blocks.
 export const MERGE_CHECK_FAILURE_KINDS = Object.freeze({
   MISSING_RUNNER: "missing_runner",
   NO_TESTS: "no_tests",
@@ -59,6 +70,10 @@ export const MERGE_GATE_TASK_RESERVE_MS = 2 * 60_000;
 export const BASELINE_CHECKOUT_PREFIX = "posse-baseline-";
 export const MERGE_CANDIDATE_CHECKOUT_PREFIX = "posse-merge-check-";
 export const MERGE_CLOSEOUT_WORKTREE_PREFIX = "posse-closeout-";
+// Inside such a directory: the checkout, and the record of the merge that
+// made it, without which recovery leaves the directory alone.
+export const MERGE_CHECKOUT_DIR = "candidate";
+export const MERGE_CHECKOUT_OWNER_FILE = "owner.json";
 // Written under the target checkout's git dir just before `merge --squash`
 // and removed on every exit of the merge; present only after an interrupt.
 export const MERGE_IN_PROGRESS_MARKER = "posse-merge-in-progress";
@@ -77,6 +92,9 @@ export const MERGE_TARGET_COMPARISON_OUTCOMES = Object.freeze({
   FLAKY_SUSPECT: "flaky_suspect",
   UNVERIFIED: "unverified",
   TARGET_UNAVAILABLE: "target_unavailable",
+  // Merged past a check that timed out: a flake, recorded apart from checks
+  // that could not run.
+  TIMED_OUT: "timed_out",
 });
 // Outcomes that let the gate proceed under MERGE_TARGET_DEBT_AUTO_PROCEED.
 export const MERGE_TARGET_PROCEEDING_OUTCOMES = Object.freeze([
@@ -93,6 +111,9 @@ export const MERGE_TARGET_DEBT_OUTCOMES = Object.freeze([
 // tail of each check's output and a bounded number of results.
 export const MERGE_GATE_STORED_OUTPUT_CHARS = 4000;
 export const MERGE_GATE_STORED_RESULTS = 20;
+// Every check that closed a gate is named in its stored evidence, past the
+// result cap, up to this many (the waiver covers only named checks).
+export const MERGE_GATE_STORED_BLOCKING_CHECKS = 500;
 // Each failed-check line of a merge recovery gate's question.
 export const MERGE_GATE_PROMPT_LINE_CHARS = 600;
 // The debt attribution range starts at the newest passing receipt for the
@@ -220,7 +241,7 @@ export const VOLATILE_TEST_OUTPUT_PATTERNS = Object.freeze([
 // subdirectories. Their paths differ on every run, so failure fingerprints
 // strip them as they strip worktree paths.
 export const VOLATILE_CHECKOUT_DIR_PREFIXES = Object.freeze(["posse-merge-check-", "posse-closeout-", BASELINE_CHECKOUT_PREFIX]);
-export const VOLATILE_CHECKOUT_SUBDIRS = Object.freeze(["candidate"]);
+export const VOLATILE_CHECKOUT_SUBDIRS = Object.freeze([MERGE_CHECKOUT_DIR]);
 
 // Bounds on hashing a dirty worktree's content into a receipt identity. A
 // larger dirty set is recorded as dirty_input_fingerprint_unavailable.

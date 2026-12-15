@@ -16,6 +16,7 @@ import {
   LOCK_HOLDING_JOB_STATUSES,
   TERMINAL_JOB_STATUSES,
   TERMINAL_WORK_ITEM_STATUSES,
+  runImmediateTransaction,
 } from "../../queue/functions/common.js";
 import {
   clearWaitingLanePreparedAssetProof,
@@ -23,6 +24,7 @@ import {
   getWaitingLanePreparation,
   getWorkItem,
   hasImplementationAttempts,
+  latestWorkItemReopen,
   listJobsByWorkItem,
   poisonWaitingLanePreparation,
   refreshWorkItemStatus,
@@ -51,6 +53,9 @@ import {
 import { safeSnapshotAndRemoveWorktreeAsync } from "./worktree-safe-remove.js";
 import { removeDetachedReadOnlyWorktreeAsync } from "./worktree-create.js";
 import { deleteBranchPreservingTipAsync } from "./worktree-branch-ops.js";
+import { localBranchCommitAsync, mergedSourceState } from "./merged-source.js";
+import { checkoutKeepReasonAsync } from "./checkout-ownership.js";
+import { getDb } from "../../../shared/storage/functions/index.js";
 import { pruneRecoveredWorktreeSnapshotsAsync } from "./worktree-snapshots.js";
 import { removePreparedWorktreeIfSafeAsync } from "./prepared-worktree-recovery.js";
 import { selectWaitingLaneEvictionCandidates } from "../../scheduler/functions/waiting-lane-coordinator.js";
@@ -173,6 +178,98 @@ function disposeTerminalWorkItemAtlasGraph(projectDir, wiId, worktreePath = null
   return disposeWorkItemAtlasGraph({ projectDir, workItemId: wiId, worktreePath, ...options });
 }
 
+/**
+ * What collection found a work item to be, and whether it still is (19a0a31
+ * recheck 2): the same branch, status and merge state, the same latest
+ * reopen, and the same merge record. A reopen makes the checkout and branch
+ * the new work's, even onto the same branch at the same commit.
+ */
+function gcOwnershipOf(wi) {
+  const reopenId = latestWorkItemReopen(wi.id)?.id ?? null;
+  const merged = wi.merge_state === "merged" ? mergedSourceState(wi) : { state: "none", work: null };
+  return {
+    merged,
+    stillOwned() {
+      let fresh = null;
+      try { fresh = getWorkItem(wi.id); } catch { return false; }
+      if (!fresh || fresh.branch_name !== wi.branch_name || fresh.status !== wi.status || fresh.merge_state !== wi.merge_state) return false;
+      if ((latestWorkItemReopen(wi.id)?.id ?? null) !== reopenId) return false;
+      if (merged.state === "none") return true;
+      const now = mergedSourceState(fresh);
+      return now.state === merged.state && (now.work?.sourceHead ?? null) === (merged.work?.sourceHead ?? null);
+    },
+  };
+}
+
+/**
+ * The commit collection may delete a merged or canceled work item's branch
+ * at, or `{ keep }` with why the checkout, branch and fields stay. A merge
+ * record names the commit that merged: a branch past it holds later work. A
+ * record of another branch or generation is not this work's. Without one
+ * (a merge from before records were kept, a canceled work item) it is the
+ * commit read here.
+ */
+async function gcBranchPlan(projectDir, wi, owner, { timing, signal }) {
+  let tip = null;
+  try {
+    tip = await timing.step(`WI#${wi.id} branch tip`, () => localBranchCommitAsync(projectDir, wi.branch_name, { signal }), { gitCwd: projectDir });
+  } catch (err) {
+    if (isAbortError(err)) throw err;
+    return { keep: `could not read branch ${wi.branch_name}: ${err?.message || err}` };
+  }
+  if (!owner.stillOwned()) return { keep: "it changed during collection" };
+  if (owner.merged.state === "stale") return { keep: `its merge record does not name branch ${wi.branch_name} in this generation` };
+  const merged = owner.merged.work;
+  if (merged && tip && tip !== merged.sourceHead) {
+    return { keep: `it has commits after the one that merged (now at ${tip.slice(0, 12)}, merged ${merged.sourceHead.slice(0, 12)})` };
+  }
+  return { expectedTip: merged?.sourceHead || tip };
+}
+
+/**
+ * The ownership a checkout's removal asks for, under its lock and before each
+ * step that changes it (19a0a31 squash and checkout ownership review 2): the
+ * work item is still the one collection found (none for a checkout with no
+ * work item), and Git has nothing against it (checkout-ownership.js): it is
+ * on that work item's branch at `expectedTip`, or detached at a commit some
+ * ref holds. A work item that names no branch any more owns only a checkout
+ * on one of its own `posse/wi-<id>` branches: an operator may have taken the
+ * rest over (expanded review C10). `reason()` says why it was kept.
+ */
+function gcCheckoutOwnership(projectDir, wtDir, wi, owner, { expectedTip = null, signal = null, beforeRemoval = null } = {}) {
+  let reason = null;
+  const claim = {
+    ...(wi?.branch_name ? { branch: wi.branch_name } : { workItemId: wi?.id ?? null }),
+    expectedTip,
+    // Posse leaves an unfinished merge for an agent to resolve. In a merged
+    // work item's checkout it is somebody else's.
+    mergeOk: wi?.merge_state !== "merged",
+  };
+  return {
+    claim,
+    reason: () => reason || "it changed during collection",
+    async stillOwned() {
+      if (owner && !owner.stillOwned()) {
+        reason = "it changed during collection";
+        return false;
+      }
+      reason = await checkoutKeepReasonAsync(gitExecAsync, projectDir, wtDir, claim, { signal });
+      return !reason;
+    },
+    ...(beforeRemoval ? { beforeRemoval } : {}),
+  };
+}
+
+// The fields go only while the work item is still the one collection looked
+// at, checked in the transaction that clears them.
+function clearWorkItemBranchStateIfOwned(wi, owner, options) {
+  return runImmediateTransaction(getDb(), () => {
+    if (!owner.stillOwned()) return false;
+    clearWorkItemBranchState(wi, options);
+    return true;
+  });
+}
+
 function shouldDeleteBranchForInactiveWi(wi) {
   if (!wi?.branch_name) return false;
   return wi.status === "canceled" || wi.merge_state === "merged";
@@ -253,13 +350,14 @@ function gcSnapshotRemovalCallbacks(wi, {
 }
 
 async function gcSnapshotAndRemoveWorktreeAsync(projectDir, wtDir, wi, options) {
-  const { signal = null } = options || {};
+  const { signal = null, ownership = null } = options || {};
   return safeSnapshotAndRemoveWorktreeAsync(
     wtDir,
     projectDir,
     {
       ...gcSnapshotRemovalCallbacks(wi, options),
       signal,
+      ...(ownership ? { ownership } : {}),
     },
   );
 }
@@ -447,6 +545,9 @@ export async function gcWorktreesAsync(projectDir, onMsg = () => {}, {
     let removed = 0;
     let cleaned = 0;
     let preserved = 0;
+    // Checkouts kept whole for later or changed work: no snapshot was
+    // written for them (19a0a31 recheck).
+    let retained = 0;
     const projectKey = recoverySnapshotPruneProjectKey(projectDir);
     const minIntervalMs = Math.max(0, Number(recoveryPruneMinIntervalMs) || 0);
     const lastPrunedAt = lastRecoverySnapshotPruneAtByProject.get(projectKey) || 0;
@@ -558,41 +659,77 @@ export async function gcWorktreesAsync(projectDir, onMsg = () => {}, {
           onMsg(`GC: skipping terminal worktree cleanup for WI#${wiId}; a job still holds the bench`);
           continue;
         }
-        let cleanupResult = null;
-        try {
-          const atlasDispose = disposeTerminalWorkItemAtlasGraph(projectDir, wiId, wtDir, {
-            includeWarmed: !shouldPreserveUnmergedCompleteAtlasView(wi),
-          });
-          if (atlasDispose?.deferredInUse) {
-            onMsg(`GC: WI#${wiId} ATLAS view DB still in use; deferring its delete to the next GC (${(atlasDispose.errors || []).filter((e) => e.inUse).map((e) => e.path).join(", ")})`);
+        // The checkout, the branch and the work item's branch fields belong
+        // to the work this pass found (19a0a31 recheck 2): checked here, under
+        // the checkout's lock before it is disposed of, again before the
+        // branch is deleted, and in the transaction that clears the fields.
+        // A merged branch goes only at the commit its merge took.
+        const owner = gcOwnershipOf(wi);
+        const shouldDeleteBranch = shouldDeleteBranchForInactiveWi(wi);
+        let expectedTip = null;
+        if (shouldDeleteBranch) {
+          const plan = await gcBranchPlan(projectDir, wi, owner, { timing, signal });
+          if (plan.keep) {
+            onMsg(`GC: keeping WI#${wiId} worktree and branch ${wi.branch_name}: ${plan.keep}`);
+            retained++;
+            continue;
           }
+          expectedTip = plan.expectedTip;
+        }
+        let cleanupResult = null;
+        const ownership = gcCheckoutOwnership(projectDir, wtDir, wi, owner, {
+          expectedTip,
+          signal,
+          beforeRemoval: () => {
+            const atlasDispose = disposeTerminalWorkItemAtlasGraph(projectDir, wiId, wtDir, {
+              includeWarmed: !shouldPreserveUnmergedCompleteAtlasView(wi),
+            });
+            if (atlasDispose?.deferredInUse) {
+              onMsg(`GC: WI#${wiId} ATLAS view DB still in use; deferring its delete to the next GC (${(atlasDispose.errors || []).filter((e) => e.inUse).map((e) => e.path).join(", ")})`);
+            }
+          },
+        });
+        try {
           cleanupResult = await timing.step(`terminal WI#${wiId} snapshot/remove`, () => gcSnapshotAndRemoveWorktreeAsync(projectDir, wtDir, wi, {
             wiId,
             reason: "startup-gc-terminal-worktree",
             label: "terminal",
             onMsg,
             signal,
+            ownership,
           }), { gitCwd: wtDir });
         } catch (err) {
           if (isAbortError(err)) throw err;
           onMsg(`GC: failed to clean terminal worktree for WI#${wiId}: ${err?.message || err}`);
           continue;
         }
+        if (cleanupResult?.reason === "superseded") {
+          onMsg(`GC: keeping WI#${wiId} worktree and branch ${wi.branch_name || "(none)"}: ${ownership.reason()}`);
+          retained++;
+          continue;
+        }
         if (cleanupResult?.snapshotDir) preserved++;
         if (cleanupResult?.skipped || (cleanupResult?.existed && !cleanupResult?.removed)) continue;
-        const shouldDeleteBranch = shouldDeleteBranchForInactiveWi(wi);
         let branchCleanup = null;
         if (shouldDeleteBranch && wi.branch_name) {
+          if (!owner.stillOwned()) {
+            onMsg(`GC: WI#${wiId} changed after its worktree was removed; keeping its branch ${wi.branch_name} and branch fields`);
+            removed++;
+            continue;
+          }
           branchCleanup = await timing.step(`WI#${wiId} branch cleanup`, () => deleteBranchPreservingTipAsync(projectDir, wi.branch_name, {
             reason: wi.status === "canceled" ? "startup-gc-canceled-branch" : "startup-gc-merged-branch",
             wiId,
             onMsg,
             signal,
+            expectedTip,
           }), { gitCwd: projectDir });
-          if (branchCleanup.ok) {
-            clearWorkItemBranchState(wi, { clearMergeState: wi.status === "canceled" });
-          } else {
+          // The queue fields go only for a branch confirmed gone, and only
+          // while the work item is still the one this pass looked at.
+          if (!branchCleanup.ok) {
             onMsg(`GC: retained WI#${wiId} branch ${wi.branch_name} (${branchCleanup.reason})`);
+          } else if (!clearWorkItemBranchStateIfOwned(wi, owner, { clearMergeState: wi.status === "canceled" })) {
+            onMsg(`GC: WI#${wiId} changed while its branch ${wi.branch_name} was cleaned up; its branch fields are left as they are`);
           }
         }
         const ctxDir = contextDir(wiScopeId(wiId), projectDir);
@@ -608,40 +745,69 @@ export async function gcWorktreesAsync(projectDir, onMsg = () => {}, {
           continue;
         }
         if (!holdsBench) {
-          let cleanupResult = null;
-          try {
+          // As for a terminal work item: owned by the work this pass found,
+          // and a merged branch only at the commit that merged (19a0a31
+          // recheck 2).
+          const owner = wi ? gcOwnershipOf(wi) : null;
+          const staleBranch = wi?.branch_name || null;
+          const shouldDeleteBranch = shouldDeleteBranchForInactiveWi(wi);
+          let expectedTip = null;
+          if (staleBranch && shouldDeleteBranch) {
+            const plan = await gcBranchPlan(projectDir, wi, owner, { timing, signal });
+            if (plan.keep) {
+              onMsg(`GC: keeping WI#${wiId} worktree and branch ${staleBranch}: ${plan.keep}`);
+              retained++;
+              continue;
+            }
+            expectedTip = plan.expectedTip;
+          }
+          const disposeAtlas = () => {
             const atlasDispose = disposeTerminalWorkItemAtlasGraph(projectDir, wiId, wtDir);
             if (atlasDispose?.deferredInUse) {
               onMsg(`GC: WI#${wiId} ATLAS view DB still in use; deferring its delete to the next GC (${(atlasDispose.errors || []).filter((e) => e.inUse).map((e) => e.path).join(", ")})`);
             }
+          };
+          let cleanupResult = null;
+          const ownership = gcCheckoutOwnership(projectDir, wtDir, wi, owner, { expectedTip, signal, beforeRemoval: disposeAtlas });
+          try {
             cleanupResult = await timing.step(`inactive WI#${wiId} snapshot/remove`, () => gcSnapshotAndRemoveWorktreeAsync(projectDir, wtDir, wi, {
               wiId,
               reason: "startup-gc-inactive-worktree",
               label: "inactive",
               onMsg,
               signal,
+              ownership,
             }), { gitCwd: wtDir });
           } catch (err) {
             if (isAbortError(err)) throw err;
             onMsg(`GC: failed to clean inactive worktree for WI#${wiId}: ${err?.message || err}`);
             continue;
           }
+          if (cleanupResult?.reason === "superseded") {
+            onMsg(`GC: keeping WI#${wiId} worktree and branch ${staleBranch || "(none)"}: ${ownership.reason()}`);
+            retained++;
+            continue;
+          }
           if (cleanupResult?.snapshotDir) preserved++;
           if (cleanupResult?.skipped || (cleanupResult?.existed && !cleanupResult?.removed)) continue;
-          const staleBranch = wi?.branch_name || null;
-          const shouldDeleteBranch = shouldDeleteBranchForInactiveWi(wi);
           let branchCleanup = null;
           if (staleBranch && shouldDeleteBranch) {
+            if (!owner.stillOwned()) {
+              onMsg(`GC: WI#${wiId} changed after its worktree was removed; keeping its branch ${staleBranch} and branch fields`);
+              removed++;
+              continue;
+            }
             branchCleanup = await timing.step(`WI#${wiId} branch cleanup`, () => deleteBranchPreservingTipAsync(projectDir, staleBranch, {
               reason: wi.status === "canceled" ? "startup-gc-canceled-inactive-branch" : "startup-gc-merged-inactive-branch",
               wiId,
               onMsg,
               signal,
+              expectedTip,
             }), { gitCwd: projectDir });
-            if (branchCleanup.ok) {
-              clearWorkItemBranchState(wi, { clearMergeState: wi.merge_state === "merged" });
-            } else {
+            if (!branchCleanup.ok) {
               onMsg(`GC: retained WI#${wiId} branch ${staleBranch} (${branchCleanup.reason})`);
+            } else if (!clearWorkItemBranchStateIfOwned(wi, owner, { clearMergeState: wi.merge_state === "merged" })) {
+              onMsg(`GC: WI#${wiId} changed while its branch ${staleBranch} was cleaned up; its branch fields are left as they are`);
             }
           } else if (staleBranch) {
             onMsg(`GC: retained WI#${wiId} branch ${staleBranch} (merge_state=${wi?.merge_state || "null"})`);
@@ -705,8 +871,8 @@ export async function gcWorktreesAsync(projectDir, onMsg = () => {}, {
     try { await timing.step("git worktree prune", () => gitExecAsync(["worktree", "prune"], projectDir, { signal }), { gitCwd: projectDir }); } catch (err) { if (isAbortError(err)) throw err; }
 
     await gcSubRepositories();
-    if (removed > 0 || cleaned > 0 || preserved > 0) {
-      onMsg(`GC: cleaned up ${removed} leftover worktree(s), reset ${cleaned} held dirty worktree(s), preserved ${preserved} snapshot(s)`);
+    if (removed > 0 || cleaned > 0 || preserved > 0 || retained > 0) {
+      onMsg(`GC: cleaned up ${removed} leftover worktree(s), reset ${cleaned} held dirty worktree(s), preserved ${preserved} snapshot(s)${retained > 0 ? `, kept ${retained} worktree(s) whose work changed or continued` : ""}`);
     }
   } finally {
     timing.finish();

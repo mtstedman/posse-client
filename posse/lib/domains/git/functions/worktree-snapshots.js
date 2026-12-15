@@ -901,11 +901,13 @@ export async function preserveStashCommitSnapshotAsync(
 export function preserveBranchTipSnapshot(
   projectDir,
   branchName,
-  { reason = "branch-cleanup", wiId = null, onMsg = null } = {},
+  { reason = "branch-cleanup", wiId = null, onMsg = null, commit = null } = {},
 ) {
   if (!branchName) return null;
   try {
-    const branchHash = gitExec(["rev-parse", "--verify", `${branchName}^{commit}`], projectDir).trim();
+    // The commit the caller is about to delete, or the local branch's own,
+    // by full ref: never a tag of the same name (19a0a31 rollback review 5).
+    const branchHash = gitExec(["rev-parse", "--verify", `${commit || `refs/heads/${branchName}`}^{commit}`], projectDir).trim();
     const snapshotReason = `${reason}-${safeFilename(branchName)}`;
     const dedupHash = branchHash.slice(0, 16);
     const existingDedupRef = findExistingDedupSnapshotRef(projectDir, {

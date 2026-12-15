@@ -7,7 +7,7 @@ import { parkDirtyWorktreeRecovery } from "../../functions/helpers/dirty-worktre
 import { settleWorktreeLockTimeout } from "../../functions/helpers/worktree-lock-recovery.js";
 import crypto from "crypto";
 import fs from "node:fs";
-import { completeAttempt, createJob, getAttempts, getDependents, getJob, getWorkItem, isLeaseValid, abandonJobScopeExpansionRequest, listActiveFileLocks, logEvent, rewireDependency, runInTransaction, settleJobScopeExpansionAttempt, setAttemptCommitHash, setJobResult, storeArtifact, updateJobPayload, updateJobProvider } from "../../../queue/functions/index.js";
+import { completeAttempt, createJob, getAttempts, getDependents, getJob, getWorkItem, isLeaseValid, abandonJobScopeExpansionRequest, listActiveFileLocks, liveScopeRequestParksAttempt, logEvent, rewireDependency, runInTransaction, settleJobScopeExpansionAttempt, setAttemptCommitHash, setJobResult, storeArtifact, updateJobPayload, updateJobProvider } from "../../../queue/functions/index.js";
 import { parseFileRequest, splitFileRequestsByRisk } from "../../../handoff/functions/index.js";
 import { dropEmptyMaterializationsForJob, materializedPathsForJob } from "../../../handoff/functions/helpers/file-materialization.js";
 import { isArtifactMode } from "../../../artifacts/functions/index.js";
@@ -396,24 +396,35 @@ export async function handlePostExecutionForWorker({
         // A live wait timing out does not invalidate the requested fix. Keep
         // its exact-path approval actionable after a BLOCKED handoff instead
         // of replacing it with a generic recovery question.
-        const parkLiveRequest = agentCompletionLog.status === "BLOCKED"
-          && pendingScopeRequest?.live_wait === true && !pendingScopeRequest.decision
-          && AWAITING_ANSWER_GATE_JOB_STATUSES.includes(getJob(Number(pendingScopeRequest.approval_job_id))?.status);
+        // An approval whose path another work item owns is taken only at a
+        // lease: whatever the agent reported, park and requeue it without an
+        // attempt charge, its work preserved.
+        const ownershipDeferred = pendingScopeRequest?.live_wait === true
+          && pendingScopeRequest.decision === "approved" && !!pendingScopeRequest.ownership_deferred;
+        const parkLiveRequest = liveScopeRequestParksAttempt(pendingScopeRequest, {
+          completionStatus: agentCompletionLog.status,
+          gateStatus: pendingScopeRequest ? getJob(Number(pendingScopeRequest.approval_job_id))?.status : null,
+        });
         if (
           (scopePauseJob?.status === "waiting_on_human" || (scopePauseJob?.status === "running" && parkLiveRequest))
           && pendingScopeRequest
           && (!pendingScopeRequest.attempt_id || Number(pendingScopeRequest.attempt_id) === Number(attempt.id))
         ) {
           if (wtPath) await preserveWorkForResume(job, attempt.id, wtPath);
+          const deferredOwner = ownershipDeferred ? pendingScopeRequest.ownership_deferred : null;
           completeAttempt(attempt.id, {
             status: "interrupted",
             duration_ms: Date.now() - startTime,
-            error_text: `Paused for scope approval: ${pendingScopeRequest.path}`,
+            error_text: deferredOwner
+              ? `Paused for ownership: approved scope ${deferredOwner.path} is held by WI#${deferredOwner.work_item_id}`
+              : `Paused for scope approval: ${pendingScopeRequest.path}`,
           });
           const settled = settleJobScopeExpansionAttempt({ jobId: job.id, attemptId: attempt.id, parkLiveRequest });
           this.emit(
             job.id,
-            `${C.yellow}[scope] WI#${job.work_item_id} job #${job.id}: provider call paused for ${pendingScopeRequest.path}${settled.finalized ? `; human decision ${settled.decision}` : "; awaiting human decision"}${C.reset}`,
+            deferredOwner
+              ? `${C.yellow}[scope] WI#${job.work_item_id} job #${job.id}: approved ${deferredOwner.path} is held by WI#${deferredOwner.work_item_id}; ${settled.finalized ? "requeued without an attempt charge to take it at its next lease" : `settle ${settled.code || "pending"}`}${C.reset}`
+              : `${C.yellow}[scope] WI#${job.work_item_id} job #${job.id}: provider call paused for ${pendingScopeRequest.path}${settled.finalized ? `; human decision ${settled.decision}` : "; awaiting human decision"}${C.reset}`,
           );
           refreshAndExtractInsightsFromModule(job.work_item_id);
           this._cleanupWorktreeIfDone(job.work_item_id);

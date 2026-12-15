@@ -19,6 +19,9 @@ function commandFailure(args, error) {
   const failure = error instanceof Error ? error : new Error(String(error || "git failed"));
   failure.stdout = error?.stdout == null ? "" : String(error.stdout);
   failure.stderr = error?.stderr == null ? "" : String(error.stderr);
+  // Read before the code below takes its place: Git was cut short, and gave
+  // no status of its own.
+  if (error?.code === "ETIMEDOUT" || (error?.killed === true && error?.signal === "SIGTERM" && error?.name !== "AbortError")) failure.timedOut = true;
   failure.status = Number.isInteger(error?.status) ? error.status : (Number.isInteger(error?.code) ? error.code : 1);
   failure.code = failure.status;
   failure.gitCommandFailed = true;

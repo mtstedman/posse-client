@@ -35,7 +35,8 @@ import { yieldNow } from "../../runtime/functions/yield.js";
 import { runSchedulerBootMaintenanceInWorker } from "../functions/boot-maintenance.js";
 import { coordinateSchedulerBoot } from "../functions/boot-coordination.js";
 import { providerEnvironmentProbe, formatProviderEnvironmentFailure } from "../../system/functions/provider-environment.js";
-import { awaitSchedulerWorkersForShutdown, awaitSessionStopDrain, coordinateSchedulerStop } from "../functions/shutdown-coordination.js";
+import { awaitInFlightMergesBeforeRelease, awaitSchedulerWorkersForShutdown, awaitSessionStopDrain, coordinateSchedulerStop } from "../functions/shutdown-coordination.js";
+import { inFlightMerges as processInFlightMerges } from "../../queue/classes/InFlightMerges.js";
 import { formatProviderAuthLivenessProbe, formatWorkspaceHealthCriticalDetail, formatWorkspaceHealthProbe, providerAuthLivenessProbe, workspaceHealthProbeAsync } from "../../system/functions/preflight-probes.js";
 import { DEADLOCK_TERMINAL_STATUSES, LOCK_HOLDING_JOB_STATUSES, RESERVED_SLOT_IMPLEMENTATION_JOB_TYPES, SLOT_CAPPED_PLANNING_JOB_TYPES, TERMINAL_JOB_STATUSES } from "../../../catalog/job.js";
 import { WAITING_LANE_JOB_TYPE } from "../../../catalog/waiting-lane.js";
@@ -167,6 +168,10 @@ export class Scheduler {
     this.leaseSec = this._leaseSecExplicit ? opts.leaseSec : readPositiveIntSetting("default_lease_seconds", DEFAULT_LEASE_SEC);
     this.concurrency = this._concurrencyExplicit ? opts.concurrency : readPositiveIntSetting("scheduler_concurrency", DEFAULT_CONCURRENCY);
     this.leaseManager = opts.leaseManager || getLeaseManager({ defaultDurationSec: this.leaseSec });
+    // Merges holding the merge lock in this process (queue withMergeLock). An
+    // operator's merge runs outside the worker map; the run loop keeps
+    // scheduler ownership until they end.
+    this._inFlightMerges = opts.inFlightMerges || processInFlightMerges;
     this._hasDisplay = !!opts.hasDisplay;
     // A shared run (posse go inside a live session) stays open when its queue
     // empties; see pairing/functions/shared-run.js.
@@ -2678,6 +2683,9 @@ export class Scheduler {
       this._stopRunLoopKeepAlive();
       unsubscribeQueueWake();
       const shutdownReason = this._lockLost ? "lock_lost" : (this._stopRequested ? "stop_requested" : "run_loop_exit");
+      // Ownership (and lock renewal, which runs while the run's worker map is
+      // set) lasts until no merge in this process is still committing.
+      await awaitInFlightMergesBeforeRelease(this);
       this.stop({ activeWorkers, reason: shutdownReason, fromRunLoop: true });
       this._activeRunWorkers = null;
       this._sharedTrunkPoller = null;
@@ -2736,19 +2744,29 @@ export class Scheduler {
    * interrupted) and release this owner's scheduler lock, so a restart
    * neither waits out lock contention nor books the attempts as crash
    * orphans. Records no clean-shutdown marker. Synchronous; never throws.
+   *
+   * keepSchedulerLock: the exit interrupts a merge whose git commit and hooks
+   * may outlive this process. The lock row is left to go stale, so a restart
+   * waits out the boot lock contention instead of merging under them.
    */
-  releaseForForcedExit({ reason = "Forced shutdown" } = {}) {
+  releaseForForcedExit({ reason = "Forced shutdown", keepSchedulerLock = false } = {}) {
     this._sessionMonitor?.stopHeartbeat();
     const result = { requeued: 0, interruptedAttempts: 0, jobIds: [], lockReleased: false };
     try {
       Object.assign(result, requeueOwnedJobsForForcedExit(this.ownerId, { reason }));
     } catch { /* the next boot's force-requeue remains the fallback */ }
+    if (keepSchedulerLock) {
+      try { this.schedulerLock.stopRenewal(); } catch { /* the process exits next */ }
+    } else {
+      try {
+        this.schedulerLock.release();
+        result.lockReleased = true;
+      } catch { /* lock self-heals via expiry and heartbeat-stale takeover */ }
+    }
     try {
-      this.schedulerLock.release();
-      result.lockReleased = true;
-    } catch { /* lock self-heals via expiry and heartbeat-stale takeover */ }
-    try {
-      log.warn("scheduler", "Forced exit released scheduler ownership", {
+      log.warn("scheduler", keepSchedulerLock
+        ? "Forced exit requeued scheduler jobs and kept the scheduler lock for an interrupted merge"
+        : "Forced exit released scheduler ownership", {
         ownerId: this.ownerId,
         reason,
         requeued: result.requeued,

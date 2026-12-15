@@ -1,5 +1,6 @@
 import { AGENT_COORDINATION_MODE_VALUES } from "../../../catalog/setting-policy.js";
 import { pruneTestHandoff } from "../../verification/functions/test-capability.js";
+import { testRunner } from "../../testing/classes/TestRunnerClient.js";
 import { pruneBlockedFileRequirements } from "../../runtime/functions/blocked-file-requirements.js";
 // Handoff context builder + deterministic context enrichment.
 //
@@ -1514,6 +1515,7 @@ export async function handoff(input, { providerName = null, reviewerChildIdentit
     ?? null;
 
   const recipient = packet.recipient;
+  if (packet.cwd) await testRunner.warm(packet.cwd);
   const runnableTests = pruneTestHandoff(packet, packet.cwd, { jobId: packet.job_id });
   if (runnableTests !== packet) {
     packet.test_command = runnableTests.test_command;

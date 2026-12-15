@@ -16,7 +16,7 @@ import { classifyNestedRunnerInfrastructureFailure } from "../../../verification
 export { classifyNestedRunnerInfrastructureFailure } from "../../../verification/functions/test-runner-failure.js";
 import { resolveFrozenTestPlan } from "./frozen-test-plan.js";
 export { resolveFrozenTestPlan } from "./frozen-test-plan.js";
-import { currentCommit, currentHeadRef, repositoryFingerprint, repositoryRoot, worktreeFingerprint, dirtyPathDigests, dirtyFingerprintFromDigests, environmentFilesFingerprint, isAncestorCommit, porcelain, porcelainChangedPaths } from "../../../verification/functions/receipt-fingerprint.js";
+import { currentCommit, currentHeadRef, repositoryFingerprint, repositoryRoot, worktreeFingerprint, dirtyPathDigests, dirtyFingerprintFromDigests, environmentFilesFingerprint, isAncestorCommit, nestedRepositoryTrees, porcelain, porcelainChangedPaths } from "../../../verification/functions/receipt-fingerprint.js";
 export { dirtyWorktreeFingerprint, environmentFilesFingerprint, porcelainChangedPaths } from "../../../verification/functions/receipt-fingerprint.js";
 import { unitTestCommandResult, effectiveVerificationPolicy, runVerificationChecks, runFrozenTestPlanOnce, runUnitTestFilesInSlot, didInvokeTestFile, testCoverageStatus, aggregateCheckCoverageStatus } from "./frozen-test-execution.js";
 export { runFrozenTestPlanOnce, testCoverageStatus, aggregateCheckCoverageStatus } from "./frozen-test-execution.js";
@@ -34,6 +34,7 @@ import { knownRedCommandsFromReceipts } from "./known-red-test-history.js";
 import { getDb } from "../../../../shared/storage/functions/index.js";
 import { siblingJobScopePaths } from "../../../queue/functions/file-locks.js";
 import { gitExecAsync } from "../../../git/functions/utils.js";
+import { resolveTargetBranchAsync } from "../../../git/functions/target-branch.js";
 import "../../../providers/functions/shared/windows-spawn.js";
 import { parseCommandArguments } from "../../../../shared/scope/functions/test-command.js";
 import "../../../../shared/platform/functions/subprocess-output.js";
@@ -503,6 +504,11 @@ export async function executeReceipt({
   const actualCommit = await currentCommit(cwd);
   const originalHeadRef = await currentHeadRef(cwd);
   const initialPorcelain = await porcelain(cwd);
+  // What this run read in nested checkouts its tree does not record: the
+  // merge gate reuses it only for a candidate that mounts the same. None is
+  // left unsaid (a receipt naming none covers a candidate mounting none);
+  // unknown, when they could not be read, is never reused.
+  const nestedRepositories = await nestedRepositoryTrees(cwd);
   // Hashed once: the receipt identity and the pre-run cleanup snapshot are
   // the same bytes.
   const initialDirtyDigests = initialPorcelain ? await dirtyPathDigests(cwd, initialPorcelain) : null;
@@ -522,6 +528,8 @@ export async function executeReceipt({
       ? dirtyFingerprintFromDigests(actualCommit, initialPorcelain, initialDirtyDigests)
       : worktreeFingerprint(actualCommit, initialPorcelain),
     tree_state: initialPorcelain === "" ? "clean" : "dirty",
+    ...(nestedRepositories?.length ? { nested_repositories: nestedRepositories }
+      : nestedRepositories ? {} : { nested_repositories_unknown: true }),
   };
   const testedIntegratedDescendant = !!(
     commitHash
@@ -885,7 +893,8 @@ export function lineageBaseCommit(job, payload) {
  * `scopePaths` is every in-scope changed path, the change to project back
  * when a failure is compared with the base tree. `addedPaths` are the `paths`
  * the lineage created (added, or the new side of a rename or copy): the base
- * tree has no such file.
+ * tree has no such file. A modified file identical to the target branch's at
+ * the merge base is not in `paths`.
  */
 export async function lineageChangedTestPaths({
   job,
@@ -906,9 +915,38 @@ export async function lineageChangedTestPaths({
   const foreign = unfinishedTestOwners(job, payload);
   const allowed = file => inScope(file) && !foreign.has(file);
   const runnable = file => allowed(file) && !exclude.includes(file);
+  const modified = native.modified.filter(runnable);
+  const unchangedFromTarget = await pathsUnchangedFromTarget(cwd, head, modified);
   return { base: native.base, scopePaths: native.paths.filter(allowed),
-    paths: [...native.added, ...native.modified].filter(runnable).sort(),
+    paths: [...native.added.filter(runnable), ...modified.filter(file => !unchangedFromTarget.has(file))].sort(),
     addedPaths: native.added.filter(runnable) };
+}
+
+/**
+ * The `paths` whose content at `head` (the working tree when null) equals
+ * the target branch's at their merge base. A lineage base can sit on the
+ * branch after an earlier edit, so restoring a test to the target's blob
+ * still differs from it; such a file is not this change's test. Empty when
+ * the target or merge base cannot be read, or when `head` is already on the
+ * target (a lineage committed to the target itself): every path stays changed.
+ */
+async function pathsUnchangedFromTarget(cwd, head, paths) {
+  if (paths.length === 0) return new Set();
+  try {
+    const target = await resolveTargetBranchAsync(cwd);
+    const [headCommit, mergeBase] = await Promise.all([
+      gitExecAsync(["rev-parse", "--verify", `${head || "HEAD"}^{commit}`], cwd),
+      gitExecAsync(["merge-base", head || "HEAD", target], cwd),
+    ]).then(values => values.map(value => String(value).trim()));
+    if (!/^[0-9a-f]{40,64}$/i.test(mergeBase) || mergeBase === headCommit) return new Set();
+    // --relative: Git names paths from the repository root, `paths` from
+    // the project, which may be nested under it.
+    const differing = new Set(String(await gitExecAsync(["diff", "--relative", "--name-only", "--no-renames", "-z", mergeBase,
+      ...(head ? [head] : []), "--", ...paths.map(file => `:(literal)${file}`)], cwd, { trim: false })).split("\0"));
+    return new Set(paths.filter(file => !differing.has(file)));
+  } catch {
+    return new Set();
+  }
 }
 
 /**
@@ -959,6 +997,8 @@ export async function ensurePostChangeTestReceipt({
   signal = null,
 } = {}) {
   if (!cwd) return null;
+  // The prune, plan and runs below ask the worker synchronously.
+  await testRunner.warm(cwd);
   payload = pruneJobTests(job, payload, cwd);
   const effectivePolicy = effectiveVerificationPolicy({ cwd, policy, timeoutMs, idleTimeoutMs });
   const assessedCommit = commitHash || await currentCommit(cwd);

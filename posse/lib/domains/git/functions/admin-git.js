@@ -38,15 +38,6 @@ export function findAdminLegacyWorktree(projectDir, wiId) {
   }
 }
 
-function adminBranchExists(projectDir, branchName) {
-  try {
-    adminGitExec(["show-ref", "--verify", "--quiet", `refs/heads/${branchName}`], projectDir, { timeoutMs: 5000 });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function recoveryRefPart(value, fallback) {
   const normalized = String(value || "")
     .trim()
@@ -55,21 +46,58 @@ function recoveryRefPart(value, fallback) {
   return normalized || fallback;
 }
 
+/**
+ * The operator lane's branch deletion, on system Git: the same contract as the
+ * native git.worktree.deleteBranchPreservingTip (worktree-branch-ops.js), which
+ * this lane cannot call (19a0a31 branch deletion review). One commit is
+ * examined, kept and deleted: `expectedTip`, or the commit refs/heads/<branch>
+ * holds now. A symbolic branch and one a worktree has checked out, is
+ * rebasing or is bisecting are refused, asked again once the commit is kept,
+ * right before the ref goes (19a0a31 expanded review C6); so is the target
+ * itself, which would be its own proof of being merged (C7). The ref goes in
+ * one compare-and-swap at that commit without following a symbolic ref.
+ */
 export function adminDeleteBranchPreservingTip(projectDir, branchName, {
   targetBranch = "main",
   reason = "branch-cleanup",
   wiId = null,
   onMsg = null,
+  expectedTip = null,
 } = {}) {
   const branch = String(branchName || "").trim();
   if (!branch) return { ok: true, existed: false, deleted: false, snapshotRef: null, reason: "missing_branch_name" };
-  if (!adminBranchExists(projectDir, branch)) {
-    return { ok: true, existed: false, deleted: false, snapshotRef: null, reason: "branch_missing" };
+  const kept = (why, error = null, snapshotRef = null) => ({
+    ok: false, existed: true, deleted: false, snapshotRef, reason: why, ...(error ? { error } : {}),
+  });
+  const git = (args) => adminGitExec(args, projectDir, { timeoutMs: 5000 });
+  const ref = `refs/heads/${branch}`;
+  let symbolic = false;
+  try { git(["symbolic-ref", "-q", ref]); symbolic = true; } catch { symbolic = false; }
+  if (symbolic) return kept("branch_symbolic", `${branch} is a symbolic reference; it is not deleted`);
+  const target = `refs/heads/${targetBranch}`;
+  let targetRef = target;
+  try { targetRef = git(["symbolic-ref", "-q", target]) || target; } catch { /* not symbolic */ }
+  if (target === ref || targetRef === ref) return kept("branch_is_target", `${branch} is the target branch its commits are checked against; it is not deleted`);
+  let tip;
+  try {
+    tip = adminLocalBranchCommit(projectDir, ref);
+  } catch (error) {
+    return kept("branch_delete_failed", error?.message || String(error));
+  }
+  if (!tip) return { ok: true, existed: false, deleted: false, snapshotRef: null, reason: "branch_missing" };
+  if (expectedTip && String(expectedTip).toLowerCase() !== tip.toLowerCase()) {
+    return kept("branch_moved", `${branch} is at ${tip}, not ${expectedTip}`);
+  }
+  try {
+    const inUse = adminBranchInUse(projectDir, ref);
+    if (inUse) return kept("branch_in_use", inUse);
+  } catch (error) {
+    return kept("branch_delete_failed", error?.message || String(error));
   }
 
   let ancestorSafe = false;
   try {
-    adminGitExec(["merge-base", "--is-ancestor", branch, targetBranch], projectDir, { timeoutMs: 5000 });
+    git(["merge-base", "--is-ancestor", tip, target]);
     ancestorSafe = true;
   } catch {
     ancestorSafe = false;
@@ -82,39 +110,78 @@ export function adminDeleteBranchPreservingTip(projectDir, branchName, {
     const reasonPart = recoveryRefPart(reason, "cleanup").replace(/\//g, "-");
     snapshotRef = `refs/posse/recovery/${wiPart}-${reasonPart}-${branchPart}-${Date.now()}`;
     try {
-      adminGitExec(["update-ref", snapshotRef, branch], projectDir, { timeoutMs: 5000 });
-      if (typeof onMsg === "function") onMsg(`Preserved ${branch} at ${snapshotRef} before branch cleanup`);
+      git(["update-ref", snapshotRef, tip]);
+      if (git(["rev-parse", "--verify", "--quiet", `${snapshotRef}^{commit}`]) !== tip) {
+        throw new Error(`${snapshotRef} does not hold ${tip}`);
+      }
     } catch (error) {
-      return {
-        ok: false,
-        existed: true,
-        deleted: false,
-        snapshotRef: null,
-        reason: "snapshot_failed",
-        error: error?.message || String(error),
-      };
+      return kept("snapshot_failed", error?.message || String(error));
     }
   }
 
+  let refusal = null;
   try {
-    adminGitExec(["branch", ancestorSafe ? "-d" : "-D", branch], projectDir);
+    const inUse = adminBranchInUse(projectDir, ref);
+    if (inUse) refusal = ["branch_in_use", inUse];
+    else git(["update-ref", "--no-deref", "-d", ref, tip]);
   } catch (error) {
-    return {
-      ok: false,
-      existed: true,
-      deleted: false,
-      snapshotRef,
-      reason: "branch_delete_failed",
-      error: error?.message || String(error),
-    };
+    let now = null;
+    try { now = adminLocalBranchCommit(projectDir, ref); } catch { now = null; }
+    refusal = [now && now !== tip ? "branch_moved" : "branch_delete_failed", error?.message || String(error)];
   }
-  return {
-    ok: !adminBranchExists(projectDir, branch),
-    existed: true,
-    deleted: !adminBranchExists(projectDir, branch),
-    snapshotRef,
-    reason: ancestorSafe ? "ancestor_merged" : "snapshot_preserved",
-  };
+  // Told once the deletion is settled, not between its check and the ref; and
+  // however it went, the snapshot being there.
+  if (snapshotRef && typeof onMsg === "function") onMsg(`Preserved ${branch} at ${snapshotRef} before branch cleanup`);
+  if (refusal) {
+    return kept(refusal[0], refusal[1], snapshotRef);
+  }
+  // The branch's own settings go with it, as `git branch -d` removes them.
+  try { git(["config", "--remove-section", `branch.${branch}`]); } catch { /* none of its own */ }
+  let gone = false;
+  try { gone = adminLocalBranchCommit(projectDir, ref) == null; } catch { gone = false; }
+  if (!gone) return kept("branch_still_exists", null, snapshotRef);
+  return { ok: true, existed: true, deleted: true, snapshotRef, reason: ancestorSafe ? "ancestor_merged" : "snapshot_preserved" };
+}
+
+// The commit a local branch holds, by its exact full ref: null when there is
+// no such branch. A Git failure throws.
+function adminLocalBranchCommit(projectDir, ref) {
+  const listing = adminGitExec(["for-each-ref", "--format=%(objectname) %(objecttype) %(refname)", ref], projectDir, { timeoutMs: 5000, trim: false });
+  for (const line of String(listing || "").split("\n")) {
+    const [oid, type, ...name] = line.trim().split(" ");
+    if (name.join(" ") !== ref) continue;
+    if (type !== "commit") throw new Error(`${ref} does not hold a commit`);
+    return oid;
+  }
+  return null;
+}
+
+// Where a worktree uses the branch: checked out, or reserved by a rebase or
+// bisect in progress (Git lists a rebasing checkout as detached), including
+// a stacked rebase that will move it (`rebase --update-refs`). null if none.
+function adminBranchInUse(projectDir, ref) {
+  let worktree = "";
+  for (const line of String(adminGitExec(["worktree", "list", "--porcelain"], projectDir, { timeoutMs: 5000, trim: false }) || "").split(/\r?\n/u)) {
+    if (line.startsWith("worktree ")) worktree = line.slice("worktree ".length);
+    else if (line === `branch ${ref}`) return `checked out at ${worktree}`;
+  }
+  const common = path.resolve(projectDir, adminGitExec(["rev-parse", "--git-common-dir"], projectDir, { timeoutMs: 5000 }));
+  let linked = [];
+  try { linked = fs.readdirSync(path.join(common, "worktrees")).map((name) => path.join(common, "worktrees", name)); } catch { linked = []; }
+  const short = ref.slice("refs/heads/".length);
+  for (const gitDir of [common, ...linked]) {
+    for (const [file, what] of [["rebase-merge/head-name", "being rebased"], ["rebase-apply/head-name", "being rebased"], ["BISECT_START", "being bisected"]]) {
+      let named = null;
+      try { named = fs.readFileSync(path.join(gitDir, file), "utf8").trim(); } catch { continue; }
+      if (named === ref || (file === "BISECT_START" && named === short)) return `${what} in ${gitDir}`;
+    }
+    // Three lines a branch, its ref first, as Git's own branch deletion
+    // reads them (19a0a31 recheck 3).
+    let updateRefs = "";
+    try { updateRefs = fs.readFileSync(path.join(gitDir, "rebase-merge", "update-refs"), "utf8"); } catch { continue; }
+    if (updateRefs.split(/\r?\n/u).some((line, index) => index % 3 === 0 && line.trim() === ref)) return `reserved by a rebase in ${gitDir}`;
+  }
+  return null;
 }
 
 // The stash route fails on worktrees whose index holds unmerged entries

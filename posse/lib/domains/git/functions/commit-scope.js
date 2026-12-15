@@ -15,7 +15,7 @@ import { log } from "../../../shared/telemetry/functions/logging/logger.js";
 import { listActiveFileLocks } from "../../queue/functions/file-locks.js";
 import { isInsideRoot, outsideLinkOnPath } from "../../runtime/functions/fs-safety.js";
 import { ThreadManager } from "../../../shared/concurrency/classes/ThreadManager.js";
-import { getGitAtlasPostCommitHookTimeoutMs } from "../../settings/functions/tunables.js";
+import { gitCommitTimeoutBudget, isGitCommitProcessTimeout } from "./workflow-git-utils.js";
 import { isUnderRoot, normalizeRoots } from "../../../shared/scope/functions/path.js";
 import { findActiveSiblingLockForPath } from "../../queue/functions/sibling-locks.js";
 import { MutationPolicy } from "../../../shared/scope/classes/MutationPolicy.js";
@@ -31,29 +31,8 @@ import { classifyScopedCommit, collectScopedCommitDiff, getGitCommitStyle } from
 import { projectPathToRepoPath, repoPathToProjectPath } from "./project-paths.js";
 
 const GIT_COMMAND_TIMEOUT_MS = 60_000;
-const DEFAULT_GIT_COMMIT_CORE_TIMEOUT_MS = 60_000;
-const DEFAULT_GIT_COMMIT_HOOK_GRACE_MS = 30_000;
 const GIT_COMMIT_WORKER_OVERHEAD_MS = 5 * 60 * 1000;
 const GIT_COMMIT_THREAD_MANAGER = new ThreadManager();
-
-function gitCommitTimeoutBudget() {
-  const coreTimeoutMs = DEFAULT_GIT_COMMIT_CORE_TIMEOUT_MS;
-  const postCommitHookTimeoutMs = getGitAtlasPostCommitHookTimeoutMs();
-  const hookGraceMs = DEFAULT_GIT_COMMIT_HOOK_GRACE_MS;
-  const processTimeoutMs = coreTimeoutMs + postCommitHookTimeoutMs + hookGraceMs;
-  return {
-    coreTimeoutMs,
-    postCommitHookTimeoutMs,
-    hookGraceMs,
-    processTimeoutMs,
-    legacyProcessTimeoutMs: null,
-  };
-}
-
-function isGitCommitProcessTimeout(err) {
-  const text = `${err?.message || ""}\n${err?.code || ""}\n${err?.signal || ""}`;
-  return /GIT_TIMEOUT|ETIMEDOUT|SIGTERM|timed out/i.test(text);
-}
 
 function isGitIndexLockError(err) {
   const text = [err?.message, err?.stderr, err?.stdout].filter(Boolean).join("\n");

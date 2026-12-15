@@ -4,6 +4,7 @@ import { normPath } from "../../../shared/scope/functions/path.js";
 import fs from "node:fs";
 import { gitExec } from "../../git/functions/utils.js";
 import { TEST_RUNNER_REMOVED_REASON } from "../../../catalog/verification.js";
+import { TEST_WORKER_UNAVAILABLE_REASON } from "../../../catalog/unit-test-runner.js";
 import { findCommandOnPath } from "../../../shared/platform/functions/command-launch.js";
 import { parseCommandArguments } from "../../../shared/scope/functions/test-command.js";
 import { discoverUnitTestCapability, resolveUnitTestInvocation } from "../../../shared/tools/functions/toolkit/unit-test-runner.js";
@@ -136,13 +137,17 @@ export function pruneTestHandoff(payload, cwd, { jobId = null, findCommand = fin
       if (!Array.isArray(next.tests_to_run)) next.tests_to_run = [];
     }
   }
+  // A worker that did not answer cannot show a selection unrunnable. Keep it;
+  // its execution reports the retryable infrastructure result instead.
+  const unchecked = [];
   if (payload.test_command) {
     const evaluate = () => testCommandCapability(payload.test_command, cwd, {
       filesToCreate: Array.isArray(payload.files_to_create) ? payload.files_to_create : [], findCommand, baselineCommit, posseRoot,
     });
     let reason = evaluate();
     if (linkedInstall(reason)) reason = evaluate();
-    if (reason && reason !== TEST_RUNNER_REMOVED_REASON) {
+    if (reason === TEST_WORKER_UNAVAILABLE_REASON) unchecked.push({ command: payload.test_command, reason });
+    else if (reason && reason !== TEST_RUNNER_REMOVED_REASON) {
       pruned.push({ command: payload.test_command, reason });
       next.test_command = null;
       // An explicit empty selection prevents fallback to an inherited plan.
@@ -156,10 +161,15 @@ export function pruneTestHandoff(payload, cwd, { jobId = null, findCommand = fin
       let reason = testFileCapability(file, cwd, capability, { findCommand, baselineCommit, posseRoot });
       if (linkedInstall(reason)) reason = testFileCapability(file, cwd, capability, { findCommand, baselineCommit, posseRoot });
       if (!reason || reason === TEST_RUNNER_REMOVED_REASON) return true;
+      if (reason === TEST_WORKER_UNAVAILABLE_REASON) {
+        unchecked.push({ path: file, reason });
+        return true;
+      }
       pruned.push({ path: file, reason });
       return false;
     });
   }
+  if (unchecked.length) log.warn("verification", "Kept tests the test worker could not check", { job_id: jobId, cwd, unchecked });
   if (!pruned.length) return restored ? next : payload;
   log.warn("verification", "Pruned unavailable tests from handoff", { job_id: jobId, cwd, pruned });
   next._pruned_tests = [...(next._pruned_tests || []), ...pruned].slice(-48);
