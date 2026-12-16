@@ -48,7 +48,7 @@ import { isAbortError } from "../../runtime/functions/yield.js";
 import { recordReviewedSourceMerge, reviewedSourceMergeTrailer } from "./reviewed-source-merge.js";
 import { recordMergedSource } from "./merged-source.js";
 import { isStillMergeWork } from "./merge-work.js";
-import { commitMessageAfterHooks, runCommitHook } from "./squash-commit-hooks.js";
+import { commitMessageAfterHooks, postCommitFailureSummary, runCommitHook } from "./squash-commit-hooks.js";
 import { advanceBranch, assertBranchInPlace, behindHeadGuidance, checkoutCollisions, moveCheckout, pathsBehindHead, takeBackUnfinishedMove, treeChanges } from "./target-checkout-move.js";
 import { unfinishedOperation } from "./checkout-ownership.js";
 import { crossWiImportsFromSentBackSources } from "../../queue/functions/cross-wi-deps.js";
@@ -1213,8 +1213,9 @@ export function createMergeWorkflowHelpers(context, {
     try {
       runCommitHook(gitMergeExec, cwd, "post-commit");
     } catch (error) {
-      log(`The post-commit hook failed after ${branch} merged into ${targetBranch}: ${firstGitLine(error)}`, {
-        json: { branch, target: targetBranch, post_commit_hook_failed: true, error: firstGitLine(error) },
+      const reason = postCommitFailureSummary(error);
+      log(`The post-commit hook failed after ${branch} merged into ${targetBranch}: ${reason}`, {
+        json: { branch, target: targetBranch, post_commit_hook_failed: true, error: reason },
       });
     }
   }

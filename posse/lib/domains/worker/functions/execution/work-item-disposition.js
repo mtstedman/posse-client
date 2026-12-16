@@ -129,8 +129,7 @@ export async function prepareWorkItemDispositionAnswer(worker, job, payload, act
       if (!branch) {
         return { ok: false, message: `WI#${workItemId}'s branch was already deleted by an earlier answer, so there is nothing left to merge; answer rebuild or abandon` };
       }
-      // A canceled upstream never merges: waiting on it would strand the
-      // work item with its question already answered.
+      // Recheck legacy offers against the current upstreams before claiming.
       const upstreams = staleCrossWiUpstreams(workItem);
       if (!crossWiUpstreamWaitAvailable(upstreams)) {
         return { ok: false, message: `Cannot wait: ${canceledCrossWiUpstreamsText(upstreams)}. Answer rebuild or abandon` };
@@ -200,6 +199,13 @@ function upstreamFate(status, count) {
 
 function rebuildFeedback(upstreams, note) {
   const ids = upstreams.map((upstream) => `WI#${upstream.source_work_item_id}`).join(", ") || "the upstream work item";
+  if (upstreams.some((upstream) => upstream.expected_source_generation)) {
+    return [
+      `REBUILD ON THE TARGET BRANCH: ${canceledCrossWiUpstreamsText(upstreams)}. The previous branch was deleted.`,
+      `Re-implement only this work item's changes on the current target branch. Preserve changes already merged there and do not restore the old handoff from ${ids}.`,
+      note ? `Operator note: ${note}` : null,
+    ].filter(Boolean).join(" ");
+  }
   const byStatus = new Map();
   for (const upstream of upstreams) {
     const status = ["failed", "canceled", CROSS_WI_UPSTREAM_MISSING].includes(upstream.status) ? upstream.status : "changed";

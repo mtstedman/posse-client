@@ -145,11 +145,16 @@ export async function reconcileReviewedHandoffsOnBoot(projectDir, { signal = nul
   const db = getDb();
   const jobs = db.prepare("SELECT * FROM jobs WHERE payload_json LIKE '%transfer_id%'").all().filter((job) => reviewedTransfers(job).length);
   if (!jobs.length) return { recovered: 0 };
+  let recovered = 0;
   // One bounded retry per restart also reconciles an unknown Git outcome whose
   // HEAD did not move. Normal unchanged polls retain the cached blocker.
   runImmediateTransaction(db, () => {
     for (const job of jobs.filter((entry) => entry.status === "queued" && !entry.lease_token)) {
-      const payload = parseJobPayload(job);
+      recovered += cancelUnusedReviewedTransfers(job.id, { staleOnly: true });
+      // Re-read after cancellation so the retry does not resurrect a stale handoff.
+      const current = db.prepare("SELECT payload_json FROM jobs WHERE id = ? AND status = 'queued' AND lease_token IS NULL").get(job.id);
+      if (!current || !reviewedTransfers(current).length) continue;
+      const payload = parseJobPayload(current);
       payload._cross_wi_file_syncs = payload._cross_wi_file_syncs.map((entry) => entry.transfer_id
         ? { ...entry, reconcile_requested_at: now() } : entry);
       db.prepare("UPDATE jobs SET payload_json = ?, updated_at = ? WHERE id = ? AND status = 'queued' AND lease_token IS NULL")
@@ -158,7 +163,7 @@ export async function reconcileReviewedHandoffsOnBoot(projectDir, { signal = nul
     }
   });
   const canceled = jobs.filter((job) => ["canceled", "dead_letter"].includes(job.status) && !job.lease_token);
-  if (!canceled.length) return { recovered: 0 };
+  if (!canceled.length) return { recovered };
   const listed = String(await gitExecAsync(["worktree", "list", "--porcelain", "-z"], projectDir, { signal, trim: false }));
   const branches = new Map();
   let root = null;
@@ -167,7 +172,6 @@ export async function reconcileReviewedHandoffsOnBoot(projectDir, { signal = nul
     if (field.startsWith("branch refs/heads/") && root) branches.set(field.slice(18), root);
   }
   const prefix = String(await gitExecAsync(["rev-parse", "--show-prefix"], projectDir, { signal }));
-  let recovered = 0;
   for (const job of canceled) {
     const wi = db.prepare("SELECT * FROM work_items WHERE id = ?").get(job.work_item_id);
     const worktree = branches.get(wi?.branch_name);

@@ -11,6 +11,7 @@ import { EVENT_TYPES, EVENT_ACTORS } from "../../../catalog/event.js";
 import { logDurableEvent } from "./events.js";
 import { reviewedDestinationChanged } from "../../git/functions/reviewed-destination-state.js";
 import { reviewedTransferTelemetry } from "../../observability/functions/reviewed-handoff-telemetry.js";
+import { staleCrossWiUpstreams } from "./work-item-dispositions.js";
 
 export function reviewedTransferBlockerKey(job, transfer) {
   const db = getDb();
@@ -40,12 +41,16 @@ export function cancelUnusedReviewedTransfers(jobId, { staleOnly = false, leaseT
     if (!job) return 0;
     const canceled = !job.lease_token && ["canceled", "dead_letter"].includes(job.status);
     const ownsStaleCleanup = staleOnly && leaseToken && job.lease_token === leaseToken && isLeaseValid(jobId, leaseToken);
-    if (!canceled && !ownsStaleCleanup) return 0;
+    // A queued job can hold a reservation indefinitely without another
+    // lease. Boot can return unused claims under the same write transaction.
+    const queuedCleanup = staleOnly && !leaseToken && !job.lease_token && job.status === "queued";
+    if (!canceled && !ownsStaleCleanup && !queuedCleanup) return 0;
     const unused = reviewedTransfers(job).filter((entry) => {
       if (!["reserved", "blocked"].includes(entry.state) || entry.applying_at) return false;
       if (!staleOnly) return true;
       const source = db.prepare("SELECT * FROM work_items WHERE id = ?").get(entry.source_work_item_id);
-      return !source || ["failed", "canceled"].includes(source.status) || workItemBranchGeneration(source) !== entry.source_generation;
+      return !source || ["failed", "canceled"].includes(source.status) || workItemBranchGeneration(source) !== entry.source_generation
+        || (queuedCleanup && staleCrossWiUpstreams(source).length > 0);
     });
     if (!unused.length) return 0;
     const wi = db.prepare("SELECT * FROM work_items WHERE id = ?").get(job.work_item_id);

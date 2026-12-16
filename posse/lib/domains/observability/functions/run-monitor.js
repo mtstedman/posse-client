@@ -81,6 +81,8 @@ export function projectMonitorEntry(stream, row) {
         ? `${monitorText(detail.role ?? row.role, 40) || "Agent"} model ${monitorText(status, 40) || "activity"}`
         : (detail.summary || message);
       if (detail.kind === "error" || failed) level = "error";
+    } else if (type === EVENT_TYPES.GIT_MERGE && detail.post_commit_hook_failed === true) {
+      level = "error";
     } else if (!visibleEvents.has(type) && !trouble.test(type)
       && !(type === EVENT_TYPES.JOB_CREATED && String(message).startsWith("Created human_input job:"))) return null;
   } else if (stream === "runtime") {

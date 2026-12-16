@@ -10,9 +10,8 @@
 //   the work item completes into review and merge) and abandon (cancel it and
 //   delete its branch).
 // - A completed work item whose cross-WI merge dependency points at a failed,
-//   canceled or purged upstream, so its merge defers forever. Its gate offers
-//   wait (keep deferring; resolved automatically once the upstream merges;
-//   not offered once an upstream was canceled or purged), rebuild (drop the
+//   canceled or purged upstream, or at an obsolete reviewed handoff. Its gate
+//   offers wait only for recoverable upstreams, rebuild (drop the
 //   branch with its inherited handoff commits and replan from the target
 //   branch) and abandon.
 //
@@ -501,7 +500,12 @@ export function crossWiUpstreamEpisode(upstream) {
 
 /** The upstream episodes a cross-WI upstream gate asks about. */
 export function crossWiUpstreamGateEpisodes(gate) {
-  const episodes = parseJobPayload(gate).upstream_episodes;
+  const payload = parseJobPayload(gate);
+  // Older clients offered wait even after the source merged without the
+  // reviewed transfer. Replace that question, including a previous wait answer.
+  if (payload.choices?.includes("wait") && Array.isArray(payload.upstream_work_items)
+      && !crossWiUpstreamWaitAvailable(payload.upstream_work_items)) return [];
+  const episodes = payload.upstream_episodes;
   return Array.isArray(episodes) ? episodes.map(String) : [];
 }
 
@@ -522,18 +526,15 @@ export function unaskedStaleCrossWiUpstreams(workItem, upstreams = staleCrossWiU
 }
 
 /**
- * "wait" means waiting for the upstreams to be recovered and merged. A
- * canceled work item is terminal and never merges, nor does a purged one,
- * and the merge needs every upstream merged, so with any upstream canceled
- * or purged the gate offers only rebuild and abandon.
+ * Only a failed source can still recover and merge the required revision.
+ * A later merge cannot prove a transfer from a discarded branch generation.
  */
 export function crossWiUpstreamWaitAvailable(upstreams = []) {
-  return !upstreams.some((upstream) => upstream.status === "canceled" || upstream.status === CROSS_WI_UPSTREAM_MISSING);
+  return upstreams.every((upstream) => upstream.status === "failed");
 }
 
 /**
- * "WI#1, WI#2 was/were canceled and will never merge" for the canceled
- * upstreams ("no longer exist(s) (purged)" for purged ones), or null.
+ * Explain why waiting cannot resolve the current dependencies.
  */
 export function canceledCrossWiUpstreamsText(upstreams = []) {
   const ids = (list) => list.map((upstream) => `WI#${upstream.source_work_item_id}`).join(", ");
@@ -543,7 +544,15 @@ export function canceledCrossWiUpstreamsText(upstreams = []) {
     canceled.length > 0 ? `${ids(canceled)} ${canceled.length === 1 ? "was" : "were"} canceled` : null,
     missing.length > 0 ? `${ids(missing)} ${missing.length === 1 ? "no longer exists" : "no longer exist"} (purged)` : null,
   ].filter(Boolean);
-  return parts.length > 0 ? `${parts.join(" and ")} and will never merge` : null;
+  const reasons = parts.length > 0 ? [`${parts.join(" and ")} and will never merge`] : [];
+  for (const upstream of upstreams) {
+    if (upstream.status === REVIEWED_HANDOFF_REASONS.INCOMPLETE) {
+      reasons.push(`WI#${upstream.source_work_item_id} already merged without proof that it included the reviewed edits`);
+    } else if (upstream.status === REVIEWED_HANDOFF_REASONS.GENERATION) {
+      reasons.push(`WI#${upstream.source_work_item_id}'s branch was replaced after the handoff`);
+    }
+  }
+  return reasons.join(" and ") || null;
 }
 
 function workItemLabel(workItem) {
@@ -667,7 +676,8 @@ function describeUpstream(upstream) {
   const paths = upstream.paths.length > 0
     ? ` (${upstream.paths.slice(0, 3).join(", ")}${upstream.paths.length > 3 ? ` +${upstream.paths.length - 3} more` : ""})`
     : "";
-  return `WI#${upstream.source_work_item_id} ${upstream.status}${paths}`;
+  const reviewed = [REVIEWED_HANDOFF_REASONS.INCOMPLETE, REVIEWED_HANDOFF_REASONS.GENERATION].includes(upstream.status);
+  return `WI#${upstream.source_work_item_id}${reviewed ? "" : ` ${upstream.status}`}${paths}`;
 }
 
 /**
@@ -685,7 +695,7 @@ export function crossWiUpstreamDispositionGateSpec(workItem, upstreams = []) {
     .filter((choice) => waitAvailable || choice !== "wait");
   const question = (hasBranch
     ? [
-      `${workItemLabel(workItem)} is complete but its merge is deferred: its branch carries unmerged edits handed off from ${upstreamList}, and it may only merge after ${upstreams.length === 1 ? "that work item merges" : "those work items merge"}.`,
+      `${workItemLabel(workItem)} is complete but its merge is deferred because its branch carries edits handed off from ${upstreamList}.`,
       waitAvailable
         ? `wait: keep deferring until ${upstreamIds} ${upstreams.length === 1 ? "is" : "are"} recovered and merged.`
         : `${canceledCrossWiUpstreamsText(upstreams)}, so waiting is not offered.`,
@@ -700,7 +710,7 @@ export function crossWiUpstreamDispositionGateSpec(workItem, upstreams = []) {
   return {
     work_item_id: workItem.id,
     job_type: "human_input",
-    title: `Upstream ${upstreamIds} will not merge: ${String(workItem.title || `WI#${workItem.id}`).slice(0, 100)}`.slice(0, 160),
+    title: `Handoff from ${upstreamIds} blocks merge of WI#${workItem.id} ${String(workItem.title || "").slice(0, 100)}`.slice(0, 160),
     priority: "high",
     payload_json: JSON.stringify({
       review_type: CROSS_WI_UPSTREAM_DISPOSITION_REVIEW_TYPE,

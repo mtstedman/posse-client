@@ -14,10 +14,24 @@
 import fs from "node:fs";
 import path from "node:path";
 
+import { MERGE_GATE_PROMPT_LINE_CHARS } from "../../../catalog/verification.js";
+import { scrubSecretText } from "../../../shared/telemetry/functions/logging/scrub-secret-text.js";
 import { withTemporaryMergeCandidateCheckout } from "./merge-candidate-checks.js";
 import { gitNameList, gitWorktreeRoot, topLiteralPathspec } from "./project-paths.js";
 
 const PRE_COMMIT_HOOKS = Object.freeze(["pre-commit", "prepare-commit-msg", "commit-msg"]);
+
+// Hooks often print setup banners before the failing check and retry advice
+// after it. Keep one actionable line without copying the transcript into events.
+export function postCommitFailureSummary(error) {
+  const output = [error?.stderr, error?.stdout].filter(Boolean).join("\n") || error?.message || error;
+  const lines = scrubSecretText(String(output || "").replace(/\x1b\[[0-9;]*m/g, ""))
+    .split(/[\r\n]+/).map(line => line.trim()).filter(Boolean);
+  const reason = lines.find(line => /^(?:✖ |not ok\b|FAIL\b|(?:PHP )?Fatal error:|\w*Error\b)|\berror TS\d+:/i.test(line))
+    || lines.find(line => /\b(?:failed|failure|error|fatal)\b/i.test(line))
+    || lines.at(-1) || "post-commit hook exited unsuccessfully";
+  return reason.slice(0, MERGE_GATE_PROMPT_LINE_CHARS);
+}
 
 export function runCommitHook(exec, cwd, name, args = [], { hooksPath = null } = {}) {
   exec([...(hooksPath ? ["-c", `core.hooksPath=${hooksPath}`] : []),

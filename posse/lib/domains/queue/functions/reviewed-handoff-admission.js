@@ -13,6 +13,7 @@ import { addCrossWiMergeDependency, collectCrossWiPathProvenance, getWorkItemMer
 import { now, TERMINAL_JOB_STATUSES } from "./common.js";
 import { notifyQueueStateChanged } from "./wakeups.js";
 import { blockedReviewedReservation } from "./reviewed-handoff-journal.js";
+import { staleCrossWiUpstreams } from "./work-item-dispositions.js";
 import { EVENT_TYPES, EVENT_ACTORS } from "../../../catalog/event.js";
 import { logDurableEvent } from "./events.js";
 import { reviewedTransferTelemetry } from "../../observability/functions/reviewed-handoff-telemetry.js";
@@ -123,6 +124,9 @@ export function reviewedHandoffAdmission(job, scope, { order, workItemLocks, job
     if (isSequenceAllocationPath(row.path) || !canRelease(holder.work_item_id, row.path).ok
         || sourceRejection(holder.work_item_id, row.path)) return wait(job, holder, row.path, REASONS.SOURCE);
     const source = db.prepare("SELECT * FROM work_items WHERE id = ?").get(holder.work_item_id);
+    // A reviewed donor can itself depend on a discarded or unproven copy.
+    // Keep its claims in place until recovery, even if the ancestor merged.
+    if (staleCrossWiUpstreams(source).length) return wait(job, holder, row.path, REASONS.INCOMPLETE);
     const sourceJobs = db.prepare("SELECT * FROM jobs WHERE work_item_id = ? ORDER BY id DESC").all(holder.work_item_id);
     const receipts = sourceJobs.map((candidate) => reviewedCompletion(candidate, source)).filter(Boolean)
       .filter((receipt) => receipt.files.some((file) => normPath(file.path) === row.path))
