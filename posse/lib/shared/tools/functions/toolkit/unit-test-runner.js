@@ -68,7 +68,7 @@ export function resolveUnitTestInvocation(projectDir, requestedPath, capability 
   return file ? resolveArchivedTest(path.resolve(projectDir), file, options.posseRoot) : null;
 }
 
-function unitTestResult(outcome, fields = {}) {
+export function unitTestResult(outcome, fields = {}) {
   return {
     ok: outcome === "passed" ? true : ["product_failed", "timed_out"].includes(outcome) ? false : null,
     passed: outcome === "passed" ? true : ["product_failed", "timed_out"].includes(outcome) ? false : null,

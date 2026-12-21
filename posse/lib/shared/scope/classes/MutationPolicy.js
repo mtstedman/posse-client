@@ -818,7 +818,7 @@ function shellGlobExpansionReason(policy, value) {
   return null;
 }
 
-function readonlyBashPathReason(policy, command) {
+function readonlyBashPathReason(policy, command, allowLinkedRead = null) {
   const { tokens: words, expandable, quotedPattern } = shellWordsDetailed(command);
   // POSIX only, like unsupportedShellEscape: PowerShell runs the command on
   // win32, where a backslash is a path separator, not an escape.
@@ -987,6 +987,8 @@ function readonlyBashPathReason(policy, command) {
       for (const real of [exists ? resolvedExistingPrefix(lexical) : null, physical]) {
         if (!real) continue;
         const reason = realPathReadReason(policy, real);
+        if (reason === "outside" && allowLinkedRead && !expandable.some(Boolean) && !hasTraversal
+          && allowLinkedRead(words, value, real)) continue;
         if (reason === "outside") return `path resolves outside the workspace read boundary: ${value}`;
         if (reason === "private") return `path resolves to a private workspace path: ${value}`;
         if (reason === "env") return `protected environment file: ${value}`;
@@ -1600,7 +1602,7 @@ export class MutationPolicy {
   // `inProcess` names extra programs the caller carries out itself instead of
   // running (the command tools' sort and sed): they pass the allowlist, and
   // every other check still applies to them.
-  authorizeBash(command, { inProcess = null } = {}) {
+  authorizeBash(command, { inProcess = null, allowLinkedRead = null } = {}) {
     const original = String(command || "");
     if (!original || typeof command !== "string") {
       return { ok: false, error: "Error: No command provided.", reasonClass: "empty" };
@@ -1703,7 +1705,8 @@ export class MutationPolicy {
       if (blockedArgReason) {
         return { ok: false, error: `Error: Mutating bash argument blocked (${blockedArgReason}) - the shell is limited to read-only inspection utilities. Use an issued scoped tool for execution or workspace changes: ${sub.slice(0, 100)}`, reasonClass: "mutating_arg" };
       }
-      const blockedPathReason = readonlyBashPathReason(inProcess ? this.fileToolReadView() : this, sub);
+      const blockedPathReason = readonlyBashPathReason(inProcess ? this.fileToolReadView() : this, sub,
+        inProcess && subcommands.length === 1 ? allowLinkedRead : null);
       if (blockedPathReason) {
         return { ok: false, error: `Error: Read-only bash path blocked (${blockedPathReason}). Use the issued scoped file tools.`, reasonClass: "path" };
       }

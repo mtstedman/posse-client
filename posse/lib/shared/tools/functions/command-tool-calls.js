@@ -5,7 +5,7 @@
 // limits and evidence that are kept per file or per pattern use this to see
 // the file a `sed -n '10,60p' lib/a.js` reads, as they saw a path argument.
 
-import { sedLineRange } from "./toolkit/text-stages.js";
+import { sedLineRange, sedLineRanges } from "./toolkit/text-stages.js";
 
 export const SEARCH_PROGRAMS = new Set(["rg", "grep", "egrep", "fgrep"]);
 export const READ_PROGRAMS = new Set(["cat", "head", "tail", "sed"]);
@@ -81,12 +81,23 @@ export function readRequest(argv) {
   return null;
 }
 
+// A whole-pipeline `sed -n 'A,Bp;C,Dp' FILE` as one file-reader request per
+// range, in the order written. Null for a single range (readRequest) and for
+// anything that is not exactly that form.
+export function readRangeRequests(argv) {
+  if (programName(argv[0]) !== "sed") return null;
+  const parsed = sedLineRanges(argv);
+  if (!parsed || parsed.ranges.length < 2 || parsed.files.length !== 1) return null;
+  return parsed.ranges.map(({ from, to }) => (
+    { path: parsed.files[0], offset: from, ...(to === Infinity ? {} : { limit: to - from + 1 }) }));
+}
+
 // The file a read stage names, when it names exactly one.
 export function readStagePath(argv) {
   const name = programName(argv[0]);
   if (name === "sed") {
-    const range = sedLineRange(argv);
-    return range && range.files.length === 1 ? range.files[0] : null;
+    const parsed = sedLineRanges(argv);
+    return parsed && parsed.files.length === 1 ? parsed.files[0] : null;
   }
   const files = [];
   const words = argv.slice(1);

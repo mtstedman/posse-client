@@ -11,6 +11,8 @@ import { acquireAdditionalJobWritePaths, additionalJobWritePathsHolder, recordFi
 import { SCOPE_OWNERSHIP_DEFERRED } from "../../../catalog/scope-requests.js";
 import {
   dependentSiblingScopeApproval,
+  plannedCreateOwners,
+  plannedCreateNotice,
   LIVE_SCOPE_WAIT_TIMEOUT_MS,
   LIVE_SCOPE_WAIT_MAX_EXEMPTION_MS,
   scopeRequestBatchEntries,
@@ -86,7 +88,7 @@ export function createScopeExpansionOperations({
         // the detail view, not in the question's always-visible body.
         const reason = String(entry.reason || "").split(/\r?\n/)[0].trim();
         const summary = reason.length > 160 ? `${reason.slice(0, 159)}…` : reason;
-        return `${entry.access}: ${entry.path}${summary ? ` — ${summary}` : ""}`;
+        return `${entry.access}: ${entry.path}${summary ? ` — ${summary}` : ""}${plannedCreateNotice([entry])}`;
       }),
       ...entries.filter((entry) => entry.held_by?.work_item_id).map((entry) => (
         `${entry.held_by.path || entry.path} is held by WI#${entry.held_by.work_item_id}: if approved, job #${job.id} stops and requeues without spending an attempt, and takes the path at its next lease once WI#${entry.held_by.work_item_id} releases it.`
@@ -347,7 +349,10 @@ export function createScopeExpansionOperations({
         message: `Test belongs to unfinished job #${foreignOwner}. Continue only your own work; do not retry this path until its owner finishes.` };
       const existingTest = normalizedAccess !== "create" || !workspaceCwd
         || (workspaceCwd && fs.existsSync(nodePath.resolve(workspaceCwd, normalizedPath)));
-      const siblingTestClaim = testPath && listJobsByWorkItem(current.work_item_id).some((sibling) => {
+      const jobs = listJobsByWorkItem(current.work_item_id);
+      const creators = normalizedAccess === "create" ? plannedCreateOwners(current, normalizedPath, jobs) : [];
+      const planned = creators.length ? { planned_creators: creators } : {};
+      const siblingTestClaim = testPath && jobs.some((sibling) => {
         if (sibling.id === current.id || ["canceled", "failed"].includes(sibling.status)) return false;
         const scope = parseJobPayloadObject(sibling);
         return [...(scope.files_to_modify || []), ...(scope.files_to_create || [])].includes(normalizedPath);
@@ -357,7 +362,7 @@ export function createScopeExpansionOperations({
         && isTestDirectoryPath(normalizedPath);
       const autoClass = plannedTestWrite ? { reason: "planned_test_write" } : autoApprovalEnabled && !(testPath && (existingTest || siblingTestClaim))
         ? dependentSiblingScopeApproval(current, normalizedPath, normalizedAccess,
-          listJobsByWorkItem(current.work_item_id), getAllDependencies()) || classifyAutoApprovableScopeRequest({
+          jobs, getAllDependencies()) || classifyAutoApprovableScopeRequest({
           path: normalizedPath,
           jobType: current.job_type,
           createRoots: payload.create_roots,
@@ -412,7 +417,9 @@ export function createScopeExpansionOperations({
           access: normalizedAccess,
           operation: normalizedOperation,
           reason: autoClass.reason,
-          message: `Scope auto-approved (${autoClass.reason}) for ${normalizedPath}. Retry the ${normalizedOperation} now.`,
+          ...planned,
+          message: `Scope auto-approved (${autoClass.reason}) for ${normalizedPath}. Retry the ${normalizedOperation} now.`
+            + plannedCreateNotice([{ path: normalizedPath, ...planned }]),
         };
       }
 
@@ -463,6 +470,7 @@ export function createScopeExpansionOperations({
           access: normalizedAccess,
           operation: normalizedOperation,
           reason: String(reason || "").trim(),
+          ...planned,
           ...(heldBy ? { held_by: heldBy } : {}),
         };
         const batch = [...scopeRequestBatchEntries(pending), entry];
@@ -522,6 +530,7 @@ export function createScopeExpansionOperations({
         access: normalizedAccess,
         operation: normalizedOperation,
         reason: request.reason,
+        ...planned,
         ...(heldBy ? { held_by: heldBy } : {}),
       }];
       const humanJob = createJob({
@@ -915,7 +924,7 @@ export function createScopeExpansionOperations({
             access: freshPending.access || null,
             operation: freshPending.operation || null,
             batch: entries,
-            message: `Writable scope approved for ${entries.map((entry) => entry.path).join(", ")}${freshPending.created_files?.length ? "; created files now exist and are committed" : ""}; continuing the active agent session.`,
+            message: `Writable scope approved for ${entries.map((entry) => entry.path).join(", ")}${freshPending.created_files?.length ? "; created files now exist and are committed" : ""}; continuing the active agent session.` + plannedCreateNotice(entries),
           };
         }
         return {

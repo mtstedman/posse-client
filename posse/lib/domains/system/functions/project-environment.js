@@ -6,6 +6,10 @@ import crypto from "node:crypto";
 import Database from "better-sqlite3";
 import { listIgnoredRepoPaths } from "../../git/functions/ignored-paths.js";
 import { guardToolWriteLock } from "../../queue/functions/write-lock-guard.js";
+import { getJob, listJobsByWorkItem } from "../../queue/functions/index.js";
+import { parseJobPayload } from "../../queue/functions/payload.js";
+import { jobTestPaths, unfinishedTestOwners } from "../../queue/functions/job-test-scope.js";
+import { DEV_ROLE_JOB_TYPES } from "../../../catalog/job.js";
 import { commandSpawnSpec, findCommandOnPath } from "../../../shared/platform/functions/command-launch.js";
 import { withDependencyInstallLock } from "../../../shared/concurrency/functions/dependency-install-lock.js";
 import { runVerificationPrerequisiteCommand } from "../../verification/functions/prerequisite-adapters.js";
@@ -19,7 +23,30 @@ import { LOCAL_DATABASE_PLATFORMS, LOCAL_DATABASE_ENGINES } from "../../../catal
 import { detectNodePackageManager, preferredNodePackageManager } from "../../../shared/tools/functions/node-package-manager.js";
 import { prepareServerDatabase, serverDatabaseQuestion, executeServerDatabase } from "./server-database-setup.js";
 
-export function inspectEnvironment(args = {}, { cwd, role = null }) {
+// Suggestions only. A completed sibling's files confer no write or test
+// execution rights, and its results do not count toward this job's checks.
+function siblingTestExamples(cwd, directory, jobId) {
+  const job = jobId && getJob(jobId);
+  if (!job?.work_item_id || !DEV_ROLE_JOB_TYPES.has(job.job_type)) return [];
+  const pending = unfinishedTestOwners(job, parseJobPayload(job));
+  const examples = new Set();
+  for (const sibling of listJobsByWorkItem(job.work_item_id, "succeeded").reverse()) {
+    if (!DEV_ROLE_JOB_TYPES.has(sibling.job_type) || sibling.id === job.id) continue;
+    for (const file of jobTestPaths(parseJobPayload(sibling))) {
+      if (pending.has(file) || file.length > 300) continue;
+      try {
+        const full = localPath(cwd, file);
+        if (!full.startsWith(directory + path.sep)) continue;
+        const stat = fs.statSync(full);
+        if (stat.isFile() && stat.size) examples.add(file);
+        if (examples.size === 5) return [...examples];
+      } catch { /* Omit missing, protected and symlinked paths. */ }
+    }
+  }
+  return [...examples];
+}
+
+export function inspectEnvironment(args = {}, { cwd, role = null, jobId = null }) {
   if (role === "planner") cwd = planningEnvironmentRoot(cwd);
   const directory = localPath(cwd, args.path || ".");
   const manifestPath = localPath(cwd, path.relative(cwd, path.join(directory, "package.json")).replaceAll(path.sep, "/") || "package.json");
@@ -38,6 +65,7 @@ export function inspectEnvironment(args = {}, { cwd, role = null }) {
     dependencies: manifest?.dependencies || {}, dev_dependencies: manifest?.devDependencies || {},
     package_lock: fs.existsSync(localPath(cwd, path.relative(cwd, path.join(directory, "package-lock.json")).replaceAll(path.sep, "/"))),
     node_modules_present: fs.existsSync(modules),
+    ...(role === "dev" ? { sibling_test_examples: siblingTestExamples(cwd, directory, jobId) } : {}),
     package_managers: detectPackageManagers(directory).map((name) => {
       const manager = PACKAGE_MANAGERS[name];
       const lock = manager.lockfile(directory);

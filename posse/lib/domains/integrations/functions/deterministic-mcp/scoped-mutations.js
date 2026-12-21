@@ -1,3 +1,4 @@
+import { plannedCreateNotice } from "../../../queue/functions/scope-expansion.js";
 import { markScopeGrantUsed } from "../../../queue/functions/scope-grant-usage.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -47,10 +48,10 @@ export function createScopedMutationTools(ctx) {
     });
   }
 
-  async function recordMutationUse(result, file) {
+  async function recordMutationUse(result, file, notice = "") {
     const resolved = await result;
     if (typeof resolved === "string" && !resolved.startsWith("Error:")) recordMutationPaths([file]);
-    return resolved;
+    return notice && typeof resolved === "string" ? resolved + notice : resolved;
   }
 
   const LIVE_SCOPE_WAIT = Symbol("posse.mcp-live-scope-wait");
@@ -65,6 +66,7 @@ export function createScopedMutationTools(ctx) {
       ? args.requests
       : [args || {}];
     const entries = requestedEntries.slice(0, 24);
+    const approvedOverlaps = [];
     let pendingResult = null;
     let lastResult = null;
     for (const entry of entries) {
@@ -85,13 +87,19 @@ export function createScopedMutationTools(ctx) {
       });
       lastResult = result;
       if (result?.approved === true) {
+        if (result.planned_creators?.length) approvedOverlaps.push(result);
         // Widen the subprocess-local predicates so this same MCP invocation can
         // finish the blocked operation. The queue already persisted the grant.
         grantApprovedScopeEntries(result, ctx.effectiveScopePredicates);
       }
       if (isPendingLiveScopeResult(result)) pendingResult = result;
     }
-    const result = pendingResult || lastResult;
+    let result = pendingResult || lastResult;
+    // A batch can mix immediate grants and a live gate. Preserve earlier
+    // owner notices even when the last entry is unrelated.
+    const notice = plannedCreateNotice(approvedOverlaps.filter(entry => entry !== result));
+    if (notice && result) result = { ...result, message: (result.message || "") + notice,
+      ...(pendingResult ? { prior_scope_notice: notice } : {}) };
     if (requestedEntries.length > entries.length && result && typeof result === "object") {
       return {
         ...result,
@@ -121,6 +129,7 @@ export function createScopedMutationTools(ctx) {
     const allowed = exists
       ? ctx.effectiveScopePredicates.canEdit(resolved.target)
       : ctx.effectiveScopePredicates.canCreate(resolved.target);
+    let notice = "";
     if (!allowed) {
       if (!ctx.mcpJobId) {
         return `Error: write_file blocked - ${args.path} is outside the allowed ${exists ? "edit" : "creation"} scope.`;
@@ -138,9 +147,9 @@ export function createScopedMutationTools(ctx) {
       if (scopeResult?.approved !== true) {
         return JSON.stringify(scopeResult, null, 2);
       }
-      // Approved: complete the original write in the same call.
+      notice = plannedCreateNotice([scopeResult]);
     }
-    return recordMutationUse(ctx.execWriteFile(args || {}, ctx.workspaceCwd, ctx.effectiveScopePredicates), resolved.target);
+    return recordMutationUse(ctx.execWriteFile(args || {}, ctx.workspaceCwd, ctx.effectiveScopePredicates), resolved.target, notice);
   }
 
   async function editFileWithinScope(args = {}) {
@@ -160,6 +169,7 @@ export function createScopedMutationTools(ctx) {
       if (Object.keys(args).some((key) => !["path", "find", "replace"].includes(key))) {
         return "Error: Creating a file with edit_file accepts only path, find and replace.";
       }
+      let notice = "";
       if (!ctx.effectiveScopePredicates.canCreate(resolved.target)) {
         if (!ctx.mcpJobId) return `Error: edit_file blocked - ${args.path} is outside the allowed creation scope.`;
         const scopeResult = await requestScopeExpansionWithinJob({
@@ -173,9 +183,9 @@ export function createScopedMutationTools(ctx) {
           return { [LIVE_SCOPE_WAIT]: true, request: scopeResult, operation: "edit_file", args };
         }
         if (scopeResult?.approved !== true) return JSON.stringify(scopeResult, null, 2);
-        // Approved: create the file in the same call.
+        notice = plannedCreateNotice([scopeResult]);
       }
-      return recordMutationUse(ctx.execWriteFile({ path: args.path, content: args.replace }, ctx.workspaceCwd, ctx.effectiveScopePredicates), resolved.target);
+      return recordMutationUse(ctx.execWriteFile({ path: args.path, content: args.replace }, ctx.workspaceCwd, ctx.effectiveScopePredicates), resolved.target, notice);
     }
     if (!ctx.effectiveScopePredicates.canEdit(resolved.target)) {
       if (!ctx.mcpJobId) {
@@ -400,7 +410,8 @@ export function createScopedMutationTools(ctx) {
       }, null, 2);
     }
     if (!ctx.effectiveScopePredicates.canCreate(dirTarget)) {
-      return `Error: make_dir blocked - ${args.path} is outside the allowed creation scope.`;
+      return `Error: make_dir blocked - ${args.path} is outside the allowed creation scope. `
+        + "Create an assigned file at its exact path with edit_file (find \"\" and replace with the full contents) or write_file if available. Both create missing parent directories automatically.";
     }
     try {
       fs.mkdirSync(dirPath, { recursive: true });

@@ -1264,15 +1264,26 @@ function compileJobsFromPlan(worker, planJob, tasks, {
         const parentRequirements = inheritedContracts(worker.parsePayload(planJob));
         const requirementContracts = compileRequirementContracts(t, { _requirement_contracts: parentRequirements.length
           ? parentRequirements : [captureRequirementContract({ task_spec: requirementSource?.description || requirementSource?.title || "" })] });
-        const completedScope = completeTaskScope(t, planReadRoot);
-        if (completedScope.length) logEvent({ work_item_id: planJob.work_item_id, job_id: planJob.id,
-          event_type: EVENT_TYPES.PLAN_SCOPE_COMPLETED, actor_type: EVENT_ACTORS.SYSTEM,
-          message: `Completed scope for task ${i}: ${completedScope.join(", ")}`,
-          event_json: JSON.stringify({ task_index: i, paths: completedScope }) });
+        const protectedScopeOmissions = stripSensitiveEnvTaskScope(t);
+        const requirements = pruneBlockedFileRequirements(t);
+        Object.assign(t, requirements.payload);
         // An ignored path (vendor/, a sqlite file) cannot be edited in a
         // worktree; dropping the path keeps the task, where rejecting the
         // task would also drop everything that depends on it.
-        const ignoredScopeOmissions = pruneIgnoredModifyScope(t, planReadRoot, { tasks, taskIndex: i, context: { workItemId: planJob.work_item_id, planJobId: planJob.id } });
+        const scopeOptions = { tasks, taskIndex: i, context: { workItemId: planJob.work_item_id, planJobId: planJob.id } };
+        const ignoredScopeOmissions = pruneIgnoredModifyScope(t, planReadRoot, scopeOptions);
+        // Only surviving declarations count as writable scope. Apply the same
+        // ignored-file policy to fallback paths before recording any additions.
+        if (completeTaskScope(t, planReadRoot).length) {
+          for (const omitted of pruneIgnoredModifyScope(t, planReadRoot, scopeOptions)) {
+            if (!ignoredScopeOmissions.includes(omitted)) ignoredScopeOmissions.push(omitted);
+          }
+          const completedScope = t.files_to_modify;
+          if (completedScope.length) logEvent({ work_item_id: planJob.work_item_id, job_id: planJob.id,
+            event_type: EVENT_TYPES.PLAN_SCOPE_COMPLETED, actor_type: EVENT_ACTORS.SYSTEM,
+            message: `Completed scope for task ${i}: ${completedScope.join(", ")}`,
+            event_json: JSON.stringify({ task_index: i, paths: completedScope }) });
+        }
         if (ignoredScopeOmissions.length > 0) {
           worker.emit(
             planJob.id,
@@ -1287,9 +1298,6 @@ function compileJobsFromPlan(worker, planJob, tasks, {
             event_json: JSON.stringify({ task_index: i, reason: "ignored_path_pruned", paths: ignoredScopeOmissions }),
           });
         }
-        const protectedScopeOmissions = stripSensitiveEnvTaskScope(t);
-        const requirements = pruneBlockedFileRequirements(t);
-        Object.assign(t, requirements.payload);
         if (requirements.omissions.length > 0) {
           logEvent({
             work_item_id: planJob.work_item_id, job_id: planJob.id,

@@ -1,3 +1,4 @@
+import { FINAL_REVIEW_OBSERVATIONS, FINAL_REVIEW_OUTCOMES, FINAL_REVIEW_REVIEW_MODES } from "../../../catalog/final-review.js";
 import { PROVIDER_TURN_OVERAGE_OBSERVATION_TYPE } from "../../../catalog/observation.js";
 import { isReadNotFoundProbe } from "./read-not-found.js";
 import fs from "node:fs";
@@ -69,6 +70,22 @@ export function projectMonitorEntry(stream, row) {
   const error = detail.error ?? row.error;
   const status = detail.status ?? row.status;
   const outcome = detail.outcome ?? row.outcome;
+  // A completed tool call can still request repairs. Only the canonical
+  // review decision carries that verdict. Never print the findings or diff.
+  if (stream === "observations" && type === FINAL_REVIEW_OBSERVATIONS.RESULT) {
+    if (!Object.values(FINAL_REVIEW_OUTCOMES).includes(outcome)) return null;
+    const count = Number.isSafeInteger(detail.finding_count) && detail.finding_count >= 0
+      ? detail.finding_count : Array.isArray(detail.findings) ? detail.findings.length : null;
+    const mode = Object.values(FINAL_REVIEW_REVIEW_MODES).includes(detail.review_mode) ? detail.review_mode : null;
+    const reviewer = monitorId(detail.reviewer_agent_call_id);
+    return {
+      time: row.created_at || row.t || null, source: stream, type, ...monitorEntryScope(row, detail),
+      level: outcome === FINAL_REVIEW_OUTCOMES.PASS ? "info" : "warn",
+      outcome, finding_count: count, review_mode: mode, reviewer_agent_call_id: reviewer,
+      message: `Final review ${outcome}${mode ? " (" + mode + ")" : ""}`
+        + (count == null ? "" : ` — ${count} finding${count === 1 ? "" : "s"}`),
+    };
+  }
   const failed = detail.ok === false || row.ok === false || [status, outcome].some((value) => ["failed", "rejected", "error"].includes(value));
   let message = row.message || row.msg || row.summary || row.reason || type;
   let level = ["info", "warn", "error", "fatal"].includes(row.level) ? row.level : "info";

@@ -15,7 +15,7 @@ import { createHashRefTool, fetchHashRefTool } from "../hash-adder.js";
 import { convertImageToPng, convertImageToJpeg, decodePngToRgba, detectImageFormat, encodeRgbaToPng, PNG_SIGNATURE, readJpegDimensions, resizeRgbaNearest, stripPngMetadataChunks } from "./image-codec.js";
 import { addAgentHiddenRipgrepGlobs, addRipgrepSkipGlobs, compactRipgrepStderr, formatRipgrepRequirementError, isWorkspaceRootIgnoredByGit, makeGitIgnoreChecker, parseRipgrepJsonMatches, regexPatternNeedsMultiline, resolveRipgrepCommand, ripgrepIncludeGlob } from "./ripgrep.js";
 import { sanitizeAbsolutePathsInText, toDisplayPath } from "../../../format/functions/display-paths.js";
-import { agentHiddenPathError, agentHiddenPathReasonForAbsolute, buildScopePredicates, DETERMINISTIC_READ_FILE_MAX_SIZE_BYTES, isSensitiveEnvFileOrTargetPath, isSensitiveEnvFilePath, isUnreadablePath, realMutationTarget, resolveDeterministicReadableFile, safePath, safeReadPath, splitShellSubcommands } from "./path-policy.js";
+import { agentHiddenPathError, agentHiddenPathReasonForAbsolute, buildScopePredicates, DETERMINISTIC_READ_FILE_MAX_SIZE_BYTES, isSensitiveEnvFileOrTargetPath, isSensitiveEnvFilePath, isUnreadablePath, linkedDependencyReadPath, realMutationTarget, resolveDeterministicReadableFile, safePath, safeReadPath, splitShellSubcommands } from "./path-policy.js";
 import { isInsideRoot, realpathExistingPrefix } from "../../../../domains/runtime/functions/fs-safety.js";
 import { protectedMutablePathReason, relativePathFromCwd } from "../../../../domains/runtime/functions/protected-paths.js";
 import { createTestExecutionExecutors } from "./test-execution.js";
@@ -204,6 +204,25 @@ function toNonNegativeInt(value, fallback = 0) {
 
 
 
+// The image format a file's first bytes declare, or null. BMP's two-byte
+// signature ("BM") also starts ordinary text, so it is not claimed here.
+function imageFormatOfFile(filePath) {
+  let fd = null;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const head = Buffer.alloc(12);
+    const bytes = head.subarray(0, fs.readSync(fd, head, 0, 12, 0));
+    const format = detectImageFormat(bytes);
+    // "GIF" alone also starts ordinary text; a GIF file carries its version.
+    if (format === "gif") return /^GIF8[79]a/.test(bytes.toString("latin1")) ? format : null;
+    return ["png", "jpeg", "webp"].includes(format) ? format : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd != null) fs.closeSync(fd);
+  }
+}
+
 function boundedReadResult(result) {
   return Buffer.byteLength(result, "utf8") <= READ_FILE_LIMITS.maxResultBytes
     ? result
@@ -316,6 +335,12 @@ export function createDeterministicToolkit({
     if (!readable.ok) return `Error: ${readable.error}`;
     const filePath = readable.path;
     const stat = readable.stat;
+    // An image decoded as text is noise, or a size error that tells the
+    // caller to ask for fewer lines of it. Say what the file is instead.
+    const imageFormat = imageFormatOfFile(filePath);
+    if (imageFormat) {
+      return `Error: ${args.path} is a ${imageFormat.toUpperCase()} image (${stat.size} bytes), not text, so it has no lines to read. Inspect it with an image tool issued to you.`;
+    }
 
     const offset = Math.max(0, toPositiveInt(args.offset, 1) - 1);
     const limit = toPositiveInt(args.limit, READ_FILE_DEFAULT_LIMIT);
@@ -665,7 +690,10 @@ export function createDeterministicToolkit({
     if (!stat) return null;
     if (stat.isSymbolicLink() && path.resolve(target) !== path.resolve(cwd)) {
       const link = listableLinkTarget(cwd, target, scopePredicates);
-      return link && { walk: link.target, isDir: link.isDir, link: link.target };
+      if (link) return { walk: link.target, isDir: link.isDir, link: link.target };
+      // A named package link can be readable under its worktree spelling.
+      // Keep that spelling for every child check and for the displayed path.
+      if (!linkedDependencyReadPath(cwd, target) || isSensitiveEnvFileOrTargetPath(target)) return null;
     }
     let isDir = stat.isDirectory();
     if (stat.isSymbolicLink()) {

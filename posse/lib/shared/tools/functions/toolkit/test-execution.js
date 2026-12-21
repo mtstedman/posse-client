@@ -2,7 +2,7 @@ import { jobTestPermission } from "../../../../domains/queue/functions/job-test-
 import { getObservationContext } from "../../../../domains/observability/functions/observations.js";
 import { TestFailureGuidance } from "../../classes/TestFailureGuidance.js";
 import { runScopedChecks } from "./scoped-runners.js";
-import { discoverUnitTestCapability, runUnitTestFile } from "./unit-test-runner.js";
+import { discoverUnitTestCapability, runUnitTestFile, unitTestResult } from "./unit-test-runner.js";
 import { testRunner } from "../../../../domains/testing/classes/TestRunnerClient.js";
 import { NO_REGISTERED_TEST_CASES_MESSAGE, noRegisteredTestCasesRan } from "../../../../domains/verification/functions/test-registration.js";
 
@@ -25,7 +25,9 @@ export function createTestExecutionExecutors() {
       });
       try {
         const permission = jobTestPermission(options.jobId || getObservationContext()?.job_id, args?.path);
-        if (permission?.allowed === false) return JSON.stringify({ ok: null, status: "unavailable", reason: "test_outside_job_scope", path: args?.path, message: permission.reason });
+        if (permission?.allowed === false) return JSON.stringify(unitTestResult("unavailable", {
+          reason: permission.code, path: args?.path, message: permission.reason,
+        }));
         const result = await runUnitTestFile({ projectDir: cwd, path: args?.path, capability, declaredScope, scipAvailable: options.scipAvailable !== false,
           // The gateway aborts this when the calling session is released.
           signal: options.signal });

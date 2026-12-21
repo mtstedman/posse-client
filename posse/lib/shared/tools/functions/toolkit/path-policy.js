@@ -76,7 +76,7 @@ export function realMutationTarget(cwd, absPath, scopePredicates = null, { follo
 // Only the corresponding dependency tree of this worktree's primary checkout
 // may be read through a link. A package-internal link to source, secrets, another
 // checkout, or an external store must still pass the normal boundary instead.
-function linkedDependencyReadPath(cwd, filePath) {
+export function linkedDependencyReadPath(cwd, filePath) {
   const primary = primaryCheckoutFor(cwd);
   if (!primary) return null;
   const resolved = primaryCheckoutAlias(cwd, filePath)?.aliased || path.resolve(cwd, filePath);

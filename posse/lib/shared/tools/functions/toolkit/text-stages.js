@@ -8,6 +8,8 @@
 // the caller has already vetted the path. An option a stage does not know is
 // an error that names the ones it does, so the next attempt can succeed.
 
+import { COMMAND_TOOL_BATCH_LIMIT } from "../../../../catalog/native-tools.js";
+
 const ok = (stdout) => ({ stdout, stderr: "", status: 0 });
 const fail = (program, message, status = 2) => ({ stdout: "", stderr: `${program}: ${message}`, status });
 
@@ -303,26 +305,49 @@ function echo(argv) {
 }
 
 // `sed -n 'A,Bp'`, `sed -n 'Ap'` and `sed -n 'A,$p'`: a line range of a file
-// or of the piped text. No other sed program is supported.
-export function sedLineRange(argv) {
+// or of the piped text, or several of them (`sed -n '1,20p;40,60p'`). No other
+// sed program is supported.
+export function sedLineRanges(argv) {
   const words = argv.slice(1);
   if (words[0] !== "-n" || words.length < 2) return null;
-  const match = /^(\d+)(?:,(\d+|\$))?p$/.exec(words[1]);
-  if (!match) return null;
-  const from = Number(match[1]);
-  const to = match[2] == null ? from : match[2] === "$" ? Infinity : Number(match[2]);
-  if (from < 1 || to < from) return null;
-  return { from, to, files: words.slice(2) };
+  // Each range can trigger a separate file read or repeat the whole input.
+  // Bound expansion before either execution path starts, allowing a trailing ';'.
+  const programs = words[1].split(";", COMMAND_TOOL_BATCH_LIMIT + 2).map((program) => program.trim());
+  if (programs.at(-1) === "") programs.pop();
+  if (programs.length === 0 || programs.length > COMMAND_TOOL_BATCH_LIMIT) return null;
+  const ranges = [];
+  for (const program of programs) {
+    const match = /^(\d+)(?:,(\d+|\$))?p$/.exec(program);
+    if (!match) return null;
+    const from = Number(match[1]);
+    const to = match[2] == null ? from : match[2] === "$" ? Infinity : Number(match[2]);
+    if (!Number.isSafeInteger(from) || (match[2] !== "$" && !Number.isSafeInteger(to)) || from < 1 || to < from) return null;
+    ranges.push({ from, to });
+  }
+  return { ranges, files: words.slice(2) };
+}
+
+// The one range of a single-range command; null for anything else.
+export function sedLineRange(argv) {
+  const parsed = sedLineRanges(argv);
+  return parsed && parsed.ranges.length === 1 ? { ...parsed.ranges[0], files: parsed.files } : null;
 }
 
 function sed(argv, input, readText) {
-  const range = sedLineRange(argv);
-  if (!range) return fail("sed", "only a printed line range is supported: sed -n 'A,Bp' [FILE]");
-  if (range.files.some((file) => file.startsWith("-"))) return fail("sed", "only a printed line range is supported: sed -n 'A,Bp' [FILE]");
-  const read = sources("sed", range.files, input, readText);
+  const parsed = sedLineRanges(argv);
+  if (!parsed) return fail("sed", `only a printed line range is supported: sed -n 'A,Bp' [FILE] (at most ${COMMAND_TOOL_BATCH_LIMIT} ranges)`);
+  if (parsed.files.some((file) => file.startsWith("-"))) return fail("sed", "only a printed line range is supported: sed -n 'A,Bp' [FILE]");
+  const read = sources("sed", parsed.files, input, readText);
   if (read.error) return read.error;
   const lines = linesOf(read.texts.map((source) => source.text).join(""));
-  return ok(joined(lines.slice(range.from - 1, range.to === Infinity ? undefined : range.to)));
+  if (parsed.ranges.length === 1) {
+    const [{ from, to }] = parsed.ranges;
+    return ok(joined(lines.slice(from - 1, to === Infinity ? undefined : to)));
+  }
+  // As sed does: each line once for every range that holds it, in file order.
+  return ok(joined(lines.flatMap((line, index) => parsed.ranges
+    .filter(({ from, to }) => index + 1 >= from && index + 1 <= to)
+    .map(() => line))));
 }
 
 const STAGES = {

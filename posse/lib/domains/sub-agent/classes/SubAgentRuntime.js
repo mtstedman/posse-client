@@ -234,7 +234,7 @@ function validateChildEvidenceScope(packet, authorizedEvidence) {
   return cited;
 }
 
-function surfaceChildPacketEvidenceToParent(packet, parentContext, sourceContext = parentContext) {
+function surfaceChildPacketEvidenceToParent(packet, parentContext, sourceContext, { webPacket = false } = {}) {
   const refs = new Set(packetEvidence(packet).map((evidence) => {
     const selector = parseAgentHandoffEvidenceSelector(evidence?.selector ?? evidence);
     return "ref" in selector ? selector.ref : null;
@@ -248,7 +248,10 @@ function surfaceChildPacketEvidenceToParent(packet, parentContext, sourceContext
         { stage: "terminal" },
       );
     }
-    const childVisible = hashRefModelVisibility(sourceContext, {
+    // Web snapshots are captured in the parent's store after the child
+    // returns. Preserve the visibility set by capture (or prior delivery).
+    // Stamping a full child read here would credit it to the parent.
+    const childVisible = webPacket ? null : hashRefModelVisibility(sourceContext, {
       visibility: "full",
       ranges: [{ start: 0, end: source.payload_text.length }],
       issuedAs: "evidence",
@@ -258,7 +261,7 @@ function surfaceChildPacketEvidenceToParent(packet, parentContext, sourceContext
       ...(source.metadata || {}),
       model_visible_scopes: [
         ...(Array.isArray(source.metadata?.model_visible_scopes) ? source.metadata.model_visible_scopes : []),
-        ...childVisible.model_visible_scopes,
+        ...(childVisible?.model_visible_scopes || []),
         ...parentHidden.model_visible_scopes,
       ],
     };
@@ -2072,11 +2075,13 @@ export class SubAgentRuntime {
       const research = entry.profile === RESEARCH_CHILD_PROFILE;
       const cited = research ? packetEvidence(record.packet) : validateChildEvidenceScope(record.packet, entry.consumedEvidence);
       const childContext = { ...entry.parentContext, agent_call_id: result.agentCallId, agentCallId: result.agentCallId };
-      surfaceChildPacketEvidenceToParent(record.packet, entry.parentContext, research && !result.webPacket ? childContext : entry.parentContext);
+      entry.sourceContext = research && !result.webPacket ? childContext : entry.parentContext;
+      surfaceChildPacketEvidenceToParent(record.packet, entry.parentContext, entry.sourceContext, {
+        webPacket: Boolean(result.webPacket),
+      });
       entry.packet = research
         ? deliverableResearchPacket(entry, sanitizePacket(record.packet), result.agentCallId)
         : sanitizePacket(record.packet);
-      entry.sourceContext = research && !result.webPacket ? childContext : entry.parentContext;
       entry.coverage = coverageForEntry(entry, cited.length);
       entry.usage = usageFromChild(result);
       entry.status = SUB_AGENT_ENTRY_STATUSES.COMPLETED;

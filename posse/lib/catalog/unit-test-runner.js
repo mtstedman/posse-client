@@ -20,6 +20,11 @@ export const UNIT_TEST_OUTCOMES = readonlySet(Object.keys(OUTCOME_STATUS));
 // says nothing about whether a test can run, so it never removes a selection.
 export const TEST_WORKER_UNAVAILABLE_REASON = "test_worker_unavailable";
 
+export const UNIT_TEST_SCOPE_REFUSALS = Object.freeze({
+  OUTSIDE_SCOPE: "test_outside_job_scope",
+  PENDING_SIBLING_WRITE: "test_pending_sibling_write",
+});
+
 // Observation outcomes describe execution; the wire status above retains the
 // verifier's specific result. An unavailable test did not execute.
 export const OUTCOME_TOOL_OBSERVATION = Object.freeze({

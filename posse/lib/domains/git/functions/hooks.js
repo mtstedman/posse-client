@@ -384,12 +384,24 @@ function scannableStagedFiles(staged) {
   return staged.split("\n").filter(Boolean).filter((file) => !BINARY_EXTENSIONS.has(path.extname(file).toLowerCase()));
 }
 
-function secretsFindingsForContent(file, content) {
+// A local SQLite filename in an example is a path, not a connection
+// credential. Keep scanning its value for every other signature. The
+// blocking staged-file scan always sees the original line.
+function scopedAdvisoryLine(file, line) {
+  if (file.endsWith(".env.example")
+    && /^DATABASE_URL\s*=\s*(["']?)file:\.\/(?:[\w-]+\/)*[\w-]+\.(?:db|sqlite3?)\1\s*$/i.test(line)) {
+    return line.slice(line.indexOf("=") + 1);
+  }
+  return line;
+}
+
+function secretsFindingsForContent(file, content, { scoped = false } = {}) {
   const findings = [];
   const lines = content.split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
+    const line = scoped ? scopedAdvisoryLine(file, lines[i]) : lines[i];
     for (const { re, label } of SECRET_PATTERNS) {
-      if (re.test(lines[i])) {
+      if (re.test(line)) {
         findings.push(`  ${file}:${i + 1} — ${label}`);
       }
     }
@@ -498,7 +510,7 @@ function workingTreeScanTarget(cwd, file) {
 
 function findingsForWorkingTreeContent(file, stat, content) {
   if (!stat.isSymbolicLink() && !stat.isFile()) return [];
-  return secretsFindingsForContent(file, content);
+  return secretsFindingsForContent(file, content, { scoped: true });
 }
 
 // Scoped commits compare the exact working-tree bytes against HEAD, including
@@ -525,8 +537,9 @@ function scopedSecretDiffFindings(diff) {
     } else if (line.startsWith("@@ ")) {
       lineNumber = Number(line.match(/\+(\d+)/)?.[1] || 0);
     } else if (line.startsWith("+") && file) {
+      const added = scopedAdvisoryLine(file, line.slice(1));
       for (const { re, label } of SECRET_PATTERNS) {
-        if (re.test(line.slice(1))) findings.push(`  ${file}:${lineNumber} — ${label}`);
+        if (re.test(added)) findings.push(`  ${file}:${lineNumber} — ${label}`);
       }
       lineNumber++;
     } else if (line.startsWith(" ")) lineNumber++;

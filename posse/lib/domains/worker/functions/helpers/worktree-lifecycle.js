@@ -1303,7 +1303,10 @@ export async function setUpWorktreeForJobAsync(worker, job, leaseToken, { signal
     }
     if (gitErr?.reviewedHandoffDeferred) {
       worker.emit(job.id, `[system] Reviewed file handoff deferred: ${gitErr.message}`);
-      worker._releaseWithoutAttemptPenalty(job, leaseToken, "queued", { readyAt: new Date(Date.now() + SETUP_DEFER_RETRY_DELAY_MS).toISOString() });
+      // The journal blocks identical inputs even across restart. Let a source
+      // merge or destination change wake this job on the next scheduler pass.
+      const readyAt = gitErr.reviewedInputWait ? null : new Date(Date.now() + SETUP_DEFER_RETRY_DELAY_MS).toISOString();
+      worker._releaseWithoutAttemptPenalty(job, leaseToken, "queued", { readyAt });
       return { ok: false, wtPath: null, branchName: null, sentinelPath: job._activeWorktreeSentinel || null };
     }
     if (gitErr?.code === "WORKTREE_ACTIVE_SIBLING_LOCKS") {

@@ -28,6 +28,10 @@ export function reviewedTransferBlockerKey(job, transfer) {
 export function blockedReviewedReservation(job) {
   return reviewedTransfers(job).find((entry) => entry.state === "blocked"
     && entry.blocked_key === reviewedTransferBlockerKey(job, entry)
+    // The donor may merge between the failed input check and journaling.
+    // Retry through the merged-source proof path even in that race.
+    && !(entry.reason === REVIEWED_HANDOFF_REASONS.INPUT && !entry.applying_at
+      && getDb().prepare("SELECT merge_state FROM work_items WHERE id = ?").get(entry.source_work_item_id)?.merge_state === "merged")
     && !reviewedDestinationChanged(entry.blocked_destination));
 }
 

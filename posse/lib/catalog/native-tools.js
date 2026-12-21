@@ -44,6 +44,7 @@ export { WORK_ITEM_QUESTION_CHOICE_IDS } from "./tools/interaction.js";
 // What `search` and `read` take: command lines as an agent would type them in
 // a shell. No shell runs them (toolkit/command-tool.js does), so the two
 // descriptions name the programs available and nothing else needs teaching.
+export const COMMAND_TOOL_BATCH_LIMIT = 10;
 const COMMAND_TOOL_PARAMETERS = Object.freeze({
   type: "object",
   properties: {
@@ -52,7 +53,7 @@ const COMMAND_TOOL_PARAMETERS = Object.freeze({
       type: "array",
       items: { type: "string" },
       minItems: 1,
-      maxItems: 10,
+      maxItems: COMMAND_TOOL_BATCH_LIMIT,
       description: "Several command lines in one call, in place of command. Each result comes back under its own `$ command` line.",
     },
   },
@@ -114,9 +115,8 @@ export const TOOL_WRITE_FILE = {
   type: "function",
   name: "write_file",
   description:
-    "Create a file or replace its full contents, with optional executable permissions. This " +
-    "compatibility capability supports dynamic artifact creation. Code dev/fix jobs receive " +
-    "pre-materialized create targets through their scoped mutation surface.",
+    "Create a file or replace its full contents, with optional executable permissions. " +
+    "Write an assigned new file directly at its exact path. Missing parent directories are created automatically.",
   parameters: {
     type: "object",
     properties: {
@@ -159,7 +159,7 @@ export const TOOL_EDIT_FILE = {
   type: "function",
   name: "edit_file",
   description:
-    "Edit a file, or create one, within the allowed scope. To create a file that does not exist, send find \"\" and the whole content as replace. " +
+    "Edit a file, or create one, within the allowed scope. To create a file that does not exist, send find \"\" and the whole content as replace. Missing parent directories are created automatically. " +
     "To edit, provide exactly one mode: exact find/replace, " +
     "replaceLines, edits[], replacePattern, insertAt, append, jsonPath/jsonValue, or executable. " +
     "For several edits to one file, send edits[] once: every item resolves against the original file. Valid non-overlapping edits apply; failures are reported by index. A successful edit is saved as sent and reports its current line numbers; no read is needed to confirm it. Retry only failed items.",

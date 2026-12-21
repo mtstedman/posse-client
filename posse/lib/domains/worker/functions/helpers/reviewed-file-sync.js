@@ -173,11 +173,14 @@ export async function applyReviewedFileTransfers(worker, job, cwd, { signal = nu
               if (String(await gitExecAsync(["status", "--porcelain", "--untracked-files=all", "--ignored", "--", `:(literal)${input.path}`], cwd, options))
                   || !sameReviewedObject(await reviewedWorkingObject(cwd, input, options), input.object)) throw deferred(REASONS.INPUT, "Receiver read inputs have uncommitted changes");
             }
-            const alreadyPresent = await verifyObjects(cwd, head, transfer.files, options);
+            // The destination checks below already read every object at
+            // this pinned HEAD. Reuse those reads for the no-copy decision.
+            let alreadyPresent = true;
             const resume = transfer.state === "applying" || !!transfer.applying_at;
             const materialize = [];
             for (const file of transfer.files) {
               const current = await reviewedFileObject(cwd, head, file.repo_path, options);
+              if (!sameReviewedObject(current, file.object)) alreadyPresent = false;
               if (!sameReviewedObject(current, file.base) && !sameReviewedObject(current, file.object)) throw deferred(REASONS.DESTINATION, `Receiver changed ${file.path}`);
               // Materialization changes only the working tree. New staging on a
               // reserved path is never explained by an interrupted import.
@@ -214,7 +217,12 @@ export async function applyReviewedFileTransfers(worker, job, cwd, { signal = nu
               application_outcome: resume ? OUTCOMES.RESUMED : OUTCOMES.COPIED });
           } catch (error) {
             // A missing applied flag is never authority to return ownership.
-            try { await blockDestination(job.id, transfer, leaseToken, cwd, error.code || REASONS.RECOVERY, options); } catch { /* Lost lease: leave the prior durable journal untouched. */ }
+            try {
+              const blocked = await blockDestination(job.id, transfer, leaseToken, cwd, error.code || REASONS.RECOVERY, options);
+              // Only a durable pre-import mismatch can rely on admission to
+              // suppress retries. Keep the backoff for unjournaled failures.
+              error.reviewedInputWait = blocked.reason === REASONS.INPUT && !blocked.applying_at && !!blocked.blocked_key;
+            } catch { /* Lost lease: leave the prior durable journal untouched. */ }
             error.reviewedHandoffDeferred = true;
             throw error;
           }

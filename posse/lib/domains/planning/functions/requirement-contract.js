@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { LEGACY_REQUIREMENT_CONTRACT_VERSION, REQUIREMENT_CONTRACT_VERSION, REQUIREMENT_SOURCE_FIELDS, REQUIREMENT_STATES } from "../../../catalog/requirements.js";
+import { LEGACY_REQUIREMENT_CONTRACT_VERSION, STRICT_ENV_REQUIREMENT_CONTRACT_VERSION, REQUIREMENT_CONTRACT_VERSION, REQUIREMENT_SOURCE_FIELDS, REQUIREMENT_STATES } from "../../../catalog/requirements.js";
 import { pruneBlockedFileRequirements } from "../../runtime/functions/blocked-file-requirements.js";
 
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -7,7 +7,7 @@ const digest = (value) => createHash("sha256").update(JSON.stringify(value)).dig
 // Numbered-list markers are formatting, not independent requirements. Keep
 // original text in the immutable contract even when its projection is compact.
 const markerOnly = text => /^(?:[-*+]\s*)?(?:\d+[.)]|\[[ xX]\]|[-*+])$/.test(text.trim());
-function requirementsFor(original, { legacy = false, legacyHiddenIgnores = false } = {}) {
+function requirementsFor(original, { legacy = false, legacyHiddenIgnores = false, literalMentions = true } = {}) {
   const requirements = [];
   for (const [field, value] of Object.entries(original)) {
     const entries = Array.isArray(value) ? value : String(value).split(/\r?\n|(?<=[.!?;])\s+/);
@@ -18,7 +18,7 @@ function requirementsFor(original, { legacy = false, legacyHiddenIgnores = false
         text = text.replace(/^(?:[-*+]\s+|\d+[.)]\s+)(?:\[[ xX]\]\s+)?/, "");
       }
       if (!text) continue;
-      const omissions = pruneBlockedFileRequirements({ [field]: ["success_criteria", "must_modify"].includes(field) ? [text] : text }).omissions;
+      const omissions = pruneBlockedFileRequirements({ [field]: ["success_criteria", "must_modify"].includes(field) ? [text] : text }, { literalMentions }).omissions;
       let paths = [...new Set(omissions.flatMap(item => item.paths))];
       // Version 1 originally treated ignore configuration as hidden. Validate
       // that historical projection without applying it to new contracts.
@@ -43,13 +43,15 @@ export function captureRequirementContract(payload = {}) {
 export function requirementContracts(payload = {}) {
   return (Array.isArray(payload._requirement_contracts) ? payload._requirement_contracts : []).filter(contract => {
     if (!contract?.original || contract.digest !== digest(contract.original)) return false;
-    const expectedOriginal = captureRequirementContract(contract.original).original;
-    if (JSON.stringify(expectedOriginal) !== JSON.stringify(contract.original)) return false;
-    const legacy = contract.schema_version === LEGACY_REQUIREMENT_CONTRACT_VERSION;
-    if (!legacy && contract.schema_version !== REQUIREMENT_CONTRACT_VERSION) return false;
+    const expected = captureRequirementContract(contract.original);
+    if (JSON.stringify(expected.original) !== JSON.stringify(contract.original)) return false;
     const actual = JSON.stringify(contract.requirements);
-    return actual === JSON.stringify(requirementsFor(contract.original, { legacy }))
-      || legacy && actual === JSON.stringify(requirementsFor(contract.original, { legacy, legacyHiddenIgnores: true }));
+    if (contract.schema_version === REQUIREMENT_CONTRACT_VERSION) return actual === JSON.stringify(expected.requirements);
+    const legacy = contract.schema_version === LEGACY_REQUIREMENT_CONTRACT_VERSION;
+    if (!legacy && contract.schema_version !== STRICT_ENV_REQUIREMENT_CONTRACT_VERSION) return false;
+    // Versions 1 and 2 constrained even literal mentions of protected files.
+    return actual === JSON.stringify(requirementsFor(contract.original, { legacy, literalMentions: false }))
+      || legacy && actual === JSON.stringify(requirementsFor(contract.original, { legacy, legacyHiddenIgnores: true, literalMentions: false }));
   });
 }
 

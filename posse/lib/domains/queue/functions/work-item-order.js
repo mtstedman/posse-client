@@ -10,7 +10,10 @@
 // earlier unmerged work item, none of its code jobs start until that work
 // item merges, fails or is canceled; they then build on the fresh target.
 //
-// The wait is per work item, not per job. A sibling job with a disjoint scope
+// The default wait is per work item. Reviewed admission has a narrow exception
+// for a separate exact-file job alongside a recorded wait on a live writer.
+// See canRunBesideWaiter and the reverse-import check in reviewed-handoff-admission.js.
+// Without these safeguards, a sibling job with a disjoint scope
 // that started anyway would take work-item locks the earlier work item may
 // plan later (an assessment fix), and the handoff then ran backwards: the
 // earlier work item copied the later one's unmerged file and had to merge

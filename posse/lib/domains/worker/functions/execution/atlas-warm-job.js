@@ -98,6 +98,19 @@ export function atlasWarmCompletionStatus(result) {
     || result?.intake?.status === "failed" ? "failed" : "succeeded";
 }
 
+// Why a failed warm failed. A storage error and the source proof are separate
+// facts: a main merge replay that meets a dirty checkout reports the ledger
+// conflict it stopped on, and only the proof reason says the checkout is why.
+export function atlasWarmPublicationError(result, completionStatus = atlasWarmCompletionStatus(result)) {
+  if (completionStatus !== "failed") return null;
+  if (result?.intake?.status !== "failed") {
+    return `ATLAS generation publication failed: ${result?.generation_publish_error?.code || result?.generation_proof_reason}`;
+  }
+  const message = result.skipped?.find((row) => row.reason === "parse_error")?.message;
+  const proof = result.generation_proof_reason;
+  return `ATLAS main intake failed: ${message || proof}${message && proof ? ` (source proof: ${proof})` : ""}`;
+}
+
 function nowMs() {
   return Date.now();
 }
@@ -577,11 +590,7 @@ export async function runAtlasWarmJob(worker, job, wrappedJob, {
       if (completionStatus === "failed") noteMainIndexFailure(worker, job, repoRoot, result.generation_proof_reason || "main index publication failed");
       else noteAtlasIndexSuccessForRun(repoRoot);
     }
-    const publicationError = completionStatus === "failed"
-      ? result.intake?.status === "failed"
-        ? `ATLAS main intake failed: ${result.skipped?.find((row) => row.reason === "parse_error")?.message || result.generation_proof_reason}`
-        : `ATLAS generation publication failed: ${result.generation_publish_error?.code || result.generation_proof_reason}`
-      : null;
+    const publicationError = atlasWarmPublicationError(result, completionStatus);
     if (publicationError) setJobError(job.id, publicationError);
     completeAttempt(attempt.attempt.id, {
       status: completionStatus,

@@ -1337,7 +1337,10 @@ under `$XDG_STATE_HOME/posse/run-monitor`, or `~/.local/state/posse/run-monitor`
 Signals include human questions and gate state changes, selected answers/actions
 and their outcomes, job/work-item transitions, assessments, merges, retries,
 model starts/completions, agent progress, failed tool calls, warnings/errors,
-shutdown, and stale heartbeat changes. Runtime warnings retain nested work-item
+shutdown, and stale heartbeat changes. Each final review reports its outcome,
+mode, finding count and reviewer ID when available. Review findings and blocked
+reviews appear as warnings. A later pass appears separately. Finding bodies
+stay in the original telemetry. Runtime warnings retain nested work-item
 and job IDs, phase labels, and durations. Replayed tool failures are labeled
 `Recovered historical failure` and retain error severity; a later successful
 retry does not erase them. Their timestamp is the observation's recording time,

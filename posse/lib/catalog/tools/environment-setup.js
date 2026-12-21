@@ -108,7 +108,7 @@ const projectPath = { type: "string", description: "Repository-relative package 
 export const TOOL_INSPECT_ENVIRONMENT = {
   type: "function",
   name: "inspect_environment",
-  description: "Inspect the package managers a directory uses (detected from manifests and lockfiles), their availability, lockfiles and installation state without installing anything. Planner inspection targets the primary checkout used for dependency batches.",
+  description: "Inspect package managers, lockfiles and installation state without installing anything. Developers can find test examples from completed sibling jobs in this directory. Planner inspection targets the primary checkout used for dependency batches.",
   parameters: { type: "object", properties: { path: projectPath }, additionalProperties: false },
 };
 export const TOOL_INSTALL_DEPENDENCIES = {

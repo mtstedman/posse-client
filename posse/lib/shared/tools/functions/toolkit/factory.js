@@ -1,3 +1,4 @@
+import { OUTCOME_TOOL_OBSERVATION } from "../../../../catalog/unit-test-runner.js";
 import { nativeReadResultStats, recordToolInvocation } from "../../../../domains/observability/functions/observations.js";
 import { unitTestToolResultObservation } from "../../../../domains/observability/functions/unit-test-tool-result.js";
 
@@ -18,7 +19,12 @@ export function createObservationWrapper({ skipObservationLogging = false } = {}
           cwd,
           extraDetail: {
             ...(nativeReadResultStats(toolName, resolved) || {}),
-            ...(unitTestResult ? { unit_test_result: unitTestResult.detail } : {}),
+            ...(unitTestResult ? {
+              unit_test_result: unitTestResult.detail,
+              outcome: OUTCOME_TOOL_OBSERVATION[unitTestResult.detail.outcome],
+              ok: unitTestResult.detail.outcome === "passed",
+              ...(unitTestResult.detail.reason ? { reason: unitTestResult.detail.reason } : {}),
+            } : {}),
           },
         });
       }

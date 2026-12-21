@@ -4,6 +4,7 @@ import { ARTIFACT_GROUPS, ARTIFICER_SCHEMAS, ARTIFICER_TOOL_NAMES, ARTIFICER_WRI
 import { artifactGroupSurface } from "../../../shared/tools/functions/artifact-groups.js";
 import { normalizeReadRange } from "../../../shared/tools/functions/chain-ledger.js";
 import { runLiveScopeHold } from "../../queue/functions/live-scope-hold.js";
+import { plannedCreateNotice } from "../../queue/functions/scope-expansion.js";
 import { PLANNER_CLARIFICATION_TOOL, PLANNER_CLARIFICATION_REVIEW_TYPE } from "../../../catalog/tools/planner-clarification.js";
 import { requestPlannerClarification, runPlannerClarification } from "../../planning/functions/planner-clarification.js";
 import { ENVIRONMENT_SETUP_REVIEW_TYPE, ENVIRONMENT_SETUP_TOOLS } from "../../../catalog/tools/environment-setup.js";
@@ -4138,6 +4139,8 @@ async function resumeDeferredLiveScopeTool(call) {
     };
   }
 
+  const priorNotice = call.marker.request?.prior_scope_notice;
+  if (priorNotice) decision = { ...decision, message: (decision.message || "") + priorNotice };
   const completion = requestQueue.then(() => runWithObservationContext(
     call.runtime.observation,
     async () => {
@@ -4169,6 +4172,9 @@ async function resumeDeferredLiveScopeTool(call) {
             });
           } else {
             result = JSON.stringify(decision, null, 2);
+          }
+          if (["write_file", "edit_file"].includes(call.marker.operation) && typeof result === "string") {
+            result += plannedCreateNotice(decision.batch || []);
           }
         } else {
           result = JSON.stringify(decision, null, 2);

@@ -54,6 +54,33 @@ function orderWait(job, upstream, hit) {
   return result;
 }
 
+// A queued sibling already waiting on a live earlier writer keeps the order
+// edge in file_lane_waits. That edge lets the circular ownership resolver
+// return an idle claim, without its bytes, if the earlier WI needs a repair.
+// Never let a plain prose reference, an idle holder or a planned-only overlap
+// stand in for this edge. Recheck inside the lease transaction.
+function canRunBesideWaiter(job, rows, planned, upstream, hit, jobLocks) {
+  if (job.job_type !== "dev" || job.status !== "queued" || job.attempt_count || hasReviewedReservation(job)
+      || !hit.left.job_id || hit.left.job_id === job.id || !reviewedHandoffsEnabled()) return false;
+  const siblings = planned.filter((row) => row.job_id !== job.id);
+  if ([...rows, ...siblings].some((row) => row.lock_kind !== "file" || isSequenceAllocationPath(row.path))
+      || findLockRowOverlap(rows, siblings) || findLockRowOverlap(rows, upstream.planned)
+      || findLockRowOverlap(rows, upstream.held)) return false;
+  const path = hit.left.path;
+  if (hit.right.lock_kind !== "file"
+      || !upstream.held.some((row) => row.lock_kind === "file" && row.path === path)
+      || !jobLocks.some((lock) => lock.work_item_id === upstream.id && lock.job_id === hit.right.job_id
+        && lock.path === path && lock.lock_kind === "file" && !lock.reviewed_reservation
+        && ["leased", "running"].includes(lock.job_status))) return false;
+  // Keep all other overlaps ordered, including roots and other held paths.
+  if (findLockRowOverlap(siblings, [...upstream.planned, ...upstream.held]
+    .filter((row) => row.lock_kind !== "file" || row.path !== path))) return false;
+  return !!getDb().prepare(`SELECT 1 FROM file_lane_waits w JOIN jobs j ON j.id = w.waiter_job_id
+    WHERE w.waiter_job_id = ? AND w.waiter_work_item_id = ? AND w.holder_work_item_id = ?
+      AND w.holder_type = 'work_item' AND w.lock_kind = 'file' AND w.path = ?
+      AND j.status = 'queued' AND j.job_type = 'dev'`).get(hit.left.job_id, job.work_item_id, upstream.id, path);
+}
+
 // Prove the complete proposed graph, including hard job prerequisites and
 // existing content edges. Exhaustion is a blocker, never proof of acyclicity.
 export function reviewedDependencyProof(targetId, sourceIds, { maxNodes = 256, db = getDb() } = {}) {
@@ -95,12 +122,16 @@ export function reviewedHandoffAdmission(job, scope, { order, workItemLocks, job
   if (blocked) return wait(job, { work_item_id: blocked.source_work_item_id }, blocked.path, blocked.reason || REASONS.RECOVERY);
   // Every earlier planned writer remains a reservation. Only a completed
   // path, with no further writer in its source WI, can be exported.
-  const wiRows = [...(order.byId.get(job.work_item_id)?.planned || []), ...rows];
+  const planned = order.byId.get(job.work_item_id)?.planned || [];
+  const wiRows = [...planned, ...rows];
+  let independentOf = null;
   const rank = order.rank.get(job.work_item_id) ?? order.ordered.length;
   for (const id of order.ordered.slice(0, rank)) {
     const upstream = order.byId.get(id);
     const hit = findLockRowOverlap(wiRows, upstream.planned);
-    if (hit) return orderWait(job, upstream, hit);
+    if (!hit) continue;
+    if (independentOf || !canRunBesideWaiter(job, rows, planned, upstream, hit, jobLocks)) return orderWait(job, upstream, hit);
+    independentOf = { upstream, hit };
   }
   const transfers = new Map();
   for (const row of rows) {
@@ -120,7 +151,12 @@ export function reviewedHandoffAdmission(job, scope, { order, workItemLocks, job
     if (!holders.length) continue;
     if (holders.length !== 1 || holders[0].lock_kind !== "file") return wait(job, holders[0], row.path, REASONS.SCOPE);
     const holder = holders[0];
-    if (!reviewedHandoffsEnabled()) return wait(job, holder, row.path, REASONS.SOURCE);
+    // A repair may need a path an independent downstream worker acquired.
+    // Keep the cycle resolver's lock-only release available, but never
+    // import that worker's bytes back against the established order.
+    if (!reviewedHandoffsEnabled() || order.rank.get(holder.work_item_id) > rank) {
+      return wait(job, holder, row.path, REASONS.SOURCE);
+    }
     if (isSequenceAllocationPath(row.path) || !canRelease(holder.work_item_id, row.path).ok
         || sourceRejection(holder.work_item_id, row.path)) return wait(job, holder, row.path, REASONS.SOURCE);
     const source = db.prepare("SELECT * FROM work_items WHERE id = ?").get(holder.work_item_id);
@@ -188,12 +224,14 @@ export function reviewedHandoffAdmission(job, scope, { order, workItemLocks, job
       state: "reserved", donor_lock_ids: workItemLocks.filter((lock) => lock.work_item_id === source.id
         && selectedFiles.some((file) => normPath(file.path) === lock.path)).map((lock) => lock.id) });
   }
+  // Independent work starts from the target and imports nothing.
+  if (independentOf && transfers.size) return orderWait(job, independentOf.upstream, independentOf.hit);
   // A receipt authorizes only its transferred paths. Sibling scopes still
   // wait for earlier held files so the WI cannot start on a divergent base.
   for (const id of order.ordered.slice(0, rank)) {
     const held = order.byId.get(id).held.filter((lock) => ![...transfers.values()].some((transfer) =>
       transfer.source_work_item_id === id && lock.lock_kind === "file" && transfer.files.some((file) => normPath(file.path) === lock.path)));
-    const hit = findLockRowOverlap(wiRows, held);
+    const hit = findLockRowOverlap(independentOf?.upstream.id === id ? rows : wiRows, held);
     if (hit) return orderWait(job, order.byId.get(id), hit);
   }
   const proof = reviewedDependencyProof(job.work_item_id, [...transfers.values()].flatMap((entry) =>

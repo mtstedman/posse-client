@@ -30,10 +30,11 @@ import {
   withProtectedSearchExcludes,
 } from "../../../scope/classes/MutationPolicy.js";
 import { scrubBashSubprocessEnv } from "./bash-executor.js";
+import { COMMAND_TOOL_BATCH_LIMIT as MAX_COMMANDS } from "../../../../catalog/native-tools.js";
 import { grepToRipgrep } from "./grep-to-ripgrep.js";
-import { DETERMINISTIC_READ_FILE_MAX_SIZE_BYTES } from "./path-policy.js";
+import { DETERMINISTIC_READ_FILE_MAX_SIZE_BYTES, isSensitiveEnvFileOrTargetPath, linkedDependencyReadPath } from "./path-policy.js";
 import {
-  commandsOf, LIST_PROGRAMS, listRequest, programName, READ_PROGRAMS, readRequest, readStagePath, SEARCH_PROGRAMS,
+  commandsOf, LIST_PROGRAMS, listRequest, programName, READ_PROGRAMS, readRangeRequests, readRequest, readStagePath, SEARCH_PROGRAMS,
 } from "../command-tool-calls.js";
 import { runTextStage, TEXT_STAGE_NAMES } from "./text-stages.js";
 
@@ -42,7 +43,6 @@ export { commandToolCalls, withCommandToolTargets } from "../command-tool-calls.
 // Carried out by text-stages.js, so admitted past the shell allowlist, which
 // keeps them out because the real programs can write files.
 const IN_PROCESS_PROGRAMS = new Set(["sort", "sed"]);
-const MAX_COMMANDS = 10;
 const MAX_OUTPUT_CHARS = 50_000;
 const SEARCH_BUFFER_BYTES = 32 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 60_000;
@@ -192,7 +192,20 @@ async function runOne(command, cwd, scopePredicates, options) {
   const text = String(command ?? "").trim();
   if (!text) return "Error: command is empty.";
   const policy = scopePredicates?.policy instanceof MutationPolicy ? scopePredicates.policy : new MutationPolicy({ cwd });
-  const auth = policy.authorizeBash(text, { inProcess: IN_PROCESS_PROGRAMS });
+  const auth = policy.authorizeBash(text, {
+    inProcess: IN_PROCESS_PROGRAMS,
+    // Only a single literal operand handled by the scoped reader or lister.
+    // No subprocess, shell, glob or pipeline inherits this permission.
+    allowLinkedRead(argv, value, real) {
+      const listing = programName(argv[0]) === "ls" && typeof options.listEntries === "function";
+      if (listing) {
+        if (!listRequest(argv).paths?.includes(value)) return false;
+      } else if (typeof options.readFile !== "function" || readRequest(argv)?.path !== value) return false;
+      const linked = linkedDependencyReadPath(cwd, value);
+      if (!linked || isSensitiveEnvFileOrTargetPath(linked)) return false;
+      try { return fs.realpathSync.native(linked) === real; } catch { return false; }
+    },
+  });
   if (!auth.ok) return policyErrorText(auth.error);
   const pipelines = pipelinesOf(auth.command ?? text);
   if (pipelines.length === 0) return "Error: command is empty.";
@@ -228,10 +241,12 @@ async function runOne(command, cwd, scopePredicates, options) {
   for (const [index, pipeline] of pipelines.entries()) {
     if (index > 0 && ((pipeline.join === "&&" && status !== 0) || (pipeline.join === "||" && status === 0))) continue;
     const first = shellSubcommandArgv(pipeline.stages[0], cwd);
-    const request = pipeline.stages.length === 1 && READ_PROGRAMS.has(programName(first[0])) && typeof options.readFile === "function"
-      ? readRequest(first)
-      : null;
-    if (request) {
+    const wholeRead = pipeline.stages.length === 1 && READ_PROGRAMS.has(programName(first[0])) && typeof options.readFile === "function";
+    // Several ranges of one file are that many reads of it, each handed to
+    // the file reader like a single range, so each keeps its line references.
+    const requests = wholeRead ? (readRangeRequests(first) ?? [readRequest(first)].filter(Boolean)) : [];
+    const several = requests.length > 1;
+    for (const request of requests) {
       let read;
       let directory = false;
       try { directory = lists && fs.statSync(path.resolve(cwd, request.path)).isDirectory(); } catch { directory = false; }
@@ -239,7 +254,7 @@ async function runOne(command, cwd, scopePredicates, options) {
         status = 1;
         outputs.push(`Error: ${request.path} is a directory; list it with \`ls ${request.path}\`.\n`);
         readerOutputs += 1;
-        continue;
+        break;
       }
       try {
         if (request.tail != null) {
@@ -257,13 +272,14 @@ async function runOne(command, cwd, scopePredicates, options) {
         read = `Error: ${request.path}: ${String(error?.message || error)}`;
       }
       status = /^Error:/.test(read) ? 1 : 0;
-      if (options.renderReads && pipelines.length === 1 && status === 0) {
+      if (options.renderReads && pipelines.length === 1 && !several && status === 0) {
         return { request, text: read };
       }
       outputs.push(read.endsWith("\n") ? read : `${read}\n`);
       readerOutputs += 1;
-      continue;
+      if (status !== 0) break;
     }
+    if (requests.length > 0) continue;
     const result = runPipeline(pipeline, context);
     status = result.status;
     truncated ||= result.truncated;

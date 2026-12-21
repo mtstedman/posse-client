@@ -1,4 +1,5 @@
 import { TERMINAL_JOB_STATUSES, DEV_ROLE_JOB_TYPES } from "../../../catalog/job.js";
+import { UNIT_TEST_SCOPE_REFUSALS } from "../../../catalog/unit-test-runner.js";
 import { getDb } from "../../../shared/storage/functions/index.js";
 import { isTestCollateralPath } from "../../../shared/policies/functions/scope-auto-approval.js";
 
@@ -44,7 +45,13 @@ export function jobTestPermission(jobId, requestedPath) {
   if (!job || !DEV_ROLE_JOB_TYPES.has(job.job_type)) return null;
   const payload = JSON.parse(job.payload_json || "{}");
   const file = paths([requestedPath])[0];
-  if (!jobTestPaths(payload).includes(file)) return { allowed: false, reason: "Test is outside this job's selected tests and writable scope." };
+  if (!jobTestPaths(payload).includes(file)) return {
+    allowed: false, code: UNIT_TEST_SCOPE_REFUSALS.OUTSIDE_SCOPE,
+    reason: "Test is outside this job's selected tests and writable scope.",
+  };
   const owner = unfinishedTestOwners(job, payload).get(file);
-  return owner ? { allowed: false, reason: `Test is still being written by job #${owner}.` } : { allowed: true };
+  return owner ? {
+    allowed: false, code: UNIT_TEST_SCOPE_REFUSALS.PENDING_SIBLING_WRITE,
+    reason: `Test is still being written by job #${owner}.`,
+  } : { allowed: true };
 }

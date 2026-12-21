@@ -507,7 +507,7 @@ Remote roles: `artificer`, `dev`.
 | Parallel calls | No |
 | System-prefetch capable | No |
 
-Edit a file, or create one, within the allowed scope. To create a file that does not exist, send find "" and the whole content as replace. To edit, provide exactly one mode: exact find/replace, replaceLines, edits[], replacePattern, insertAt, append, jsonPath/jsonValue, or executable. For several edits to one file, send edits[] once: every item resolves against the original file. Valid non-overlapping edits apply; failures are reported by index. A successful edit is saved as sent and reports its current line numbers; no read is needed to confirm it. Retry only failed items.
+Edit a file, or create one, within the allowed scope. To create a file that does not exist, send find "" and the whole content as replace. Missing parent directories are created automatically. To edit, provide exactly one mode: exact find/replace, replaceLines, edits[], replacePattern, insertAt, append, jsonPath/jsonValue, or executable. For several edits to one file, send edits[] once: every item resolves against the original file. Valid non-overlapping edits apply; failures are reported by index. A successful edit is saved as sent and reports its current line numbers; no read is needed to confirm it. Retry only failed items.
 
 | Parameter | Type | Requirement | Constraints | Description |
 |---|---|---|---|---|
@@ -771,7 +771,7 @@ Remote roles: `assessor`, `dev`, `planner`.
 | Parallel calls | No |
 | System-prefetch capable | No |
 
-Inspect the package managers a directory uses (detected from manifests and lockfiles), their availability, lockfiles and installation state without installing anything. Planner inspection targets the primary checkout used for dependency batches.
+Inspect package managers, lockfiles and installation state without installing anything. Developers can find test examples from completed sibling jobs in this directory. Planner inspection targets the primary checkout used for dependency batches.
 
 | Parameter | Type | Requirement | Constraints | Description |
 |---|---|---|---|---|
@@ -1052,7 +1052,7 @@ Remote roles: `planner`.
 | Parallel calls | No |
 | System-prefetch capable | No |
 
-Ask the user to resolve a planning ambiguity and wait for their answer in this session. The compute slot is released while waiting. Continue planning from the returned answer; this does not finish or replace the plan. Use only for requirements that repository evidence cannot resolve. Ask so that any reply is unambiguous: for a choice between alternatives, list them as numbered options in the question and ask for the number of the chosen one.
+Ask the user to resolve a planning ambiguity and wait for their answer in this session. The compute slot is released while waiting. Report other work as concurrent only if it has actually started. Continue planning from the returned answer. Use only for requirements that repository evidence cannot resolve. For a choice between alternatives, list numbered options and ask for the number of the chosen one.
 
 | Parameter | Type | Requirement | Constraints | Description |
 |---|---|---|---|---|
@@ -1526,7 +1526,7 @@ Remote roles: `artificer`.
 | Parallel calls | No |
 | System-prefetch capable | No |
 
-Create a file or replace its full contents, with optional executable permissions. This compatibility capability supports dynamic artifact creation. Code dev/fix jobs receive pre-materialized create targets through their scoped mutation surface.
+Create a file or replace its full contents, with optional executable permissions. Write an assigned new file directly at its exact path. Missing parent directories are created automatically.
 
 | Parameter | Type | Requirement | Constraints | Description |
 |---|---|---|---|---|

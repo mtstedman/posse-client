@@ -31,14 +31,8 @@ export const PLANNER_TRIAGE_CALLS_PER_TURN = 2;
 export const PLANNER_TRIAGE_DEFAULT_TURNS = Number(PLANNER_DISPATCH_SETTINGS
   .find((entry) => entry.key === SETTING_KEYS.PLANNER_DISPATCH_TRIAGE_MAX_TURNS)?.default) || 6;
 
-export const PLANNER_TRIAGE_UNCOUNTED_TOOLS = new Set([
-  "tools.dispatch_agent",
-  "tools.agent_handoff",
-  "tools.ack_operator_feedback",
-]);
-
 export function createPlannerTriageState() {
-  return { calls: 0, admittedCalls: 0, dispatched: false, pathNoticeIssued: false, budgetNoticeIssued: false };
+  return { admittedCalls: 0, dispatched: false, pathNoticeIssued: false, budgetNoticeIssued: false };
 }
 
 export function plannerTriageEnabled(session, policy) {
@@ -78,40 +72,37 @@ export function plannerTriageSessionState(session, policy) {
   return session._plannerTriage;
 }
 
-// Count one successful planner call; returns the one-shot notice text when the
-// budget is crossed, otherwise "". The caller appends it to the tool result.
-// Only a dispatch_agent call that succeeded ends counting: a failed dispatch
-// leaves the planner reading on its own, which is what the notice is for.
+// Admission counts physical work synchronously, including unsuccessful reads.
+// Responses can complete out of order. Never count again at delivery time.
 export function notePlannerTriageCall(session, policy, requested, { record = recordObservation } = {}) {
   const state = plannerTriageSessionState(session, policy);
   if (!state) return "";
   const boot = session.bootConfig || {};
   if (`${requested?.suite}.${requested?.name}` === "tools.dispatch_agent") {
     state.dispatched = true;
-    if (state.calls > 0) {
+    if (state.admittedCalls > 0) {
       try {
         record({
           work_item_id: boot.workItemId ?? null,
           job_id: boot.jobId ?? null,
           attempt_id: boot.attemptId ?? null,
           observation_type: "planner.dispatch_after_own_reads",
-          summary: `Planner dispatched research after ${state.calls} own tool call(s)`,
+          summary: `Planner dispatched research after ${state.admittedCalls} own tool call(s)`,
           detail: {
-            calls_before_dispatch: state.calls,
+            calls_before_dispatch: state.admittedCalls,
             agent_call_id: boot.agentCallId ?? null,
           },
         });
       } catch {
         // Prompt pressure and telemetry must not break a successful dispatch.
       }
-      return plannerLateDispatchNoticeText(state.calls);
+      return plannerLateDispatchNoticeText(state.admittedCalls);
     }
     return "";
   }
-  if (PLANNER_TRIAGE_UNCOUNTED_TOOLS.has(`${requested?.suite}.${requested?.name}`)) return "";
-  state.calls += 1;
+  if (!isResearchPhysicalWorkRequest(requested) || state.admittedCalls === 0) return "";
   const threshold = plannerTriageThresholdCalls(boot.agentCallId);
-  if (!state.pathNoticeIssued && !state.dispatched) {
+  if (!state.pathNoticeIssued && !state.dispatched && state.admittedCalls < threshold.calls) {
     state.pathNoticeIssued = true;
     try {
       record({
@@ -121,7 +112,7 @@ export function notePlannerTriageCall(session, policy, requested, { record = rec
         observation_type: "planner.direct_path_started",
         summary: "Planner made an own tool call before dispatching research",
         detail: {
-          calls: state.calls,
+          calls: state.admittedCalls,
           direct_read_budget_calls: threshold.calls,
           direct_read_budget_turns: threshold.turns,
           tool: `${requested?.suite}.${requested?.name}`,
@@ -133,7 +124,7 @@ export function notePlannerTriageCall(session, policy, requested, { record = rec
     }
     return plannerPathNoticeText(threshold.turns);
   }
-  if (state.budgetNoticeIssued || state.calls < threshold.calls) return "";
+  if (state.budgetNoticeIssued || state.admittedCalls < threshold.calls) return "";
   state.budgetNoticeIssued = true;
   try {
     record({
@@ -141,9 +132,9 @@ export function notePlannerTriageCall(session, policy, requested, { record = rec
       job_id: boot.jobId ?? null,
       attempt_id: boot.attemptId ?? null,
       observation_type: "planner.triage_budget_exceeded",
-      summary: `Planner direct-path read budget reached after ${state.calls} call(s)`,
+      summary: `Planner direct-path read budget reached after ${state.admittedCalls} call(s)`,
       detail: {
-        calls: state.calls,
+        calls: state.admittedCalls,
         threshold: threshold.calls,
         triage_max_turns: threshold.turns,
         tool: `${requested?.suite}.${requested?.name}`,
@@ -205,8 +196,8 @@ export function __testPlannerTriageSequence({
   const observations = [];
   const record = (entry) => { observations.push(entry); return true; };
   const notices = calls.map((call) => {
-    const requested = { suite: String(call?.suite || "tools"), name: String(call?.name || "") };
-    if (call?.ok === false) return "";
+    const requested = { suite: String(call?.suite || "tools"), name: String(call?.name || ""), nested: call?.nested };
+    if (reservePlannerRead(session, policy, requested) || call?.ok === false) return "";
     return notePlannerTriageCall(session, policy, requested, { record });
   });
   return { notices, observations, state: session._plannerTriage || null };

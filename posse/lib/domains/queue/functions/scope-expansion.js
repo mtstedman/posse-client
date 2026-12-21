@@ -1,5 +1,6 @@
 import { ENVIRONMENT_SETUP_APPROVAL_TIMEOUT_MS, ENVIRONMENT_SETUP_RESUME_WAIT_MAX_MS } from "../../../catalog/tools/environment-setup.js";
 import { MUTATING_JOB_TYPES, DEV_ROLE_JOB_TYPES, EXECUTING_JOB_STATUSES, AWAITING_ANSWER_GATE_JOB_STATUSES } from "../../../catalog/job.js";
+import { normalizeRepoRelativePath } from "../../runtime/functions/protected-paths.js";
 import { parseJobPayload } from "./payload.js";
 
 export const LIVE_SCOPE_WAIT_TIMEOUT_MS = ENVIRONMENT_SETUP_APPROVAL_TIMEOUT_MS;
@@ -59,6 +60,28 @@ export function grantApprovedScopeEntries(result, scopePredicates) {
     if (scopePredicates?.policy?.grantWritePath?.(entry.path) !== false) granted += 1;
   }
   return granted;
+}
+
+// Scope grants permit a write but do not transfer responsibility for the
+// rest of a sibling's task. Keep this advisory separate from lock admission.
+export function plannedCreateOwners(current, requestedPath, jobs) {
+  const owners = [];
+  for (const sibling of jobs) {
+    if (sibling.id === current.id || sibling.work_item_id !== current.work_item_id
+        || !DEV_ROLE_JOB_TYPES.has(sibling.job_type) || sibling.status !== "queued") continue;
+    const creates = parseJobPayload(sibling).files_to_create;
+    if (!Array.isArray(creates) || !creates.some(file => normalizeRepoRelativePath(file) === requestedPath)) continue;
+    owners.push({ job_id: sibling.id, title: String(sibling.title || "").replace(/\s+/g, " ").slice(0, 160) });
+  }
+  return owners;
+}
+
+export function plannedCreateNotice(entries) {
+  const conflicts = entries.flatMap(entry => (entry.planned_creators || []).map(owner =>
+    `${entry.path} is already planned for job #${owner.job_id} (${owner.title}).`));
+  return conflicts.length
+    ? " " + conflicts.join(" ") + " Coordinate shared files and leave the remaining work to their planned owners."
+    : "";
 }
 
 // A queued hard dependent cannot run until this requester succeeds. Borrow
