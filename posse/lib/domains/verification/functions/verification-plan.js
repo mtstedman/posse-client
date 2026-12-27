@@ -59,7 +59,10 @@ export function plannedRepositoryVerificationSnapshot({ projectDir, validateComm
   } catch {
     return null;
   }
-  return verificationPlanSnapshot(plan);
+  const snapshot = verificationPlanSnapshot(plan);
+  const canonical = plan.checks.filter(check => check.intent === "test" && check.stage === "canonical" && check.required)
+    .map(({ id, command }) => ({ id, command }));
+  return canonical.length ? { ...snapshot, canonical } : snapshot;
 }
 
 

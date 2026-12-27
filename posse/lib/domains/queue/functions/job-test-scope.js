@@ -25,6 +25,21 @@ export function unfinishedTestOwners(job, payload = {}) {
   return owners;
 }
 
+// Project only the developer handoff. Assessment and integration retain
+// the original obligations and reevaluate ownership on the current tree.
+export function developerTestSelection(job, payload) {
+  const deferred = [];
+  if (!Array.isArray(payload.tests_to_run) || !payload.tests_to_run.length) return { selection: payload, deferred };
+  const owners = unfinishedTestOwners(job, payload);
+  const tests = payload.tests_to_run.filter((file) => {
+    const owner = owners.get(paths([file])[0]);
+    if (!owner) return true;
+    deferred.push("Deferred test " + file + " awaits edits from job #" + owner + ".");
+    return false;
+  });
+  return { selection: deferred.length ? { ...payload, tests_to_run: tests } : payload, deferred };
+}
+
 // Whether another lineage's dev or fix job in the work item is still open: its
 // edits and tests may be half-written in the shared branch.
 export function hasUnfinishedSiblingDevJobs(job, payload = {}) {

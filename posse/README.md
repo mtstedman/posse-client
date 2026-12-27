@@ -2151,6 +2151,21 @@ Check stages are `fast`, `required`, and `canonical`; intents are `test`,
 same direct-spawn safety validation as legacy frozen tests. Planner input may
 select optional check IDs but cannot remove required checks or invent commands.
 
+For a flow spanning multiple tasks, register a canonical test that exercises
+both the normal entry point and an alternate state. Two separate canonical
+test scripts also work. Posse runs required canonical tests and their
+dependencies on the assembled candidate even when no task selects them.
+The project supplies the flow assertions. Posse retains the original check
+IDs, canonical commands and declared test paths through replans.
+
+A missing required runner, an unavailable declared test or a removed
+canonical check keeps verification open. Resolve it or explicitly waive
+the recorded failure in merge review for that candidate. An automatically
+discovered Node helper with confirmed zero registered cases is reported as
+unverified. Explicitly declaring that same path still requires evidence.
+When a failed check identifies a unique responsible leaf job, sending it
+back without additional feedback can preserve the other accepted tasks.
+
 For custom class-based test frameworks, declare which script executes each
 test file in the same committed config. `unit_test_runners` applies to both
 path-only test tools and automatic changed-test verification. Direct Node
@@ -2435,6 +2450,23 @@ To disable new handoffs for the current repository, run
 `posse admin set scheduler_reviewed_file_handoffs off --json`. Existing transfers
 continue to reconcile safely. Run
 `posse admin clear scheduler_reviewed_file_handoffs --json` to restore the default.
+
+For local experiments, `POSSE_MIXED_PREPARATION=1 posse go` enables one
+speculative draft at a time. The default is off. When a worker is free and
+one shared file blocks a first attempt, a single low-tier model call may
+draft up to four new files. It receives the approved task and a temporary
+snapshot of the pinned shared file. This can add model cost. Ordinary jobs
+take priority. The call has a 90-second cancellation timer and the draft
+expires ten minutes after preparation starts.
+
+Preparation acquires no write locks, starts no implementation attempt and
+produces no review or merge evidence. A draft stays in memory until normal
+admission. The developer sees it as a suggestion after lease and scope checks,
+reconciles it with the current tree and uses the normal tools and review path.
+Restarts, changed plans, retries and conflicting new files discard the draft.
+A scope violation disables preparation for the run. Look for
+`scheduler.mixed_preparation` in run diagnostics to distinguish preparation
+from delivery to the developer. Omit the environment variable to disable it.
 
 The Admin **Repo → git & merge → git_commit_style** setting controls generated
 commit subjects. **off** preserves the original message. **conventional** and

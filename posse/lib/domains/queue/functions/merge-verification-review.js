@@ -535,7 +535,7 @@ export function mergeFailureRecoveryGateJobSpec(workItem, {
   const choices = mergeFailureRecoveryChoices({ integrationGate, allowWaive });
   const canWaive = choices.includes("waive_tests");
   const failingNames = noProgress?.failing_checks.join(", ").slice(0, MERGE_GATE_PROMPT_LINE_CHARS);
-  const checkLine = (result) => `${String(result.test?.name || result.test?.id || "required check").slice(0, 300)}: ${mergeCheckFailureSummary(result)}`;
+  const checkLine = (result) => `${result.owner_job_id ? `Job #${result.owner_job_id} — ` : ""}${String(result.test?.name || result.test?.id || "required check").slice(0, 300)}: ${mergeCheckFailureSummary(result)}`;
   const blocking = (integrationGate?.results || []).filter((result) => gateResultBlocks(result, integrationGate));
   // Stored evidence keeps a bounded number of results, blockers first; any
   // blocker past that cap is still named, so the operator sees every check

@@ -386,6 +386,9 @@ export function recordFileLaneWait(detail = {}) {
       }),
     });
   }
+  // A new live wait can itself admit a disjoint sibling. Unchanged polls
+  // returned above, so they cannot keep waking the scheduler.
+  notifyQueueStateChanged({ reason: EVENT_TYPES.FILE_LANE_WAITING, jobId: descriptor.waiter_job_id });
   const row = db.prepare(`
     SELECT * FROM file_lane_waits
     WHERE waiter_job_id = ? AND lane_id = ? AND holder_key = ?
@@ -414,6 +417,8 @@ function emitFileLaneCleared(row, reason) {
       lane_id: row.lane_id,
       waiter_job_id: row.waiter_job_id,
       holder_job_id: row.holder_job_id,
+      holder_work_item_id: row.holder_work_item_id,
+      queue_wait_ms: Math.max(0, Date.now() - Date.parse(row.created_at)),
       reason,
     }),
   });

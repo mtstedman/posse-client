@@ -966,6 +966,7 @@ export class AtlasToolExecutor {
       } finally {
         if (pending || failed) appendRunTelemetry("diagnostics", {
           kind: "atlas.read_refresh_wait", action, scope: repoKey,
+          session_id: request.session?.id ?? null, job_id: request.session?.bootConfig?.jobId ?? null,
           trigger_path: args.file || args.path || null, released_paths: heldPaths,
           refresh_wait_ms: this.#now() - started, failed: this.#failedRefreshes.has(repoKey),
         });
@@ -1158,12 +1159,13 @@ export class AtlasToolExecutor {
     const branch = workItemId != null
       ? ledgerBranchForWi(workItemId)
       : await this.#branchForRepo(repoRoot);
+    const sessionId = request.source && typeof request.source === "object" ? request.source.sessionId ?? null : null;
     const recordFailure = (dirtyPaths = paths) => {
       this.#failedRefreshes.set(gateKey, {
         paths: [...new Set([...dirtyPaths, ...(this.#failedRefreshes.get(gateKey)?.paths || [])])],
         // A read retries now, not after the agent moves on: run the refresh
         // directly (it folds in every failed path) instead of deferring it.
-        retry: () => this.#enqueuePendingRefresh(gateKey, paths, refresh),
+        retry: () => this.#enqueuePendingRefresh(gateKey, paths, refresh, sessionId),
       });
     };
     const refresh = async (batchPaths) => {
@@ -1252,7 +1254,7 @@ export class AtlasToolExecutor {
     };
     return this.#deferRefresh(gateKey, paths, refresh, {
       branch, target: JSON.stringify([branch, refreshRoot, refreshLedgerPath, refreshViewPath]),
-      sessionId: request.source && typeof request.source === "object" ? request.source.sessionId ?? null : null,
+      sessionId,
     });
   }
 
@@ -1275,7 +1277,7 @@ export class AtlasToolExecutor {
     const held = this.#deferredRefreshes.get(key);
     if (!held) return null;
     this.#deferredRefreshes.delete(key);
-    return this.#enqueuePendingRefresh(key, [...held.paths], held.run);
+    return this.#enqueuePendingRefresh(key, [...held.paths], held.run, held.sessionId);
   }
 
   /**
@@ -1291,7 +1293,7 @@ export class AtlasToolExecutor {
     return Promise.allSettled(keys.map((key) => this.#releaseDeferredRefresh(key)));
   }
 
-  #enqueuePendingRefresh(key, paths, run) {
+  #enqueuePendingRefresh(key, paths, run, sessionId) {
     let entry = this.#pendingRefreshes.get(key);
     if (!entry) {
       entry = { paths: new Set(), waiters: [], run: null, draining: null };
@@ -1299,7 +1301,7 @@ export class AtlasToolExecutor {
     }
     for (const repoPath of paths) entry.paths.add(repoPath);
     entry.run = run;
-    const result = new Promise((resolve, reject) => entry.waiters.push({ resolve, reject }));
+    const result = new Promise((resolve, reject) => entry.waiters.push({ resolve, reject, sessionId, paths }));
     const drain = () => Promise.resolve().then(async () => {
       while (entry.paths.size > 0) {
         const batchPaths = [...entry.paths];
@@ -1314,6 +1316,7 @@ export class AtlasToolExecutor {
           for (const waiter of batchWaiters) waiter.reject(error);
         } finally {
           appendRunTelemetry("diagnostics", { kind: "atlas.write_refresh", scope: key,
+            contributors: batchWaiters.map(({ sessionId, paths }) => ({ session_id: sessionId, paths })),
             refreshed_paths: batchPaths, duration_ms: this.#now() - started, failed: this.#failedRefreshes.has(key) });
         }
       }

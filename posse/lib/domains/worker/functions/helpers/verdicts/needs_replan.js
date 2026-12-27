@@ -1,3 +1,5 @@
+import { allocationRepairJobs } from "../../../../verification/functions/sequence-drift.js";
+import { getAllDependencies } from "../../../../queue/functions/dependencies.js";
 import { inheritRequirementContracts } from "../../../../planning/functions/requirement-contract.js";
 // lib/domains/worker/functions/helpers/verdicts/needs_replan.js
 
@@ -124,11 +126,14 @@ export function handle(job, verdict, ctx) {
     // Otherwise an old review gate can later requeue a superseded branch.
     const staleStatuses = new Set(STALE_CANCELABLE_JOB_STATUSES);
     const terminalStatuses = new Set(TERMINAL_JOB_STATUSES);
+    const repair = verdict._sequence_drift
+      ? allocationRepairJobs(job, allJobs, getAllDependencies()) : null;
+    const preserved = row => repair && row.status === "queued" && !repair.has(row.id);
     const staleJobIds = new Set();
     let canceledCount = 0;
     for (const sib of allJobs) {
       if (
-        staleStatuses.has(sib.status)
+        staleStatuses.has(sib.status) && !preserved(sib)
         && REPLAN_CANCELABLE_JOB_TYPES.has(sib.job_type)
         && sib.id !== job.id
         // Replanning one sibling must not throw completed, disjoint work away.
@@ -249,7 +254,7 @@ export function handle(job, verdict, ctx) {
         in_flight_work: allJobs
           .filter((sibling) => sibling.id !== job.id
             && ["dev", "fix", "artificer", "promote"].includes(sibling.job_type)
-            && ACTIVE_LEASE_STATUSES.includes(sibling.status))
+            && (ACTIVE_LEASE_STATUSES.includes(sibling.status) || preserved(sibling)))
           .map((sibling) => {
             const siblingPayload = parseJobPayload(sibling);
             return {

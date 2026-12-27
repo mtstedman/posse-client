@@ -32,7 +32,7 @@ export const RESEARCH_EXPANSION_REASONS = Object.freeze({
   PATH_UNRESOLVED: "path_unresolved",
   LINE_RANGE_UNRESOLVED: "line_range_unresolved",
 });
-export const RESEARCH_EXPANSION_USAGE_GUIDANCE = "This brief is already visible. Cite files[].ref without rereading; use an issued traversal_ref only for source beyond the shown hunks.";
+export const RESEARCH_EXPANSION_USAGE_GUIDANCE = "The brief is already visible. Cite each expanded selector (files[].ref) as written. child_selector and source_ref identify researcher evidence only. Verify unexpanded claims before citing them.";
 export const SUB_AGENT_EVIDENCE_OUTCOMES = Object.freeze({
   DELIVERED: "evidence_delivered",
   COVERED: "covered",

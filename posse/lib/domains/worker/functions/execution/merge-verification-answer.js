@@ -297,6 +297,11 @@ export async function applyMergeVerificationReviewAnswer({
   const refusal = sendBackRefusal(workItem, job.id);
   if (refusal) return { ok: false, message: refusal };
 
+  const gate = payload.merge_failure_recovery?.integration_gate;
+  const blocked = gate?.results?.filter(result => result.blocking) || [];
+  const precise = !payload.merge_failure_recovery?.dirty_files?.length && blocked.length > 0 && !gate.blocking_checks_truncated
+    && blocked.length === gate.blocking_checks?.length
+    && blocked.every(result => result.status === "failed" && Number.isSafeInteger(result.owner_job_id));
   const feedback = mergeVerificationFeedback(answer, metadata);
   const guidance = mergeVerificationRejectionGuidance(job, payload, feedback);
   const requeued = runInTransaction(() => {
@@ -304,6 +309,7 @@ export async function applyMergeVerificationReviewAnswer({
       description: appendReviewRejectionDescription(workItem.description, guidance),
       feedback: guidance,
       preserveJobIds: [job.id],
+      repairJobIds: precise && !feedback ? blocked.map(result => result.owner_job_id) : [],
     });
     if (!ok) return false;
     // Spent: the gate no longer holds the reworked work item.

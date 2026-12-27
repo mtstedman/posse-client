@@ -401,6 +401,7 @@ export const EVENT_TYPES = Object.freeze({
   SCHEDULER_LOCK_RENEWAL_FAILED: "scheduler.lock_renewal_failed",
   SCHEDULER_LOCK_STARVED: "scheduler.lock_starved",
   SCHEDULER_LOOP_ERROR: "scheduler.loop_error",
+  SCHEDULER_WAIT_SNAPSHOT: "scheduler.wait_snapshot",
   SCHEDULER_NO_PROGRESS: "scheduler.no_progress",
   SCHEDULER_RUN_LOOP_NOT_BOOTED: "scheduler.run_loop_not_booted",
   SCHEDULER_RUN_NEEDS_ACTION: "scheduler.run_needs_action",

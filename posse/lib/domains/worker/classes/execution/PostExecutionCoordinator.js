@@ -1128,7 +1128,7 @@ export async function handlePostExecutionForWorker({
 
               const contractPayload = this.parsePayload(job);
               const outputContract = filesCommittedUnknown
-                ? { ok: true }
+                ? { ok: false, inconsistentOutputs: ["committed file list unavailable"] }
                 : await validateDeclaredOutputContract({
                     job,
                     payload: contractPayload,
@@ -1140,10 +1140,12 @@ export async function handlePostExecutionForWorker({
                     projectDir: this.projectDir,
                     cwd: wtPath,
                     baseHash: headBefore,
+                    commitHash,
                   });
               if (!outputContract.ok) {
                 const contractMsg = [
                   "Declared output contract failed after commit",
+                  outputContract.inconsistentOutputs?.length ? `unverified committed outputs: ${outputContract.inconsistentOutputs.slice(0, 10).join(", ")}` : null,
                   outputContract.missingCreates?.length ? `missing creates: ${outputContract.missingCreates.slice(0, 10).join(", ")}` : null,
                   outputContract.missingModifies?.length ? `missing modifies: ${outputContract.missingModifies.slice(0, 10).join(", ")}` : null,
                   outputContract.untouchedCreates?.length ? `creates not committed: ${outputContract.untouchedCreates.slice(0, 10).join(", ")}` : null,
@@ -1159,6 +1161,7 @@ export async function handlePostExecutionForWorker({
                   message: contractMsg,
                   event_json: JSON.stringify({
                     files_committed: filesCommitted,
+                    inconsistent_outputs: outputContract.inconsistentOutputs || [],
                     missing_creates: outputContract.missingCreates || [],
                     missing_modifies: outputContract.missingModifies || [],
                     untouched_creates: outputContract.untouchedCreates || [],

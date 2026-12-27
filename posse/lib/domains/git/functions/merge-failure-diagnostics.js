@@ -31,7 +31,7 @@ function boundResult(result = {}) {
     }
     : result.failure;
   return {
-    ...Object.fromEntries(["ok", "passed", "status", "advisory", "blocking", "test", "failure_kind", "exit_code", "signal", "repository", "commit", "cwd_relative",
+    ...Object.fromEntries(["ok", "passed", "status", "advisory", "blocking", "required_at_merge", "owner_job_id", "test", "failure_kind", "exit_code", "signal", "repository", "commit", "cwd_relative",
       "run_id", "timeout_ms", "target_debt_classification", "summary"]
       .filter((key) => result[key] !== undefined).map((key) => [key, result[key]])),
     ...(result.ok !== true ? { failure_summary: mergeCheckFailureSummary(result) } : {}),

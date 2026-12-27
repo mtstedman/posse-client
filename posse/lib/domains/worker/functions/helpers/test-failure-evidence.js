@@ -451,6 +451,7 @@ export function testRunDiagnostics(run) {
     status: run.status || null,
     reason: run.reason || null,
     ...(Array.isArray(run.check_runs) ? { check_runs: run.check_runs } : {}),
+    ...(run.blocked_test_paths?.length ? { blocked_test_paths: run.blocked_test_paths } : {}),
     failure_summary: renderTestFailureSummary(run) || null,
     stdout: excerpt(run.stdout),
     stderr: excerpt(run.stderr),

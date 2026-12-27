@@ -815,6 +815,8 @@ export class PlannerRole extends BaseRole {
         : "",
       humanAnswers ? `HUMAN ANSWERS (from clarification questions):\n${humanAnswers}\n` : "",
       knownRedTestsBlock,
+      "Posse serializes writers of the same file. When several tasks need short edits there, give that file one owner and isolate the shared change only if it can be verified independently. Keep coherent changes together and declare only genuine prerequisites. Cross-work-item ownership stays with the queue.",
+
       payload.replan_reason && !assessmentReplan ? `REPLAN REASON (previous approach failed - you MUST take a different approach):\n${payload.replan_reason}\n` : "",
       planningMode === RED_TEAM_PLANNING_MODE && plannerRoleMode === "redteam"
         ? `PRIMARY PLANNER OUTPUT (candidate plan to critique):\n${primaryPlanText || "(missing primary planner output)"}\n`

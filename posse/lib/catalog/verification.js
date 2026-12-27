@@ -15,11 +15,14 @@ export const IMPLICIT_TYPECHECK_DEFERRED = "deferred";
 export const JOB_TESTS_DEFERRED_TO_INTEGRATION = "job_tests_deferred_to_integration";
 export const TEST_REQUIRED_FILE_MISSING_REASON = "required_test_file_missing";
 export const TEST_RUNNER_REMOVED_REASON = "test_runner_removed";
+export const UNIDENTIFIED_TEST_RUNNER_REASONS = Object.freeze([
+  "php_runner_unidentified", "python_runner_unidentified",
+]);
 export const UNRUNNABLE_TEST_REASONS = Object.freeze([
   TEST_CAPABILITY_PRUNED_REASON, "test_script_missing", "test_manifest_missing",
   "repository_test_script_missing", "unit_test_path_unavailable", "test_adapter_unavailable",
   "test_executable_unavailable", "phpunit_unavailable", "pytest_unavailable",
-  "php_runner_unidentified", "python_runner_unidentified", "typescript_test_loader_unavailable",
+  ...UNIDENTIFIED_TEST_RUNNER_REASONS, "typescript_test_loader_unavailable",
   "project_test_runner_requires_declared_command", "test_browser_unavailable",
   "test_runner_missing", "test_prerequisite_unavailable",
 ]);
@@ -42,6 +45,8 @@ export const PERMISSIVE_TEST_OUTCOMES = Object.freeze([
 // overflowing its output or failing to spawn still blocks.
 export const MERGE_CHECK_FAILURE_KINDS = Object.freeze({
   MISSING_RUNNER: "missing_runner",
+  UNIDENTIFIED_RUNNER: "unidentified_runner",
+  COUNTS_UNREPORTED: "test_counts_unreported",
   NO_TESTS: "no_tests",
   TIMEOUT: "timeout",
   SIGNAL: "signal",

@@ -2289,6 +2289,11 @@ function compileJobsFromPlan(worker, planJob, tasks, {
               validateCommand: (command) => validatePlannerTestCommandForRepository(command, taskRoot),
             })
           : null;
+        const mergeRequirements = shouldApplyExecutionPolicy ? {
+          files: compiledTestsToRun,
+          ids: Array.isArray(t.verification_check_ids) ? t.verification_check_ids : [],
+          canonical: repositoryVerificationSnapshot?.canonical || [],
+        } : null;
         const executionPolicy = shouldApplyExecutionPolicy
           ? resolveTaskExecutionPolicy({
               task: t,
@@ -2405,6 +2410,7 @@ function compileJobsFromPlan(worker, planJob, tasks, {
               tests_to_run: compiledTestsToRun,
               ...(generator ? { repo_command: generator } : {}),
               _indexed_tests: true, verification_check_ids: Array.isArray(t.verification_check_ids) ? t.verification_check_ids : [],
+              ...(mergeRequirements ? { _merge_requirements: mergeRequirements } : {}),
               ...(repositoryVerificationSnapshot ? { _repository_verification_plan_snapshot: repositoryVerificationSnapshot } : {}),
               write_tests: writeTests,
               ...(pinnedTestCommand ? { _task_ab_test_command: true } : {}),
@@ -2690,6 +2696,7 @@ function compileJobsFromPlan(worker, planJob, tasks, {
               tests_to_run: compiledTestsToRun,
               ...(generator ? { repo_command: generator } : {}),
               _indexed_tests: true, verification_check_ids: Array.isArray(t.verification_check_ids) ? t.verification_check_ids : [],
+              ...(mergeRequirements ? { _merge_requirements: mergeRequirements } : {}),
               ...(repositoryVerificationSnapshot ? { _repository_verification_plan_snapshot: repositoryVerificationSnapshot } : {}),
               write_tests: writeTests,
               ...(pinnedTestCommand ? { _task_ab_test_command: true } : {}),

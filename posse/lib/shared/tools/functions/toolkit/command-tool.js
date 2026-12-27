@@ -245,14 +245,16 @@ async function runOne(command, cwd, scopePredicates, options) {
     // Several ranges of one file are that many reads of it, each handed to
     // the file reader like a single range, so each keeps its line references.
     const requests = wholeRead ? (readRangeRequests(first) ?? [readRequest(first)].filter(Boolean)) : [];
-    const several = requests.length > 1;
+    const reads = [];
     for (const request of requests) {
       let read;
       let directory = false;
       try { directory = lists && fs.statSync(path.resolve(cwd, request.path)).isDirectory(); } catch { directory = false; }
       if (directory) {
         status = 1;
-        outputs.push(`Error: ${request.path} is a directory; list it with \`ls ${request.path}\`.\n`);
+        const message = `Error: ${request.path} is a directory; list it with \`ls ${request.path}\`.\n`;
+        outputs.push(message);
+        reads.push({ request: null, text: message });
         readerOutputs += 1;
         break;
       }
@@ -272,13 +274,14 @@ async function runOne(command, cwd, scopePredicates, options) {
         read = `Error: ${request.path}: ${String(error?.message || error)}`;
       }
       status = /^Error:/.test(read) ? 1 : 0;
-      if (options.renderReads && pipelines.length === 1 && !several && status === 0) {
-        return { request, text: read };
+      if (options.renderReads && pipelines.length === 1) {
+        reads.push({ request: status === 0 ? request : null, text: read });
       }
       outputs.push(read.endsWith("\n") ? read : `${read}\n`);
       readerOutputs += 1;
       if (status !== 0) break;
     }
+    if (options.renderReads && pipelines.length === 1 && reads.length) return reads;
     if (requests.length > 0) continue;
     const result = runPipeline(pipeline, context);
     status = result.status;
@@ -347,10 +350,11 @@ export function createCommandTool({
     const results = [];
     for (const command of commands) results.push(await runOne(command, cwd, scopePredicates, options));
     const suffix = unrun.length === 0 ? "" : `\n\nNot run: a call runs at most ${MAX_COMMANDS} commands. Send these ${unrun.length} in another call:\n${unrun.map((command) => `$ ${command.trim()}`).join("\n")}`;
-    const parts = results.map((result, index) => ({
-      header: requested.length === 1 ? "" : `$ ${commands[index].trim()}\n`,
-      ...(typeof result === "string" ? { text: result, request: null } : result),
-    }));
+    const parts = results.flatMap((result, index) => {
+      const header = requested.length === 1 ? "" : `$ ${commands[index].trim()}\n`;
+      if (typeof result === "string") return [{ header, text: result, request: null }];
+      return result.map((part, i) => ({ header: i ? "" : header, ...part }));
+    });
     if (renderReads) return renderReads(parts, suffix);
     return parts.map(({ header, text }) => header + text).join("\n\n") + suffix;
   };

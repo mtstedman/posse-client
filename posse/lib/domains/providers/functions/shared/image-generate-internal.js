@@ -11,6 +11,7 @@ import {
   convertImageToJpeg,
   convertImageToPng,
   detectImageFormat,
+  readImageDimensions,
 } from "../../../../shared/tools/functions/toolkit/image-codec.js";
 
 export { TOOL_GENERATE_IMAGE } from "../../../integrations/functions/deterministic-mcp/tool-descriptors.js";
@@ -99,6 +100,7 @@ async function _recordImageGenerationTelemetry({
   status,
   startedAt,
   outputBytes = null,
+  returnedDimensions = null,
   usage = null,
   error = null,
 } = {}) {
@@ -126,6 +128,8 @@ async function _recordImageGenerationTelemetry({
         size: args?.size || "1024x1024",
         quality: args?.quality || "default",
         output_bytes: _nonNegativeFiniteOrNull(outputBytes),
+        returned_width: returnedDimensions?.width ?? null,
+        returned_height: returnedDimensions?.height ?? null,
         usage: normalizedUsage,
         cost_estimate_usd: null,
         cost_status: "unknown",
@@ -566,6 +570,7 @@ async function _executeGenerateImageWithRoute({
       status: "succeeded",
       startedAt,
       outputBytes,
+      returnedDimensions: readImageDimensions(imageBytes),
       usage: response?.usage,
     });
     return `Image saved to ${filename} (${sizeKB} KB, provider=${provider}, model=${model}, quality=${quality || "default"}).`;

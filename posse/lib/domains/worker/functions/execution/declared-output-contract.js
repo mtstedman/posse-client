@@ -1,3 +1,4 @@
+import { gitExecAsync } from "../../../git/functions/utils.js";
 import path from "path";
 import { listNonEmptyFilesAtCommitAsync, listRetainedAttemptFilesAsync } from "../../../git/functions/attempt-committed-files.js";
 import fs from "fs";
@@ -49,6 +50,7 @@ export async function validateDeclaredOutputContract({
   projectDir = null,
   cwd = process.cwd(),
   baseHash = null,
+  commitHash = null,
 } = {}) {
   if (!DECLARED_OUTPUT_CONTRACT_JOB_TYPES.has(job?.job_type)) return { ok: true };
   if (declaredOutputContractDisabled(payload)) return { ok: true, skipped: true };
@@ -85,6 +87,19 @@ export async function validateDeclaredOutputContract({
   // Resolve history only when this delta is insufficient. Existing files by
   // themselves never satisfy the contract.
   const required = [...declaredCreates, ...mustModify];
+  // Never let staged-only or worktree-only bytes satisfy an output. A sibling
+  // can legitimately be dirty elsewhere in the same checkout.
+  if (commitHash && required.length) {
+    const paths = display([...new Set(required)]);
+    const [tree, delta] = await Promise.all([
+      gitExecAsync(["--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", commitHash, "--", ...paths], cwd, { trim: false }),
+      gitExecAsync(["--literal-pathspecs", "diff", "--no-renames", "--name-only", "-z", commitHash, "--", ...paths], cwd, { trim: false }),
+    ]);
+    const present = new Set(uniqueNormalizedPaths(tree.split("\0").filter(Boolean), cwd));
+    const dirty = new Set(uniqueNormalizedPaths(delta.split("\0").filter(Boolean), cwd));
+    const mismatches = required.filter(file => !present.has(file) || dirty.has(file));
+    if (mismatches.length) return { ok: false, inconsistentOutputs: display(mismatches) };
+  }
   if (required.some(file => !committed.has(file)) && priorAttempts.length) {
     const retained = await listRetainedAttemptFilesAsync({ cwd, attempts: priorAttempts, projectDir });
     for (const file of uniqueNormalizedPaths(retained, cwd)) committed.add(file);

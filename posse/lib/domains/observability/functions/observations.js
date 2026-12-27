@@ -1229,6 +1229,14 @@ function reconciliationSummaryMatches(persistedSummary, expectedSummary) {
   ));
 }
 
+function reconciliationPath(detail, cwd) {
+  const file = normalizeToolObservationPath(detail?.unit_test_result?.path || detail?.path || detail?.file_path);
+  if (!file) return null;
+  const root = normalizeToolObservationPath(cwd || detail?.cwd);
+  return path.posix.normalize(root && !path.posix.isAbsolute(file) && !/^[a-z]:\//i.test(file)
+    ? path.posix.join(root, file) : file);
+}
+
 export function reconcileProviderToolUseReplay({
   tool_uses = [],
   replay_tool_uses = [],
@@ -1286,7 +1294,8 @@ export function reconcileProviderToolUseReplay({
         phase: String(detail?.phase || ""),
         inv: detail?.inv == null ? null : String(detail.inv),
         provider_call_id: detail?.provider_call_id || detail?.provider_tool_use_id || null,
-        failed: detail?.ok === false || ["failed", "rejected"].includes(detail?.outcome || detail?.status),
+        path: reconciliationPath(detail, cwd),
+        failed: detail?.ok === false || ["failed", "rejected"].includes(normalizedToolOutcome(detail?.outcome, detail)),
         consumed: false,
       }];
     } catch {
@@ -1294,6 +1303,8 @@ export function reconcileProviderToolUseReplay({
     }
   });
 
+  const invocationId = (use) => use?.observation_detail?.inv ?? use?.inv;
+  const reserved = new Set(tool_uses.map(invocationId).filter(id => id != null).map(String));
   const output = [];
   for (const [index, toolUse] of tool_uses.entries()) {
     if (replayObjects.has(toolUse)) {
@@ -1308,28 +1319,26 @@ export function reconcileProviderToolUseReplay({
       continue;
     }
     const summary = summarizeToolUseForReconciliation(toolUse, cwd);
-    // A provider-rejected request never reached the toolkit. It must not
-    // consume the completion of a later successful retry of the same tool.
-    const compatible = (row) => !row.consumed && row.phase !== "begin"
+    const inv = invocationId(toolUse);
+    const target = reconciliationPath(summary?.detail, cwd);
+    const outcome = normalizedToolOutcome(toolUse.outcome, toolUse);
+    const failed = !!toolUse.input?.__unparsedToolInput || ["failed", "rejected"].includes(outcome);
+    const eligible = (row) => !row.consumed && row.phase !== "begin"
+      && row.observation_type === summary.observation_type
       && (!row.provider_call_id || row.provider_call_id === toolUse.id)
-      && ((row.provider_call_id && row.provider_call_id === toolUse.id)
-        || (!(toolUse.status === "failed" || toolUse.input?.__unparsedToolInput) || row.failed));
+      && (row.inv == null || (inv == null ? !reserved.has(row.inv) : row.inv === String(inv)));
+    // Exact identities outrank even malformed provider input. Without one,
+    // never spend a different file's receipt on a result-specific summary.
+    const compatible = (row) => eligible(row) && (!target || !row.path || row.path === target)
+      && (failed ? row.failed : !row.failed || !outcome);
     const matching = summary == null ? null : (
-      persisted.find((row) => compatible(row)
-        && row.provider_call_id === toolUse.id && !!row.provider_call_id
-        && row.observation_type === summary.observation_type)
-      || persisted.find((row) => (
-        compatible(row)
-        && row.observation_type === summary.observation_type
-        && reconciliationSummaryMatches(row.summary, summary.summary)
-      ))
-      // Owner-routed tools may emit a result-specific summary without the
-      // begin/finish wrapper. Agent-call identity, canonical type, and an
-      // unconsumed completion record are durable proof of the physical call.
-      || persisted.find((row) => (
-        compatible(row)
-        && row.observation_type === summary.observation_type
-      ))
+      persisted.find((row) => eligible(row) && row.provider_call_id && row.provider_call_id === toolUse.id)
+      || persisted.find((row) => eligible(row) && inv != null && row.inv === String(inv))
+      || persisted.find((row) => compatible(row) && reconciliationSummaryMatches(row.summary, summary.summary))
+      || persisted.find((row) => compatible(row) && (!target || row.path === target))
+      // ATLAS reports transport completion even for a rejected operation.
+      || (summary.observation_type === "tool.atlas" && persisted.find((row) => eligible(row)
+        && row.failed && reconciliationSummaryMatches(row.summary, summary.summary)))
     );
     if (matching) {
       matching.consumed = true;

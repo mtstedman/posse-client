@@ -673,6 +673,7 @@ export async function handleExecuteAttemptError(worker, {
       }),
     });
     processVerdict(currentJob || job, {
+      ...(err.sequenceDrift ? { _sequence_drift: true } : {}),
       verdict: "needs_replan",
       confidence: "high",
       reasons: [

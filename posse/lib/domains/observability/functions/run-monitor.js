@@ -1,3 +1,4 @@
+import { RESEARCH_EXPANSION_REASONS, SUB_AGENT_OBSERVATION_TYPES } from "../../../catalog/sub-agent.js";
 import { FINAL_REVIEW_OBSERVATIONS, FINAL_REVIEW_OUTCOMES, FINAL_REVIEW_REVIEW_MODES } from "../../../catalog/final-review.js";
 import { PROVIDER_TURN_OVERAGE_OBSERVATION_TYPE } from "../../../catalog/observation.js";
 import { isReadNotFoundProbe } from "./read-not-found.js";
@@ -64,12 +65,55 @@ export function monitorEntryScope(row, detail = monitorDetail(row)) {
   };
 }
 
-export function projectMonitorEntry(stream, row) {
+function reviewCoverage(detail) {
+  const summary = detail.test_coverage || {};
+  const fields = {};
+  for (const [key, fallback] of [
+    ["declared_tests_status", detail.declared_tests?.status ?? detail.test_status],
+    ["changed_tests_status", detail.changed_tests?.status ?? detail.changed_tests_status],
+  ]) {
+    const value = summary[key] ?? fallback;
+    if (typeof value === "string" && /^[a-z_]{1,48}$/.test(value)) fields[key] = value;
+  }
+  for (const key of ["pruned_tests", "deferred_test_paths", "deferred_checks", "unverified_test_groups"]) {
+    if (Number.isSafeInteger(summary[key]) && summary[key] > 0) fields[key] = summary[key];
+  }
+  return fields;
+}
+
+function coverageWarning(fields) {
+  return Object.values(fields).some(value => !["passed", "skipped", "not_applicable"].includes(value));
+}
+
+function researchSignal(type, detail) {
+  const count = value => Number.isSafeInteger(value) && value > 0 ? value : 0;
+  if (type === SUB_AGENT_OBSERVATION_TYPES.RESEARCH_UNCITED_REPORT) {
+    const uncited = count(detail.uncited_claims);
+    return uncited ? { uncited_claims: uncited, message: "Research findings without evidence" } : null;
+  }
+  if (!count(detail.omitted)) return null;
+  const reasons = detail.omitted_reasons || {};
+  const budget = count(reasons[RESEARCH_EXPANSION_REASONS.BUDGET_EXHAUSTED]);
+  const fields = { budget_omissions: budget, unresolved: Math.max(0, detail.omitted - budget) };
+  // Unknown reasons can contain source text from a thrown error.
+  for (const reason of Object.values(RESEARCH_EXPANSION_REASONS)) {
+    if (reason !== RESEARCH_EXPANSION_REASONS.BUDGET_EXHAUSTED && count(reasons[reason])) fields[reason] = reasons[reason];
+  }
+  return { ...fields, message: "Research evidence omitted from expansion" };
+}
+
+export function projectMonitorEntry(stream, row, cursor = null) {
   const type = String(row.event_type || row.observation_type || row.kind || row.src || stream);
   const detail = monitorDetail(row);
   const error = detail.error ?? row.error;
   const status = detail.status ?? row.status;
   const outcome = detail.outcome ?? row.outcome;
+  if (stream === "observations" && [SUB_AGENT_OBSERVATION_TYPES.RESEARCH_EXPAND,
+    SUB_AGENT_OBSERVATION_TYPES.RESEARCH_UNCITED_REPORT].includes(type)) {
+    const signal = researchSignal(type, detail);
+    return signal && { time: row.created_at || row.t || null, source: stream, type,
+      ...monitorEntryScope(row, detail), level: signal.unresolved === 0 ? "info" : "warn", ...signal };
+  }
   // A completed tool call can still request repairs. Only the canonical
   // review decision carries that verdict. Never print the findings or diff.
   if (stream === "observations" && type === FINAL_REVIEW_OBSERVATIONS.RESULT) {
@@ -78,10 +122,16 @@ export function projectMonitorEntry(stream, row) {
       ? detail.finding_count : Array.isArray(detail.findings) ? detail.findings.length : null;
     const mode = Object.values(FINAL_REVIEW_REVIEW_MODES).includes(detail.review_mode) ? detail.review_mode : null;
     const reviewer = monitorId(detail.reviewer_agent_call_id);
+    const coverage = reviewCoverage(detail);
     return {
       time: row.created_at || row.t || null, source: stream, type, ...monitorEntryScope(row, detail),
-      level: outcome === FINAL_REVIEW_OUTCOMES.PASS ? "info" : "warn",
+      level: outcome === FINAL_REVIEW_OUTCOMES.PASS && !coverageWarning(coverage) ? "info" : "warn",
+      ...coverage,
+      ...(Number.isFinite(detail.atlas_wait_ms) ? { atlas_wait_ms: detail.atlas_wait_ms } : {}),
+      ...(Number.isFinite(detail.outer_duration_ms) ? { outer_duration_ms: detail.outer_duration_ms } : {}),
       outcome, finding_count: count, review_mode: mode, reviewer_agent_call_id: reviewer,
+      ...(Number.isFinite(detail.duration_ms) ? { duration_ms: detail.duration_ms } : {}),
+      ...(Number.isSafeInteger(detail.repeated_finding_count) ? { repeated_finding_count: detail.repeated_finding_count } : {}),
       message: `Final review ${outcome}${mode ? " (" + mode + ")" : ""}`
         + (count == null ? "" : ` — ${count} finding${count === 1 ? "" : "s"}`),
     };
@@ -98,6 +148,10 @@ export function projectMonitorEntry(stream, row) {
         ? `${monitorText(detail.role ?? row.role, 40) || "Agent"} model ${monitorText(status, 40) || "activity"}`
         : (detail.summary || message);
       if (detail.kind === "error" || failed) level = "error";
+    } else if (type === EVENT_TYPES.WORK_ITEM_TARGET_DEBT_INTRODUCED) {
+      level = "warn";
+    } else if (type === EVENT_TYPES.WORKER_SETUP_SUMMARY) {
+      if (!(detail.prep_total_ms >= 1000)) return null;
     } else if (type === EVENT_TYPES.GIT_MERGE && detail.post_commit_hook_failed === true) {
       level = "error";
     } else if (!visibleEvents.has(type) && !trouble.test(type)
@@ -113,6 +167,22 @@ export function projectMonitorEntry(stream, row) {
     level = "warn";
     message = `Handoff dropped ${Number(dropped_selectors)} citation(s) and demoted ${Number(demoted_claims)} claim(s)`;
   } else if (stream === "observations") {
+    const test = detail.unit_test_result;
+    if (cursor && type === "tool.run_unit_test" && test?.path && detail.phase !== "begin") {
+      const scope = monitorEntryScope(row, detail);
+      if (scope.job_id && scope.attempt_id) {
+        const key = crypto.createHash("sha256").update(JSON.stringify([scope.job_id, scope.attempt_id, test.path])).digest("hex");
+        const failures = cursor.failed_tests ||= [];
+        if (failed && !failures.includes(key)) {
+          failures.push(key);
+          if (failures.length > 512) failures.shift();
+        } else if (!failed && test.outcome === "passed" && failures.includes(key)) {
+          failures.splice(failures.indexOf(key), 1);
+          return { time: row.created_at || row.t || null, source: stream, type, level: "info", ...scope,
+            outcome: "passed", message: "Test passed after retry", path: monitorText(test.path, 200) };
+        }
+      }
+    }
     if (!type.startsWith("tool.") || type.endsWith(".started") || detail.phase === "begin" || !failed) return null;
     // Tool summaries can embed command bodies. Keep the operation identity and
     // outcome; only the explicitly bounded error fields below are projected.
@@ -123,7 +193,9 @@ export function projectMonitorEntry(stream, row) {
   else if (level !== "fatal" && (failure.test(type) || failed || error)) level = "error";
   else if (level === "info" && trouble.test(type)) level = "warn";
   // Deliberately project scalar decisions, never prompts, tool bodies, context or stacks.
-  const decisions = {};
+  const decisions = stream === "events" && type === EVENT_TYPES.JOB_ASSESSED ? reviewCoverage(detail) : {};
+  if (level === "info" && coverageWarning(decisions)) level = "warn";
+  if (type === "tool.run_unit_test" && detail.unit_test_result?.path) decisions.path = monitorText(detail.unit_test_result.path, 200);
   for (const key of ["question_id", "interaction_id", "parent_id", "choice_id", "outcome", "safe_reason", "action", "verdict", "status", "reason", "rejection_reason", "role", "provider", "model", "model_name", "phase", "label", "binary", "code", "remote_code", "tool_name", "provider_call_id", "recovery_reason"]) {
     if (key === "phase" && type === EVENT_TYPES.AGENT_ACTIVITY && detail.kind === "model") continue;
     const value = monitorText(detail[key] ?? row[key], 160);
@@ -135,7 +207,7 @@ export function projectMonitorEntry(stream, row) {
     const code = monitorText(error.code, 100);
     if (code) decisions.code = code;
   }
-  for (const key of ["duration_ms", "stall_ms", "queue_wait_ms", "dropped_selectors", "demoted_claims"]) {
+  for (const key of ["duration_ms", "stall_ms", "queue_wait_ms", "holder_work_item_id", "holder_job_id", "prep_total_ms", "lease_to_setup_ms", "dropped_selectors", "demoted_claims"]) {
     const value = detail[key] ?? row[key] ?? (key === "duration_ms" ? detail.durationMs ?? row.durationMs : undefined);
     if (typeof value === "number" && Number.isFinite(value) && value >= 0) decisions[key] = value;
   }

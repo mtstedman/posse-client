@@ -1,3 +1,4 @@
+import { testCoverageSummary } from "../../verification/functions/test-coverage-summary.js";
 import { isVerificationBlocker } from "../functions/final-review-blocker.js";
 import { finalReviewVerificationIdentity } from "../functions/final-review-verification.js";
 import { runChangedFileChecksAsync } from "../functions/final-review-checks-async.js";
@@ -69,6 +70,7 @@ import {
   finalReviewCompletedForCall,
   finalReviewReviewsRemaining,
   repeatedDeterministicReview,
+  repeatedFindingCount,
   semanticFinalReviewResults,
 } from "../functions/final-review-result.js";
 
@@ -222,7 +224,7 @@ export class FinalReviewRuntime {
   }
 
   /** `signal` aborts when the caller's tool call dies (its client disconnected). */
-  async execute({ agentCallId, args = {}, signal = null } = {}) {
+  async execute({ agentCallId, args = {}, signal = null, timing = null } = {}) {
     const callId = Number(agentCallId);
     const parent = this.parents.get(callId);
     if (parent?.completed || finalReviewCompletedForCall(callId)) {
@@ -284,7 +286,7 @@ export class FinalReviewRuntime {
       try {
         if (reviewSignal.aborted) cancel();
         reviewSignal.throwIfAborted();
-        const result = await this.#developerReview(parent, args, reviewSignal, { refreshVerification, roundWall });
+        const result = await this.#developerReview(parent, args, reviewSignal, { refreshVerification, roundWall, timing });
         if (refreshVerification) {
           const after = await this.verificationIdentity(parent.cwd);
           // An unavailable identity permits only this call's bounded retry;
@@ -323,7 +325,7 @@ export class FinalReviewRuntime {
     return { entry };
   }
 
-  async #developerReview(parent, args, signal, { refreshVerification = false, roundWall = null } = {}) {
+  async #developerReview(parent, args, signal, { refreshVerification = false, roundWall = null, timing = null } = {}) {
     const prior = finalReviewResultsForAttempt({ jobId: parent.jobId, attemptId: parent.attemptId });
     const semanticPrior = semanticFinalReviewResults(prior);
     if (Object.hasOwn(args, "completion_report")) parent.completionReport = completionReportFromArgs(args);
@@ -413,6 +415,7 @@ export class FinalReviewRuntime {
     let result;
     let testRun = null;
     let declaredPlan = null;
+    let prunedTests;
     let changedPlan = null;
     let verificationIdentity = null;
     let changedTestRun = null;
@@ -427,6 +430,7 @@ export class FinalReviewRuntime {
       const job = getJob(parent.jobId);
       if (!job) throw finalReviewError("FINAL_REVIEW_CONTEXT_MISSING", `Job #${parent.jobId} no longer exists`);
       const payload = parseJobPayload(job);
+      prunedTests = payload._pruned_tests;
       const contractIdentity = finalReviewContractIdentity(parent.cwd, payload);
       // A changed runner transcript is not an implementation revision. Compare
       // the full scoped bytes and task contract before spending another check
@@ -463,7 +467,10 @@ export class FinalReviewRuntime {
         onSlotWait,
       });
       // The reviewer is told which suites run later, so it does not block on them.
-      if (testRun && declaredPlan?.deferred_checks?.length) testRun = { ...testRun, deferred_checks: declaredPlan.deferred_checks };
+      if (testRun && (declaredPlan?.deferred_checks?.length || declaredPlan?.blocked_test_paths?.length)) {
+        testRun = { ...testRun, deferred_checks: declaredPlan.deferred_checks || [],
+          blocked_test_paths: declaredPlan.blocked_test_paths || [] };
+      }
       signal.throwIfAborted();
       await assertCandidateUnchanged();
       const placeholders = new Set(await emptyMaterializedPathsForJob(job.id,
@@ -635,6 +642,7 @@ export class FinalReviewRuntime {
         completion_report: completionReport,
         summary: result.summary || null,
         finding_count: result.findings?.length || 0,
+        repeated_finding_count: repeatedFindingCount(prior, result.findings),
         findings: result.findings || [],
         ...(result.reviewer_blocked ? { reviewer_blocked: true } : {}),
         repair: result.repair || null,
@@ -643,12 +651,14 @@ export class FinalReviewRuntime {
         reason: result.reason || null,
         reviewer_agent_call_id: reviewerCallId,
         review_mode: mode,
+        test_coverage: testCoverageSummary(testRun, changedTestRun, prunedTests),
         test_status: testRun?.status || null,
         changed_tests_status: changedTestRun?.status || null,
         changed_file_checks_status: checks?.status || null,
         change_digest: change?.digest || null,
         changed_file_count: Array.isArray(change?.files) ? change.files.length : 0,
         duration_ms: this.now() - startedAt,
+        ...(timing ? { atlas_wait_ms: timing.atlasWaitMs, outer_duration_ms: Date.now() - timing.startedAt } : {}),
       },
     };
     return this.#saveReview(parent, { response, observation, failures: 0,
@@ -965,5 +975,5 @@ export class FinalReviewRuntime {
 export const finalReviewRuntime = new FinalReviewRuntime();
 
 export function executeFinalReview(args = {}, { context = {}, signal = null } = {}) {
-  return finalReviewRuntime.execute({ agentCallId: context.agentCallId, args: args || {}, signal });
+  return finalReviewRuntime.execute({ agentCallId: context.agentCallId, args: args || {}, signal, timing: context.timing });
 }

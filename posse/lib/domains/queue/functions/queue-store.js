@@ -1785,6 +1785,7 @@ export function requeueWorkItemAfterRejection(id, {
   description = null,
   feedback = null,
   preserveJobIds = [],
+  repairJobIds = [],
   replan = null,
 } = {}) {
   flushEventsNow();
@@ -1819,6 +1820,13 @@ export function requeueWorkItemAfterRejection(id, {
       && !mutatingParentIds.has(Number(job.id))
       && !replaced.has(Number(job.id))
     ));
+    // Narrow only when every failing check has a current, successful leaf.
+    // Otherwise keep the ordinary whole-branch recovery.
+    if (repairJobIds.length && !branchDiscarded && !effectiveReplan) {
+      const owners = new Set(repairJobIds);
+      const targets = retryJobs.filter(row => owners.has(row.id) && row.status === "succeeded");
+      if (targets.length === owners.size) retryJobs = targets;
+    }
     if (!effectiveReplan && retryJobs.length === 0) {
       const fallback = [...jobs].reverse().find((job) => (
         job.job_type !== "human_input" && job.job_type !== "atlas_warm" && job.status !== "canceled"

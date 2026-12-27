@@ -21,6 +21,7 @@ import { spawn } from "child_process";
 import { isBudgetPaused } from "../../queue/functions/admission-budget.js";
 import { ancestorJobIdsForJob, queuedCohortJobIdsForJob, queuedDependentJobIdsForJob, getLeaseManager, cancelDeadlockedJobsAtomic, listJobs, listJobsMinimal, listWorkItems, hasJobs, countJobsByStatus, cleanupStaleFileLocks, clearFileLaneWaitsForJob, listJobsByWorkItem, logEvent, updateJobStatus, updateJobPayload, refreshWorkItemStatus, getJob, getHumanGate, claimHeadlessHumanGateTimeout, getDependents, getWorkItem, expireStaleSessionLeases, findPeerClaimConflict, reconcileHumanGates, reconcileWorkItemDispositionGates, resurfaceParkedHumanGates, supersedeHumanGate, describeWorkItemMergeParking, loadWorkItemOrder, setCompleteWorkItemAutoMergePolicy, workItemMergeParking, workItemOperatorParking, getQueueWakeGeneration, getSchedulerLockInfo, jobNeedsAssessmentBarrier, jobNeedsWriteLocks, environmentSetupParking, grantEnvironmentSetupResume, onQueueStateChanged, reconcileFileLaneWaits, recordFileLaneWait, recordPeerClaimDeferral, parseJobPayload, runImmediateTransaction, RUNTIME_STATUS_KEYS, clearRuntimeStatus, clearPeerClaimDeferralsForJob, isBridgeGateResolverAvailable, isPostCompletionGateJob, isPostMergeDbTaskJob, isPostMergeHeldDbJob, isPushOfferJob, readRuntimeStatus, requeueOwnedJobsForForcedExit, writeRuntimeStatus, waitForQueueStateChangeAfter } from "../../queue/functions/index.js";
 import { WORK_ITEM_ORDER_WAIT_REASON } from "../../queue/functions/work-item-order.js";
+import { recordWaitTransitions } from "../functions/queue-wait-snapshot.js";
 import { getDb } from "../../../shared/storage/functions/index.js";
 import { getAttempts } from "../../queue/functions/attempts.js";
 import { C } from "../../../shared/format/functions/colors.js";
@@ -1131,7 +1132,7 @@ export class Scheduler {
    * @param {function} workerCallback - async job executor
    * @param {object} opts
    */
-  async runLoop(workerCallback, { onIdle, onDone, onQuiet, onQuietHold, onBackgroundOnly, onJobStart, onJobEnd, onSlotStatus, onKillJob, onTeamSubmissionChange, onSessionEvent, onQueueStateChange, beforeSessionStop } = {}) {
+  async runLoop(workerCallback, { onIdle, onDone, onQuiet, onQuietHold, onBackgroundOnly, onJobStart, onJobEnd, onSlotStatus, onKillJob, onTeamSubmissionChange, onSessionEvent, onQueueStateChange, beforeSessionStop, mixedPreparation } = {}) {
     // boot() starts renewal immediately after lock acquisition so long
     // pre-loop hooks cannot let the scheduler lock expire.
     if (!this._running) {
@@ -1297,6 +1298,8 @@ export class Scheduler {
       let lastProgressTime = Date.now(); // progress watchdog
       // Since when every remaining job waits on work items that cannot
       // progress without an operator (null while anything else can move).
+      const waitSnapshots = new Map();
+      let waitGeneration = null;
       let parkedStallSince = null;
       // Per idle stretch: when each completed holder this run should merge
       // was first seen waiting for its merge, and whether the idle
@@ -1839,6 +1842,7 @@ export class Scheduler {
         }
 
         if (pairingDrainRequested) {
+          mixedPreparation?.close();
           pairingDrainStartedAt ??= Date.now();
           for (const [jobId, entry] of activeWorkers) {
             const fresh = getJob(jobId) || entry.job;
@@ -2396,6 +2400,7 @@ export class Scheduler {
             continue;
           } // race, try next
 
+          mixedPreparation?.admit(job, lease.leaseToken);
           clearFileLaneWaitsForJob(job.id, "lane_acquired");
           // Track file scope AFTER successful lease — prevents polluting
           // the lock set when lease acquisition fails (race with another scheduler).
@@ -2500,6 +2505,7 @@ export class Scheduler {
           else if (job.job_type !== "human_input") computeWorkerCount++;
           if (SLOT_CAPPED_PLANNING_JOB_TYPES.has(job.job_type)) planningWorkerCount++;
           if (computeWorkerCount >= this.concurrency) {
+            mixedPreparation?.cancel();
             await yieldNow();
           }
         }
@@ -2519,9 +2525,26 @@ export class Scheduler {
         // (ATLAS indexing/warm) are filtered out so harness work never reads as
         // the agent pipeline being lock-blocked.
         const openSlots = this.concurrency - computeWorkerCount;
+        if (waitGeneration !== lapStartQueueGeneration && getQueueWakeGeneration() === lapStartQueueGeneration) {
+          recordWaitTransitions(getDb(), foregroundTrackedJobs, openSlots, waitSnapshots, logEvent);
+          waitGeneration = lapStartQueueGeneration;
+        }
         const agentLockDetails = blockedLockDetails.filter(
           (detail) => !SYSTEM_HOLD_HOLDER_TYPES.has(detail?.holder_type),
         );
+        // Ordinary leases always win. Only idle capacity behind a live
+        // writer can fund a draft, never an additional runnable worker.
+        if (mixedPreparation) {
+          if (openSlots > 0 && computeWorkerCount > 0 && this._lockController.canDispatch()
+            && getLivePairingState()?.phase !== "active"
+            && !pairingDrainRequested && !this._sharedTrunkPoller?.currentConfig?.()?.enabled
+            && candidateCount < maxCandidateScan && getQueueWakeGeneration() === lapStartQueueGeneration) {
+            const writers = new Set([...activeWorkers.values()]
+              .filter(({ job }) => jobNeedsWriteLocks(job) && !parkedJobIds.has(job.id))
+              .map(({ job }) => job.work_item_id));
+            mixedPreparation.offer(agentLockDetails.filter(wait => writers.has(wait.holder_work_item_id)), workItemOrder);
+          } else mixedPreparation.cancel();
+        }
         const blockedByLock = Math.min(agentLockDetails.length, openSlots);
         this._invokeCallback("onSlotStatus", onSlotStatus, {
           idle: openSlots - blockedByLock,
@@ -2679,6 +2702,7 @@ export class Scheduler {
       await awaitSchedulerWorkersForShutdown(this, activeWorkers, onKillJob);
 
     } finally {
+      await mixedPreparation?.drain();
       if (previousAutoMergePolicy !== undefined) setCompleteWorkItemAutoMergePolicy(previousAutoMergePolicy);
       this._stopRunLoopKeepAlive();
       unsubscribeQueueWake();

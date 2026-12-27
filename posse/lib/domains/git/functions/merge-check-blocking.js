@@ -14,15 +14,18 @@ import {
 
 /**
  * True when `result` keeps the merge gate closed until it passes or an
- * operator waives it. Not blocking: a pass, an advisory result (a timeout, a
+ * operator waives it. Required merge evidence takes priority over every
+ * exception below. Otherwise a pass, an advisory result (a timeout, a
  * changed test that could not run), and a declared check the target
  * comparison classified as unavailable without proving the change disabled
- * it. A declared check that could not run and was never compared with the
+ * it all proceed. A declared check that could not run and was never compared with the
  * target (a sub-repository gate) still blocks. With `allowProvenDebt`, a
  * failure the target comparison proved is target debt proceeds as well.
  */
 export function mergeCheckBlocks(result, { allowProvenDebt = false } = {}) {
-  if (!result || result.ok === true || result.advisory === true) return false;
+  if (!result || result.ok === true) return false;
+  if (result.required_at_merge) return true;
+  if (result.advisory === true) return false;
   if (result.status === "timed_out") return false;
   const classification = result.target_debt_classification;
   if (result.status === "unavailable") return !classification || classification.candidate_only === true;

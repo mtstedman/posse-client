@@ -229,9 +229,11 @@ function tail(text, max) {
 // Broad suites this review does not run, and where their receipt comes from.
 function renderDeferredChecks(testRun) {
   const deferred = Array.isArray(testRun?.deferred_checks) ? testRun.deferred_checks : [];
-  if (deferred.length === 0) return null;
+  const blocked = Array.isArray(testRun?.blocked_test_paths) ? testRun.blocked_test_paths : [];
+  if (!deferred.length && !blocked.length) return null;
   return [
     "NOT RUN IN THIS REVIEW (receipt pending; do not block on these):",
+    ...blocked.map((file) => "- " + file + " is awaiting another job's edits."),
     ...deferred.map((check) => `- \`${check.command}\`${check.cwd_relative ? ` in ${check.cwd_relative}` : ""}: ${check.runs_at === "assessment"
       ? `the repository's declared ${check.stage === "canonical" ? "canonical suite" : "check"}; it runs once on the assessed commit after handoff, and the assessor judges that receipt.`
       : "a broad suite; it runs on the merge candidate once the work item's other tasks finish."}`),
@@ -240,8 +242,9 @@ function renderDeferredChecks(testRun) {
 
 function renderTestRun(testRun, label = "DECLARED TESTS") {
   if (!testRun || testRun.status === "skipped" && !testRun.command && !testRun.test_counts) return `${label}: none declared for this task.`;
-  if (testRun.status === "invalid_test_plan" && testRun.reason === JOB_TESTS_DEFERRED_TO_INTEGRATION && testRun.deferred_checks?.length) {
-    return `${label}: no test file of this task runs in review.\n${renderDeferredChecks(testRun)}`;
+  const deferred = renderDeferredChecks(testRun);
+  if (testRun.status === "invalid_test_plan" && testRun.reason === JOB_TESTS_DEFERRED_TO_INTEGRATION && deferred) {
+    return `${label}: no test file of this task runs in review.\n${deferred}`;
   }
   if (testRun.status === "invalid_test_plan") {
     return `${label}: \`${testRun.command || "(unknown)"}\` could not run (${testRun.reason || "invalid plan"}).`;
@@ -262,7 +265,7 @@ function renderTestRun(testRun, label = "DECLARED TESTS") {
     counts || files.some(file => file.test_counts)
       ? "Discovery evidence: counts describe reported cases only; they do not establish that every newly authored case ran or that browser behavior was exercised." : null,
     checks ? `CHECK RESULTS:\n${checks}` : null,
-    renderDeferredChecks(testRun),
+    deferred,
     ...files.map((file) => [
       `- ${file.path}: ${String(file.outcome || file.status || "unknown").toUpperCase()} (runner: ${file.runner || "unknown"}; tests: ${file.test_counts?.total ?? "unknown"}${file.reused ? "; reused runner result" : ""})`,
       file.command ? `  Command: ${file.command}` : null,

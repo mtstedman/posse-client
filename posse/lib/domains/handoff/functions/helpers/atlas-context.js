@@ -951,9 +951,16 @@ function _surfaceDbBucketRef(packet, { db, operation, queries, metadata = {} }) 
       operation,
       caller_count: queries.length,
       ...metadata,
+      ...hashRefModelVisibility(context, { visibility: "hidden", issuedAs: "traversal" }),
     },
   }, { ownerScope });
-  return surfaced?.ok ? surfaced.entry?.ref || null : null;
+  // A stored bucket alone does not authorize the developer to open it.
+  return surfaced?.ok ? surfaced.model_ref || null : null;
+}
+
+export function __testBuildAtlasDbContext(packet, data) {
+  assertTestContext("__testBuildAtlasDbContext");
+  return _buildAtlasDbContext(packet, data, []);
 }
 
 function _buildAtlasDbContext(packet, data, paths) {
@@ -3935,6 +3942,7 @@ function renderAtlasDbContextSection(packet) {
     const count = Number(dbContext.telemetry_count || 0);
     lines.push(`Telemetry: ${dbContext.telemetry} (${count} caller${count === 1 ? "" : "s"})`);
   }
+  if (lines.length === 2) return "";
   lines.push("Fetch only the operation ref that matches your database task.");
   return lines.join("\n");
 }

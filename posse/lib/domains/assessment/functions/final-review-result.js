@@ -185,6 +185,14 @@ export function semanticFinalReviewResults(results = []) {
   return results.filter((result) => !FINAL_REVIEW_UNCHARGED_REVIEW_MODES.includes(result.review_mode));
 }
 
+// Match the no-progress policy by criterion and path, without emitting the
+// review body. This count describes repeats within the same attempt.
+export function repeatedFindingCount(prior, findings) {
+  const identity = finding => JSON.stringify([normalizeFailureFingerprintText(finding.criterion), [...(finding.paths || [])].sort()]);
+  const seen = new Set(prior.flatMap(review => (review.findings || []).map(identity)));
+  return (findings || []).filter(finding => seen.has(identity(finding))).length;
+}
+
 /** Remaining no-progress rounds, not a cap on productive revisions. */
 export function finalReviewReviewsRemaining(results = []) {
   const reviews = semanticFinalReviewResults(results);

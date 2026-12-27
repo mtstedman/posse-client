@@ -19,6 +19,7 @@ import { maybeRefreshModelCatalog } from "../../remote/functions/model-catalog-r
 import { resolveScipStagePlans } from "../../atlas/functions/v2/scip/indexers.js";
 import { setConductorKeepWarm, closeSharedConductor } from "../../atlas/functions/v2/parse/conductor.js";
 import { parseJobPayload } from "../../queue/functions/payload.js";
+import { MixedPreparation } from "../../worker/classes/MixedPreparation.js";
 import { recordRunDiagnostic } from "../../../shared/telemetry/functions/run-diagnostics.js";
 import { updateRunTelemetryManifest } from "../../../shared/telemetry/functions/run-telemetry.js";
 import { reconcileNativeBinaries } from "../../../shared/native/functions/binary-reconciliation.js";
@@ -2923,6 +2924,9 @@ export class RunSession {
     surfaceActionableHumanGates: (activeJobs, options) => displayActions.surfaceActionableHumanGates(activeJobs, options),
     sharedSession,
   });
+  if (process.env.POSSE_MIXED_PREPARATION === "1" && !DRY_RUN && !frozenResearchFixture && !sharedRun && !sharedRunSessionLive()) {
+    worker.mixedPreparation = new MixedPreparation(worker);
+  }
   await scheduler.runLoop(
     (job) => {
       if (frozenResearchFixture) {
@@ -2942,7 +2946,7 @@ export class RunSession {
       }
       return worker.execute(job);
     },
-    schedulerCallbacks.callbacks(),
+    { ...schedulerCallbacks.callbacks(), mixedPreparation: worker.mixedPreparation },
   );
   // Scheduler.runLoop owns its successful-return stop path. Drop the outer
   // rollback reference; exceptions retain it so RunSession's finally can

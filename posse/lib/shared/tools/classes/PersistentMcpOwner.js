@@ -2489,10 +2489,13 @@ export class PersistentMcpOwner {
           let text;
           let isError = false;
           let reviewResult = null;
+          const refreshStart = Date.now();
+          let atlasWaitMs;
           try {
             await getSharedAtlasToolExecutor().refreshBeforeReview({ workItemId: boot.workItemId, cwd: boot.cwd });
+            atlasWaitMs = Date.now() - refreshStart;
             const result = await executeFinalReview(toolArgs, {
-              context: { agentCallId: session?.bootConfig?.agentCallId },
+              context: { agentCallId: session?.bootConfig?.agentCallId, timing: { startedAt, atlasWaitMs } },
               signal: requestAbort.signal,
             });
             reviewResult = { status: result.status, outcome: result.outcome, reason: result.reason,
@@ -2511,6 +2514,7 @@ export class PersistentMcpOwner {
           const result = { content: [{ type: "text", text }], isError };
           recordOwnerAnsweredToolCall({ session, toolName, toolArgs, result, startedAt, via: "final_review_owner",
             observationDetail: { ...(invocation ? { inv: invocation.inv } : {}), phase: "finish",
+              atlas_wait_ms: atlasWaitMs ?? Date.now() - refreshStart,
               final_review_result: reviewResult } });
           sendResponse(res, 200, {
             ok: true,

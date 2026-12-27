@@ -1,3 +1,5 @@
+import { numberedSourceLines } from "../../handoff/functions/helpers/evidence-provenance.js";
+import { RAW_SOURCE_LINES_ENCODING } from "../../../catalog/source-display.js";
 import { HASH_REF_ALIAS_MAX_CHARS } from "../../../catalog/hash-store.js";
 import {
   RESEARCH_CHILD_PROFILE,
@@ -26,8 +28,8 @@ function expansionReason(error) {
   return (raw || RESEARCH_EXPANSION_REASONS.SOURCE_UNAVAILABLE).slice(0, SUB_AGENT_LIMITS.maxExpansionReasonChars);
 }
 
-// Worst-case characters one evidence occurrence gains from expansion: either
-// expanded/expanded_ref/source_ref, or expanded=false with its reason.
+// Reserve space for the original selector under child_selector, plus
+// either the issued brief selector and provenance or an omission reason.
 export function researchExpansionAnnotationChars() {
   const refChars = HASH_REF_ALIAS_MAX_CHARS + 2;
   const expanded = ',"expanded":true'.length
@@ -35,7 +37,7 @@ export function researchExpansionAnnotationChars() {
     + ',"source_ref":'.length + refChars;
   const omitted = ',"expanded":false'.length
     + ',"expansion_reason":'.length + SUB_AGENT_LIMITS.maxExpansionReasonChars + 2;
-  return Math.max(expanded, omitted);
+  return ',"child_selector":'.length + Math.max(expanded + refChars, omitted);
 }
 
 function claimDetail(claim) {
@@ -53,7 +55,7 @@ function lineOffsets(text) {
 function lineCharRange(text, startLine, endLine) {
   const offsets = lineOffsets(text);
   if (!Number.isInteger(startLine) || !Number.isInteger(endLine)
-    || startLine < 1 || endLine < startLine || startLine > offsets.length) return null;
+    || startLine < 1 || endLine < startLine || endLine > offsets.length) return null;
   const start = offsets[startLine - 1];
   const nextLine = offsets[endLine];
   let end = nextLine == null ? text.length : Math.max(start, nextLine - 1);
@@ -61,47 +63,44 @@ function lineCharRange(text, startLine, endLine) {
   return { start, end };
 }
 
-function visiblePayloadRange(entry, materialized) {
+export function visiblePayloadRange(entry, materialized) {
   const payload = String(entry?.payload_text ?? "");
-  const excerpt = String(materialized?.excerpt ?? "");
+  const excerpt = String(materialized?.excerpt ?? "").replace(/\r\n?/g, "\n");
   if (!payload || !excerpt) return null;
-  if (payload === excerpt) return { start: 0, end: payload.length };
-
-  const direct = payload.indexOf(excerpt);
-  if (direct >= 0 && payload.indexOf(excerpt, direct + 1) < 0) {
-    return { start: direct, end: direct + excerpt.length };
-  }
-
-  let materializedStart = null;
-  let materializedEnd = null;
+  const { start, end } = materialized.lines || {};
   if (entry?.metadata?.line_semantics === "source") {
-    const sourcePath = materialized.path || materialized.provenance?.path || null;
+    // Even a unique substring can occur in a header or a different window.
+    // Validate coordinates first and retain offsets into the original display.
+    const sourcePath = materialized.path || materialized.provenance?.path;
     const windows = normalizedEvidenceSourceWindows(entry.metadata.source_windows);
     const window = windows.find((candidate) => (
       candidate.materialized_start_line != null
       && candidate.materialized_end_line != null
       && (!sourcePath || candidate.path === sourcePath)
-      && materialized.lines.start >= candidate.source_start_line
-      && materialized.lines.end <= candidate.source_end_line
+      && start >= candidate.source_start_line && end <= candidate.source_end_line
     ));
-    if (window) {
-      materializedStart = window.materialized_start_line
-        + materialized.lines.start - window.source_start_line;
-      materializedEnd = window.materialized_start_line
-        + materialized.lines.end - window.source_start_line;
-    }
-  } else {
-    materializedStart = materialized.lines?.start;
-    materializedEnd = materialized.lines?.end;
+    if (!window) return null;
+    const first = window.materialized_start_line + start - window.source_start_line;
+    const last = first + end - start;
+    if (last > window.materialized_end_line) return null;
+    const range = lineCharRange(payload, first, last);
+    if (!range) return null;
+    const selected = payload.slice(range.start, range.end).replace(/\r\n?/g, "\n");
+    if (selected === excerpt) return range;
+    if (entry.metadata.source_payload_encoding === RAW_SOURCE_LINES_ENCODING) return null;
+    const plain = numberedSourceLines(selected.split("\n"), start, end);
+    return plain?.join("\n") === excerpt ? range : null;
   }
-  const range = lineCharRange(payload, materializedStart, materializedEnd);
-  if (!range) return null;
-  const selected = payload.slice(range.start, range.end).replace(/\r\n?/g, "\n");
-  return selected === excerpt ? range : null;
+
+  const direct = payload.indexOf(excerpt);
+  if (direct >= 0 && payload.indexOf(excerpt, direct + 1) < 0) {
+    return { start: direct, end: direct + excerpt.length };
+  }
+  const range = lineCharRange(payload, start, end);
+  return range && payload.slice(range.start, range.end).replace(/\r\n?/g, "\n") === excerpt ? range : null;
 }
 
-function boundedSelector(evidence, entry) {
-  const value = evidence?.selector ?? evidence;
+function boundedSelector(value, entry) {
   const selector = parseAgentHandoffEvidenceSelector(value);
   if (selector.start != null) return value;
   const windows = normalizedEvidenceSourceWindows(entry?.metadata?.source_windows);
@@ -249,6 +248,10 @@ export function expandResearchBatchEvidence(batch, {
         claimNumber += 1;
         const detail = claimDetail(claim);
         for (const evidence of detail?.evidence || []) {
+          const original = evidence.selector ?? { ...evidence };
+          evidence.child_selector = original;
+          delete evidence.selector;
+          delete evidence.ref;
           const occurrence = { entry, evidence, claimId: `${entry.id}#${claimNumber}` };
           occurrences.push(occurrence);
           if (!cap) {
@@ -256,11 +259,11 @@ export function expandResearchBatchEvidence(batch, {
             continue;
           }
           try {
-            const parsed = parseAgentHandoffEvidenceSelector(evidence?.selector ?? evidence);
+            const parsed = parseAgentHandoffEvidenceSelector(original);
             const sourceRef = parsed.ref;
             const source = resolveEvidenceSource(entry.sourceContext, sourceRef);
             if (!source?.payload_text) throw new Error(RESEARCH_EXPANSION_REASONS.SOURCE_UNAVAILABLE);
-            const selector = boundedSelector(evidence, source);
+            const selector = boundedSelector(original, source);
             let materialized = materializeAgentHandoffEvidenceSelector(selector, entry.sourceContext, { allowDisjointSource: true });
             let excerpt = String(materialized.excerpt || "");
             let excerptLines = excerpt.replace(/\r\n?/g, "\n").split("\n");
@@ -324,12 +327,12 @@ export function expandResearchBatchEvidence(batch, {
       metadata: sourceBriefMetadata(group, parentContext, draft.length),
     }, { ownerScope: "work_item" });
     if (!surfaced?.ok || !surfaced.entry?.ref) {
-      for (const candidate of group.candidates) candidate.selected = false;
+      for (const candidate of group.candidates) candidate.failure = RESEARCH_EXPANSION_REASONS.SOURCE_UNAVAILABLE;
       continue;
     }
-    const ref = surfaced.entry.ref;
+    const storageRef = surfaced.entry.ref;
     const visibleBrief = surfaceHashRefForContext(parentContext, {
-      ref,
+      ref: storageRef,
       payloadText: draft,
       contentHash: surfaced.entry.content_hash,
       objectType: RESEARCH_SOURCE_BRIEF_OBJECT_TYPE,
@@ -337,7 +340,12 @@ export function expandResearchBatchEvidence(batch, {
       note: group.path,
       metadata: sourceBriefMetadata(group, parentContext, draft.length, true),
     }, { ownerScope: "work_item" });
-    let sourceStamped = visibleBrief?.ok === true;
+    const ref = visibleBrief?.model_ref;
+    if (!visibleBrief?.ok || !ref) {
+      for (const candidate of group.candidates) candidate.failure = RESEARCH_EXPANSION_REASONS.SOURCE_UNAVAILABLE;
+      continue;
+    }
+    let sourceStamped = true;
     const groupStamps = new Map();
     for (const candidate of group.candidates) {
       const stampKey = `${candidate.sourceRef}\0${candidate.sourceHash}`;
@@ -369,7 +377,7 @@ export function expandResearchBatchEvidence(batch, {
       if (!attemptStamp?.ok || !durableStamp?.ok) sourceStamped = false;
     }
     if (!sourceStamped) {
-      for (const candidate of group.candidates) candidate.selected = false;
+      for (const candidate of group.candidates) candidate.failure = RESEARCH_EXPANSION_REASONS.SOURCE_UNAVAILABLE;
       continue;
     }
     briefParts.push(draft);
@@ -388,6 +396,7 @@ export function expandResearchBatchEvidence(batch, {
     });
     for (const candidate of group.candidates) {
       for (const occurrence of candidate.occurrences) {
+        occurrence.evidence.selector = ref;
         occurrence.evidence.expanded = true;
         occurrence.evidence.expanded_ref = ref;
         occurrence.evidence.source_ref = candidate.sourceRef;
@@ -401,8 +410,12 @@ export function expandResearchBatchEvidence(batch, {
     }
   }
 
-  for (const candidate of candidates.filter((item) => !item.selected)) {
-    for (const occurrence of candidate.occurrences) markFailure(occurrence, RESEARCH_EXPANSION_REASONS.BUDGET_EXHAUSTED);
+  for (const candidate of candidates) {
+    if (!candidate.selected || candidate.failure) {
+      for (const occurrence of candidate.occurrences) {
+        markFailure(occurrence, candidate.failure || RESEARCH_EXPANSION_REASONS.BUDGET_EXHAUSTED);
+      }
+    }
   }
 
   const brief = briefParts.join("\n\n");

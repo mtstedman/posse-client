@@ -22,6 +22,7 @@ function* newLines(file, cursor) {
     if ((cursor.identity && cursor.identity !== identity) || stat.size < cursor.offset) {
       cursor.offset = 0;
       cursor.discarding = false;
+      delete cursor.failed_tests;
       yield { warning: "Telemetry file replaced or truncated; reading from its beginning" };
     }
     cursor.identity = identity;
@@ -135,7 +136,7 @@ export class RunMonitor {
           const wi = monitorEntryScope(row).work_item_id;
           if (wi != null && (this.workItemId == null || Number(wi) === this.workItemId)) workItems.add(Number(wi));
           if (this.workItemId != null && wi != null && Number(wi) !== this.workItemId) continue;
-          const projected = projectMonitorEntry(stream, row);
+          const projected = projectMonitorEntry(stream, row, cursor);
           if (projected) { items.push(projected); emitted++; }
         }
         if (emitted >= budget || items.length >= streamLimit) break;

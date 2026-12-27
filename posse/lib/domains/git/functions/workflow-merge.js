@@ -2134,7 +2134,7 @@ export function createMergeWorkflowHelpers(context, {
               tests = {
                 ...tests,
                 results: tests.results.map((result) => {
-                  if (result.ok || result.source === "indexed_test" || result.advisory === true) return result;
+                  if (result.ok || result.required_at_merge || result.source === "indexed_test" || result.advisory === true) return result;
                   const debt = result.status === "unavailable"
                     ? classifyUnavailableMergeCheck({
                       candidateResult: result,

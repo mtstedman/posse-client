@@ -1,4 +1,5 @@
 import { AGENT_COORDINATION_MODE_VALUES } from "../../../catalog/setting-policy.js";
+import { developerTestSelection } from "../../queue/functions/job-test-scope.js";
 import { pruneTestHandoff } from "../../verification/functions/test-capability.js";
 import { testRunner } from "../../testing/classes/TestRunnerClient.js";
 import { pruneBlockedFileRequirements } from "../../runtime/functions/blocked-file-requirements.js";
@@ -988,7 +989,8 @@ export function buildHandoffPacket(job, opts) {
     projectContext = "",
     mode = "build",
   } = opts;
-  const sanitizedPayload = _sanitizePayloadForRecipient(role, pruneTestHandoff(payload, cwd, { jobId: job.id }));
+  const { selection, deferred } = role === "dev" ? developerTestSelection(job, payload) : { selection: payload, deferred: [] };
+  const sanitizedPayload = _sanitizePayloadForRecipient(role, pruneTestHandoff(selection, cwd, { jobId: job.id }));
   const contextHints = opts.context_hints || opts.contextHints || {};
   const atlasDisabled = !!(
     opts.disableAtlas ||
@@ -1111,7 +1113,7 @@ export function buildHandoffPacket(job, opts) {
     context_render_max_chars: _maxContextChars(),
 
     // ── Step 0: silent historical context ──
-    step0_context: _buildStep0Context(resolvedRole, sanitizedPayload),
+    step0_context: [_buildStep0Context(resolvedRole, sanitizedPayload), ...deferred].filter(Boolean).join("\n") || null,
 
     // ── Kaizen: cross-run insights ──
     run_insights: _loadRelevantInsights(resolvedRole, sanitizedPayload),

@@ -39,7 +39,8 @@ function buildUnlockGraph(db) {
     outgoing.get(producer).set(consumer, reasons);
   }
   for (const dep of db.prepare(`SELECT d.* FROM job_dependencies d JOIN jobs producer ON producer.id = d.depends_on_job_id
-    WHERE d.dependency_kind = 'hard' AND producer.status != 'succeeded'`).all()) {
+    WHERE (d.dependency_kind = 'hard' AND producer.status != 'succeeded')
+       OR (d.dependency_kind = 'soft' AND producer.status NOT IN (${TERMINAL_JOB_STATUSES_SQL}))`).all()) {
     edge(dep.depends_on_job_id, dep.job_id, POLICY.edgeKinds.dependency);
   }
   // Owners indexed by (work_item_id, parent_job_id, _plan_task_id). A contract
@@ -81,7 +82,9 @@ function buildUnlockGraph(db) {
     const waiter = byId.get(wait.waiter_job_id);
     if (waiter?.status === "queued") fileOwners(waiter, wait.holder_work_item_id, wait.path, wait.lock_kind, wait.holder_job_id);
   }
-  return { needs, outgoing };
+  // Only a queued consumer can become runnable on the producer's completion.
+  const queued = new Set(jobs.filter(row => row.status === "queued").map(row => row.id));
+  return { needs, outgoing, queued };
 }
 
 // `memo` is an optional caller-owned object ({ generation, graph }). The graph
@@ -117,7 +120,7 @@ export function rankRunnableJobs(candidates, { db = getDb(), nowMs = Date.now(),
       }
     }
     const direct = [...(outgoing.get(job.id)?.keys() || [])];
-    const immediate = direct.filter((id) => needs.get(id).size === 1);
+    const immediate = direct.filter((id) => needs.get(id).size === 1 && graph.queued.has(id));
     const age = Math.max(0, Math.floor((nowMs - (Date.parse(job.created_at) || nowMs)) / POLICY.ageQuantumMs));
     const impact = Math.min(POLICY.maxUnlockWeight, immediate.length * 2 + descendants.size);
     const priority = (POLICY.priorities[job.priority] || 0) * POLICY.priorityWeight;

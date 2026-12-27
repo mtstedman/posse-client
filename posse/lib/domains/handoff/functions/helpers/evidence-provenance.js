@@ -149,6 +149,13 @@ function mergeSourceContentRecords(records) {
   return merged;
 }
 
+export function numberedSourceLines(lines, start, end) {
+  if (lines.length !== end - start + 1) return null;
+  const numbered = lines.map((line) => /^\s*(\d+)\t(.*)$/.exec(line));
+  return numbered.every((match, index) => Number(match?.[1]) === start + index)
+    ? numbered.map((match) => match[2]) : null;
+}
+
 export function payloadSourceContentWindows(entry, lineage, { allowUnrecordedWindows = false } = {}) {
   const payload = String(entry?.payload_text || "");
   // Delegated excerpts and raw source windows are joins of the source-line
@@ -326,16 +333,8 @@ export function payloadSourceContentWindows(entry, lineage, { allowUnrecordedWin
       window.materialized_start_line - 1,
       window.materialized_end_line,
     );
-    const numbered = selected.map((line) => /^\s*(\d+)\t(.*)$/.exec(line));
-    if (numbered.length === window.source_end_line - window.source_start_line + 1
-      && numbered.every((match, index) => (
-        Number(match?.[1]) === window.source_start_line + index
-      ))) {
-      records.push({
-        ...window,
-        content_lines: numbered.map((match) => match[2]),
-      });
-    }
+    const numbered = numberedSourceLines(selected, window.source_start_line, window.source_end_line);
+    if (numbered) records.push({ ...window, content_lines: numbered });
     if (selected.length === window.source_end_line - window.source_start_line + 1) {
       records.push({ ...window, content_lines: selected });
     }

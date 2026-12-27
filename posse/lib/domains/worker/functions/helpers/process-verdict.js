@@ -7,6 +7,7 @@ import {
   updateJobPayload,
   updateJobStatus,
 } from "../../../queue/functions/index.js";
+import { testCoverageSummary } from "../../../verification/functions/test-coverage-summary.js";
 import { parseJobPayload } from "../../../queue/functions/payload.js";
 import {
   normalizeAssessorConfidence,
@@ -87,13 +88,17 @@ export function processVerdict(job, verdict, {
     );
     if (!changed) return false;
     verdictRecorded = true;
+    const receipt = reviewEvidence?.post_change;
+    const changedOnly = receipt?.source === "changed_unit_tests";
+    const coverage = testCoverageSummary(changedOnly ? null : receipt,
+      changedOnly ? receipt : receipt?.changed_tests, parseJobPayload(job)._pruned_tests);
     logEvent({
       work_item_id: job.work_item_id,
       job_id: job.id,
       event_type: EVENT_TYPES.JOB_ASSESSED,
       actor_type: EVENT_ACTORS.ASSESSOR,
       message: `Verdict: ${verdict.verdict} (${verdict.confidence}) - ${verdict.reasons.join("; ")}`,
-      event_json: JSON.stringify(verdict),
+      event_json: JSON.stringify({ ...verdict, test_coverage: coverage }),
     });
     return true;
   };
