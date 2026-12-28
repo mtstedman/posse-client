@@ -1,4 +1,5 @@
 import { AGENT_COORDINATION_MODE_VALUES } from "../../../catalog/setting-policy.js";
+import { requirementRenderOptions } from "../../planning/functions/requirement-inheritance.js";
 import { developerTestSelection } from "../../queue/functions/job-test-scope.js";
 import { pruneTestHandoff } from "../../verification/functions/test-capability.js";
 import { testRunner } from "../../testing/classes/TestRunnerClient.js";
@@ -1013,6 +1014,9 @@ export function buildHandoffPacket(job, opts) {
 
   return {
     _local_requirement_contracts: payload._requirement_contracts,
+    // Planners see every inherited requirement; a developer job and its
+    // reviewer see what requirementRenderOptions resolves for that job.
+    _local_requirement_render: ["dev", "fix", "assessor"].includes(String(resolvedRole || "")) ? requirementRenderOptions(job) : {},
     // ── Identity ──
     recipient: resolvedRole,
     job_type: job.job_type,

@@ -190,7 +190,7 @@ export class RemoteComposer {
       Array.isArray(researchCoverage) && researchCoverage.length > 0
         ? `RESEARCH COMPLETION COVERAGE (claim indexes refer to rendered evidence labels):\n${JSON.stringify(researchCoverage)}` : "",
     ]) : "";
-    const originalRequirements = renderRequirementContracts({ _requirement_contracts: packet?._local_requirement_contracts });
+    const originalRequirements = renderRequirementContracts({ _requirement_contracts: packet?._local_requirement_contracts }, packet?._local_requirement_render || {});
     const followUpEvidence = packet?.recipient === "planner" ? packet?._local_followup_context : null;
     const basePrompt = joinPromptParts([skeleton, localPolicyOverlay, enrichment, inheritedResearch, originalRequirements, followUpEvidence]);
     const evidenceBudget = Number.isFinite(promptCap) && promptCap > 0

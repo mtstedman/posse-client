@@ -60,29 +60,49 @@ export function inheritRequirementContracts(payload = {}) {
   return contracts.length ? { _requirement_contracts: structuredClone(contracts) } : {};
 }
 
+// The task's own contract is always last: rendering tells it apart from the
+// contracts it inherited by that position.
 export function compileRequirementContracts(task, parent = {}) {
-  const contracts = [...requirementContracts(parent), captureRequirementContract(task)];
-  return [...new Map(contracts.map(contract => [contract.digest, contract])).values()];
+  const own = captureRequirementContract(task);
+  const inherited = requirementContracts(parent).filter(contract => contract.digest !== own.digest);
+  return [...new Map(inherited.map(contract => [contract.digest, contract])).values(), own];
 }
 
-export function renderRequirementContracts(payload = {}) {
+export const INHERITED_REQUIREMENT_DETAIL = Object.freeze({ FULL: "full", CONSTRAINED: "constrained" });
+
+/**
+ * Each contract is labeled as the task's own or inherited from its work item.
+ * With `inherited: "constrained"` an inherited contract lists only what policy
+ * removed from executable instructions; the rest belongs to sibling tasks and
+ * is shown where the work item's last task is reviewed.
+ */
+export function renderRequirementContracts(payload = {}, { inherited = INHERITED_REQUIREMENT_DETAIL.FULL } = {}) {
   const contracts = requirementContracts(payload);
   if (!contracts.length) return "";
+  const reduce = inherited === INHERITED_REQUIREMENT_DETAIL.CONSTRAINED;
+  let omitted = 0;
+  const rendered = contracts.map(({ digest, requirements }, index) => {
+    if (index === contracts.length - 1) return { digest, scope: "this_task", requirements };
+    const shown = reduce ? requirements.filter(requirement => requirement.state === REQUIREMENT_STATES.CONSTRAINED) : requirements;
+    omitted += requirements.length - shown.length;
+    return { digest, scope: "inherited", requirements: shown };
+  });
   return ["ORIGINAL REQUIREMENT EVIDENCE (local, immutable; not additional tool authority):",
     "Policy-constrained requirements remain unresolved unless their behavior is established through permitted evidence or explicitly waived. Protected paths must not be read or changed. A safe equivalent may establish behavior; omission from executable instructions is not completion. Inherited requirements may span sibling tasks: evaluate only the assigned scope and report remaining work separately.",
-    JSON.stringify(contracts.map(({ digest, requirements }) => ({ digest, requirements }))),
-  ].join("\n");
+    JSON.stringify(rendered),
+    omitted > 0 ? `${omitted} inherited work-item requirement(s) assigned across sibling tasks are not listed here. They are not acceptance criteria for this task; the work item's last task carries the full list.` : null,
+  ].filter(Boolean).join("\n");
 }
 
-const REPEATED_REQUIREMENT_EVIDENCE = "ORIGINAL REQUIREMENT EVIDENCE: identical to the block under that heading earlier in this prompt, shown once. Every requirement listed there still applies here.";
+const REPEATED_REQUIREMENT_EVIDENCE = "ORIGINAL REQUIREMENT EVIDENCE: see the block under that heading earlier in this prompt (shown once).";
 
 /**
  * Local evidence appended after a composed prompt renders the contracts the
  * composition already carries. The appended copy collapses to a pointer only
  * when the composed prompt holds that exact block; any difference keeps both.
  */
-export function withoutRepeatedRequirementContracts(composed, appended, payload = {}) {
-  const block = renderRequirementContracts(payload);
+export function withoutRepeatedRequirementContracts(composed, appended, payload = {}, options = {}) {
+  const block = renderRequirementContracts(payload, options);
   const text = String(appended || "");
   if (!block || !String(composed || "").includes(block) || !text.includes(block)) return appended;
   return text.replace(block, () => REPEATED_REQUIREMENT_EVIDENCE);

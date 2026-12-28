@@ -1,5 +1,6 @@
 import { buildFollowUpEvidence } from "../../../planning/functions/follow-up-context.js";
 import { renderRequirementContracts, withoutRepeatedRequirementContracts } from "../../../planning/functions/requirement-contract.js";
+import { requirementRenderOptions } from "../../../planning/functions/requirement-inheritance.js";
 import { resolveAssessmentExecution, nextAssessmentTier } from "../../../settings/functions/assessment-execution.js";
 import { handleAssessmentInterruption } from "./assessment-interruption.js";
 import { emitDiagnostic } from "../../../../shared/telemetry/functions/diagnostic-logging.js";
@@ -1132,7 +1133,7 @@ export async function assessResult(job, output, { silent = false, autoApprove = 
     promptLiteral("ASSIGNED SUCCESS CRITERIA", JSON.stringify(visibleJobPayload.success_criteria || [])),
     _buildAssessmentBoundaryBlock(job),
   ].join("\n\n") : "";
-  const localAssessmentEvidence = [buildFollowUpEvidence(workItem), renderRequirementContracts(parsedJobPayload), localAssessmentEvidencePacket.text, localReviewCorrection].filter(Boolean).join("\n\n");
+  const localAssessmentEvidence = [buildFollowUpEvidence(workItem), renderRequirementContracts(parsedJobPayload, requirementRenderOptions(job)), localAssessmentEvidencePacket.text, localReviewCorrection].filter(Boolean).join("\n\n");
   const prompt = [
     `Assess this completed task. Check the actual files, not just the dev's claims.`,
     `Use the deterministic scope and test receipts plus the attached primary change view and any labeled read-only upstream contract diffs. If that bounded evidence cannot resolve a material criterion, use an issued read tool rather than requesting repository contents from the human.`,
@@ -1192,7 +1193,7 @@ export async function assessResult(job, output, { silent = false, autoApprove = 
     );
     composedAssessorProvider = String(providerName || "").trim().toLowerCase();
     if (!assessorPacket.remote_prompt_composed) return composedPrompt;
-    const appendedEvidence = withoutRepeatedRequirementContracts(composedPrompt, localAssessmentEvidence, parsedJobPayload);
+    const appendedEvidence = withoutRepeatedRequirementContracts(composedPrompt, localAssessmentEvidence, parsedJobPayload, requirementRenderOptions(job));
     recordAppendedPromptAccounting({
       workItemId: job?.work_item_id ?? null, jobId: job?.id ?? null, role: "assessor", provider: composedAssessorProvider,
       composed: composedPrompt, parts: { local_assessment_evidence: appendedEvidence },

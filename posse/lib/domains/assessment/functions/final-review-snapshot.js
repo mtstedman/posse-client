@@ -1,6 +1,7 @@
 import { EXECUTED_VERIFICATION_STATUSES, JOB_TESTS_DEFERRED_TO_INTEGRATION } from "../../../catalog/verification.js";
 import { buildFollowUpEvidence } from "../../planning/functions/follow-up-context.js";
-import { renderRequirementContracts } from "../../planning/functions/requirement-contract.js";
+import { INHERITED_REQUIREMENT_DETAIL, renderRequirementContracts } from "../../planning/functions/requirement-contract.js";
+import { requirementRenderOptions } from "../../planning/functions/requirement-inheritance.js";
 import { renderUnresolvedScopeRequests } from "../../queue/functions/scope-expansion.js";
 // The immutable snapshot a final review judges: the task contract from the job
 // row (never from the agent's arguments), the declared tests' result on the
@@ -303,14 +304,20 @@ export function renderFinalReviewEvidence({ job, workItem, payload = {}, change,
   const files = Array.isArray(change?.files) ? change.files : [];
   const renames = Array.isArray(change?.renames) ? change.renames : [];
   const ignored = Array.isArray(change?.ignored) ? change.ignored : [];
+  const requirementOptions = requirementRenderOptions(job);
+  const siblingsBuildOnJob = requirementOptions.inherited === INHERITED_REQUIREMENT_DETAIL.CONSTRAINED;
   return [
     "═══ FINAL REVIEW SNAPSHOT ═══",
     renderUnresolvedScopeRequests(payload),
     "TASK CONTRACT:",
-    renderRequirementContracts(payload),
+    renderRequirementContracts(payload, requirementOptions),
     buildFollowUpEvidence(workItem),
     `Work item: ${workItem?.title || "(untitled)"}`,
-    workItem?.description ? `Work item description: ${workItem.description}` : null,
+    // The whole request is put to the reviewer of a job nothing builds on. A
+    // job that siblings still build on is reviewed against its own task.
+    !workItem?.description ? null : siblingsBuildOnJob
+      ? "Work item description: not shown. Sibling tasks own the rest of this work item; review this task against its own specification and criteria below."
+      : `Work item description: ${workItem.description}`,
     `Task: ${job?.title || "(untitled)"}`,
     (payload.root_task_spec || payload.original_task_spec || payload.task_spec || payload.instructions)
       ? `Task specification:\n${payload.root_task_spec || payload.original_task_spec || payload.task_spec || payload.instructions}` : null,

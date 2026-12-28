@@ -12,6 +12,7 @@ import { resolveAssessmentExecution } from "../../settings/functions/assessment-
 import { getSetting } from "../../settings/functions/repository-settings.js";
 import { parseJobPayload } from "../../queue/functions/payload.js";
 import { withoutRepeatedRequirementContracts } from "../../planning/functions/requirement-contract.js";
+import { requirementRenderOptions } from "../../planning/functions/requirement-inheritance.js";
 import { buildHandoffPacket, handoff } from "../../handoff/functions/index.js";
 import { getAgentHandoffRecord } from "../../handoff/functions/agent-handoff-records.js";
 import { extractJsonResult } from "../../../shared/format/functions/json.js";
@@ -98,7 +99,7 @@ async function runFinalReviewerInContext({
       && packet.remote_tool_surface.includes("tools.final_review");
     const modeInstructions = finalReviewModeInstructions({ reportAndWait: canReportAndWait });
     composedProvider = providerName;
-    const reviewEvidence = withoutRepeatedRequirementContracts(composed, evidence, payload);
+    const reviewEvidence = withoutRepeatedRequirementContracts(composed, evidence, payload, requirementRenderOptions(job));
     promptAccounting = {
       provider: providerName, composed,
       parts: { mode_instructions: modeInstructions, final_review_evidence: reviewEvidence },
