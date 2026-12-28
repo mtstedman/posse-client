@@ -191,6 +191,34 @@ export function normalizeCandidatePath(value) {
   return String(value || "").trim().replace(/\\/g, "/").replace(/^\.\//, "");
 }
 
+// An absent seed becomes a mandatory output. Only bind a direct create
+// instruction and its list of paths. Ambiguous locations stay with ordinary
+// scope discovery instead of turning a basename into a root-level write.
+export function explicitOneshotCreatePaths(requestText) {
+  const text = String(requestText || "").replace(/\\/g, "/");
+  const paths = new Set();
+  const instruction = /(?:^|[.!?;:\n]|\b(?:and|then|also|please|must)|#oneshot)\s*create\b(?:\s+(?:a|the))?(?:\s+new)?(?:\s+files?\b(?:\s+named)?)?:?\s+/gi;
+  const target = /(?:([`"'])([^\n`"']+)\1|([\w./-]+))(?=$|\.(?=\s|$)|[\s,;:!?])/y;
+  const separator = /(?:\s*,\s*(?:and\s+)?|\s+and\s+)/iy;
+  for (const match of text.matchAll(instruction)) {
+    const list = [];
+    let end = match.index + match[0].length;
+    target.lastIndex = end;
+    for (let item = target.exec(text); item; item = target.exec(text)) {
+      const file = normalizeCandidatePath(item[2] || item[3].replace(/\.$/, ""));
+      if (!file.includes(".")) break;
+      list.push(file);
+      end = target.lastIndex;
+      separator.lastIndex = end;
+      if (!separator.test(text)) break;
+      target.lastIndex = separator.lastIndex;
+    }
+    if (/^\s+(?:in|inside|under|within)\b/i.test(text.slice(end))) continue;
+    for (const file of list) paths.add(file);
+  }
+  return paths;
+}
+
 function singularizeToken(token) {
   const value = String(token || "").toLowerCase();
   if (value.length > 4 && value.endsWith("ies")) return `${value.slice(0, -3)}y`;

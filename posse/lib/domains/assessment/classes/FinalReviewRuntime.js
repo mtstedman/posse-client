@@ -2,6 +2,7 @@ import { testCoverageSummary } from "../../verification/functions/test-coverage-
 import { isVerificationBlocker } from "../functions/final-review-blocker.js";
 import { finalReviewVerificationIdentity } from "../functions/final-review-verification.js";
 import { runChangedFileChecksAsync } from "../functions/final-review-checks-async.js";
+import { missingDeclaredOutputs } from "../../worker/functions/execution/declared-output-contract.js";
 import { emptyMaterializedPathsForJob } from "../../handoff/functions/helpers/file-materialization.js";
 import { isAdvisoryTestResult } from "../../worker/functions/helpers/verification-outcome.js";
 import { renderTestStrictness } from "../../settings/functions/test-strictness.js";
@@ -57,6 +58,7 @@ import {
 } from "../functions/final-review-snapshot.js";
 import {
   addedTestFiles,
+  changeForScopedChecks,
   changedTestPlan,
   finalReviewCheckFindings,
   lineageTestFiles,
@@ -501,12 +503,13 @@ export class FinalReviewRuntime {
         changedTestRun = { ...changedTestRun, refreshed_test_paths: changedPlan.refreshed_test_paths };
       }
       signal.throwIfAborted();
-      checks = await this.runChecks(parent.cwd, change, { signal, jobId: job.id, timeoutMs: stageTimeoutMs("the changed-file checks") });
+      checks = await this.runChecks(parent.cwd, changeForScopedChecks(change, lineage, placeholders),
+        { signal, jobId: job.id, timeoutMs: stageTimeoutMs("the changed-file checks") });
+      const missingOutputs = await missingDeclaredOutputs(job, payload, parent.cwd, placeholders);
       await assertCandidateUnchanged();
       signal.throwIfAborted();
-      // Only failures the change provably introduced skip the reviewer; any
-      // other failure is evidence it judges.
-      const deterministicFindings = finalReviewCheckFindings({ checks, changedTestRun,
+      // Missing mandatory outputs and proven regressions need no reviewer.
+      const deterministicFindings = finalReviewCheckFindings({ checks, changedTestRun, missingOutputs,
         addedTestPaths: addedTestFiles(change, lineage) });
       if (deterministicFindings.length > 0) {
         // These failures are actionable without a semantic judgment. Return

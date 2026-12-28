@@ -42,19 +42,7 @@ async function pathExistsInWorktreeAsync(cwd, relativePath) {
   }
 }
 
-export async function validateDeclaredOutputContract({
-  job,
-  payload = {},
-  filesCommitted = [],
-  priorAttempts = [],
-  projectDir = null,
-  cwd = process.cwd(),
-  baseHash = null,
-  commitHash = null,
-} = {}) {
-  if (!DECLARED_OUTPUT_CONTRACT_JOB_TYPES.has(job?.job_type)) return { ok: true };
-  if (declaredOutputContractDisabled(payload)) return { ok: true, skipped: true };
-
+function declaredOutputPaths(payload, cwd) {
   // normPath lowercases on win32 so comparisons are case-insensitive, but
   // failure messages must show paths as the planner declared them.
   const displayByNormalized = new Map();
@@ -80,17 +68,44 @@ export async function validateDeclaredOutputContract({
     ],
     cwd,
   );
-  if (declaredCreates.length === 0 && declaredModifies.length === 0) return { ok: true };
 
   const mustModify = new Set(uniqueNormalizedPaths(payload.must_modify, cwd));
+  const required = [...new Set([...declaredCreates, ...mustModify])];
+  return { display, declaredCreates, declaredModifies, mustModify, required };
+}
+
+// Early negative evidence only. A present file may still be unchanged,
+// ignored, or owned by a sibling. Only the post-commit check can prove delivery.
+export async function missingDeclaredOutputs(job, payload, cwd, placeholders = new Set()) {
+  if (!DECLARED_OUTPUT_CONTRACT_JOB_TYPES.has(job?.job_type) || declaredOutputContractDisabled(payload)) return [];
+  const { required, display } = declaredOutputPaths(payload, cwd);
+  const empty = new Set(uniqueNormalizedPaths([...placeholders], cwd));
+  const exists = await Promise.all(required.map(file => !empty.has(file) && pathExistsInWorktreeAsync(cwd, file)));
+  return display(required.filter((_, index) => !exists[index]));
+}
+
+export async function validateDeclaredOutputContract({
+  job,
+  payload = {},
+  filesCommitted = [],
+  priorAttempts = [],
+  projectDir = null,
+  cwd = process.cwd(),
+  baseHash = null,
+  commitHash = null,
+} = {}) {
+  if (!DECLARED_OUTPUT_CONTRACT_JOB_TYPES.has(job?.job_type)) return { ok: true };
+  if (declaredOutputContractDisabled(payload)) return { ok: true, skipped: true };
+
+  const { display, declaredCreates, declaredModifies, mustModify, required } = declaredOutputPaths(payload, cwd);
+  if (declaredCreates.length === 0 && declaredModifies.length === 0) return { ok: true };
   const committed = new Set(uniqueNormalizedPaths(filesCommitted, cwd));
   // Resolve history only when this delta is insufficient. Existing files by
   // themselves never satisfy the contract.
-  const required = [...declaredCreates, ...mustModify];
   // Never let staged-only or worktree-only bytes satisfy an output. A sibling
   // can legitimately be dirty elsewhere in the same checkout.
   if (commitHash && required.length) {
-    const paths = display([...new Set(required)]);
+    const paths = display(required);
     const [tree, delta] = await Promise.all([
       gitExecAsync(["--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", commitHash, "--", ...paths], cwd, { trim: false }),
       gitExecAsync(["--literal-pathspecs", "diff", "--no-renames", "--name-only", "-z", commitHash, "--", ...paths], cwd, { trim: false }),

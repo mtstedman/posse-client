@@ -8,10 +8,9 @@ import { jobTestPaths, unfinishedTestOwners } from "../../queue/functions/job-te
 // assessor would find reaches the developer while it can still fix it in the
 // same attempt. Live 2026-10-09: final_review passed a change whose typecheck
 // failed in the changed file, and twice passed a change whose own new test
-// failed; both surfaced only at assessment and cost a fix job each. Only a
-// failure attributable to the change in process (an added line, an added
-// test file) is returned without the reviewer: debt in an untouched line or a
-// pre-existing test is the reviewer's evidence, never a finding by itself.
+// failed; both surfaced only at assessment and cost a fix job each. Missing
+// mandatory outputs and proven regressions can be returned directly. Debt
+// on an untouched line or in an existing test remains reviewer evidence.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -117,7 +116,7 @@ export function changedTestPlan(job, payload, change, declaredPlan, {
  * those of them absent at the base when the lineage diff reports it. Empty
  * when the lineage cannot be read; the review never waits on it.
  *
- * @returns {Promise<{ paths: string[], addedPaths: string[] }>}
+ * @returns {Promise<{ paths: string[], addedPaths: string[], scopePaths: string[] }>}
  */
 export async function lineageTestFiles(job, payload, cwd) {
   try {
@@ -125,10 +124,26 @@ export async function lineageTestFiles(job, payload, cwd) {
     return {
       paths: Array.isArray(lineage?.paths) ? lineage.paths : [],
       addedPaths: Array.isArray(lineage?.addedPaths) ? lineage.addedPaths : [],
+      scopePaths: Array.isArray(lineage?.scopePaths) ? lineage.scopePaths : [],
     };
   } catch {
-    return { paths: [], addedPaths: [] };
+    return { paths: [], addedPaths: [], scopePaths: [] };
   }
+}
+
+// A retry can have a clean tree or a test-only diff after a source commit.
+// Rerun checks on the current bytes of the scoped lineage. Keep the live diff
+// first under the file cap and use only its hunks for new-line attribution.
+export function changeForScopedChecks(change, lineage, placeholders = new Set()) {
+  if (!lineage?.scopePaths?.length) return change;
+  const files = [...(change?.files || [])];
+  const seen = new Set(files.map(file => file.path));
+  for (const path of lineage.scopePaths) {
+    if (seen.has(path) || placeholders.has(path)) continue;
+    seen.add(path);
+    files.push({ path });
+  }
+  return { ...change, files };
 }
 
 /**
@@ -328,10 +343,15 @@ export function renderChangedFileChecks(checks) {
  * an edited, pre-existing test or elsewhere in a
  * changed file may predate the change, so the reviewer judges it instead.
  */
-export function finalReviewCheckFindings({ checks = null, changedTestRun = null, addedTestPaths = [] } = {}) {
+export function finalReviewCheckFindings({ checks = null, changedTestRun = null, addedTestPaths = [], missingOutputs = [] } = {}) {
   const findings = (checks?.implicit_typechecks || []).filter(check => check.status === "failed").map(check => ({
     severity: "high", criterion: `Required typecheck fails (${check.command}):\n${check.output}`.slice(0, 1000),
   }));
+  if (missingOutputs.length) {
+    const paths = missingOutputs.slice(0, 8);
+    findings.unshift({ severity: "high", paths,
+      criterion: `Missing required outputs at their declared paths (${missingOutputs.length}). Additional scope approvals leave these requirements in place. Complete the missing work or report a conflicting contract. ${paths.join(", ")}`.slice(0, 1000) });
+  }
   const byCheck = new Map();
   for (const entry of checks?.introduced || []) {
     const prior = byCheck.get(entry.check) || { texts: [], files: [] };

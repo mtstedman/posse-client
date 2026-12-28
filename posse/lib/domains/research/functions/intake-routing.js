@@ -26,7 +26,7 @@ import { parseWorkItemMetadata } from "../../planning/functions/state.js";
 import { getWorkItemIntakeHints } from "../../intake/functions/hints.js";
 import { buildSyntheticResearchBrief, classifyResearchTask } from "./routing.js";
 import { buildOneshotScopeSelector, resolveOneshotScopeCandidates } from "./oneshot-scope-selection.js";
-import { evaluateScopedContractDirectEligibility, evaluateOneshotRequestEligibility, isOneshotRiskyTargetPath, normalizeCandidatePath, oneshotPathCorroboration, oneshotTargetRisk, pathTokenSets, tokenizeForPathMatch } from "./oneshot-policy.js";
+import { evaluateScopedContractDirectEligibility, evaluateOneshotRequestEligibility, explicitOneshotCreatePaths, isOneshotRiskyTargetPath, normalizeCandidatePath, oneshotPathCorroboration, oneshotTargetRisk, pathTokenSets, tokenizeForPathMatch } from "./oneshot-policy.js";
 import { createResearchFanoutJobs, getResearchFanoutMode, logFanoutSkipped } from "./fanout.js";
 import { createRedTeamPlanChain, redTeamPlanningPayload } from "../../planning/functions/red-team-plan.js";
 import { isPlanApprovalEnabled } from "../../planning/functions/plan-approval.js";
@@ -108,18 +108,14 @@ function listTrackedFiles(projectDir, candidates = []) {
   return byNormalized;
 }
 
-function explicitAbsentOneshotCreate({ projectDir, candidate, requestText }) {
-  const normalizedCandidate = normalizeCandidatePath(candidate);
-  const normalizedText = String(requestText || "").replace(/\\/g, "/").toLowerCase();
-  const exactPathNamed = normalizedCandidate
-    && normalizedText.includes(normalizedCandidate.toLowerCase());
-  const explicitCreate = /\bcreate\b/i.test(String(requestText || ""));
-  const targetPath = path.resolve(projectDir, normalizedCandidate);
+function explicitAbsentOneshotCreate({ projectDir, candidate, createPaths }) {
+  const explicit = createPaths.has(candidate);
+  const absent = !fs.existsSync(path.resolve(projectDir, candidate));
   return {
-    ok: Boolean(explicitCreate && exactPathNamed && !fs.existsSync(targetPath)),
-    explicit_create: explicitCreate,
-    exact_path_named: exactPathNamed,
-    target_absent: !fs.existsSync(targetPath),
+    ok: explicit && absent,
+    explicit_create: explicit,
+    exact_path_named: explicit,
+    target_absent: absent,
   };
 }
 
@@ -234,6 +230,7 @@ function validateOneshotGate({ candidateFiles = [], projectDir = null, redTeamPl
     return failAll(`git_tracked_check_failed: ${err?.message || err}`);
   }
 
+  const createPaths = explicitOneshotCreatePaths(requestText);
   for (const result of results) {
     const candidate = result.candidate;
 
@@ -244,7 +241,7 @@ function validateOneshotGate({ candidateFiles = [], projectDir = null, redTeamPl
       const createTarget = explicitAbsentOneshotCreate({
         projectDir,
         candidate,
-        requestText,
+        createPaths,
       });
       result.checks.create_target = createTarget;
       if (!createTarget.ok) {
@@ -683,6 +680,7 @@ function wholeTaskOneshotSeedScope({ projectDir = null, routing = null, requestT
   } catch {
     tracked = new Map();
   }
+  const createPaths = explicitOneshotCreatePaths(requestText);
   for (const candidate of named) {
     const exclusion = wholeTaskSeedExclusion(projectDir, candidate);
     if (exclusion) {
@@ -691,7 +689,7 @@ function wholeTaskOneshotSeedScope({ projectDir = null, routing = null, requestT
     }
     const canonical = tracked.get(process.platform === "win32" ? candidate.toLowerCase() : candidate);
     if (canonical) filesToModify.push(canonical);
-    else if (explicitAbsentOneshotCreate({ projectDir, candidate, requestText }).ok) filesToCreate.push(candidate);
+    else if (explicitAbsentOneshotCreate({ projectDir, candidate, createPaths }).ok) filesToCreate.push(candidate);
     else excluded.push({ path: candidate, reason: "not_git_tracked" });
   }
   if (filesToModify.length > 0 || filesToCreate.length > 0) {
