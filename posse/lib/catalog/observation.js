@@ -7,6 +7,8 @@ export const RESPONSE_TRANSFORM_OBSERVATION_TYPE = "system.response_transform";
 export const PROVIDER_TOOL_REFERENCE_UNRESOLVED_OBSERVATION_TYPE = "provider.tool_reference_unresolved";
 export const RESEARCH_CHILD_ENVELOPE_NORMALIZED_OBSERVATION_TYPE = "handoff.research_child_envelope_normalized";
 export const ASSESSMENT_VERDICT_OBSERVATION_TYPE = "assessment.verdict";
+// Sizes of local text joined after prompt composition; never its content.
+export const PROMPT_APPENDED_ACCOUNTING_OBSERVATION_TYPE = "prompt.appended.accounting";
 export const HANDOFF_TRAVERSAL_COMPLETION_CHECK_OBSERVATION_TYPE = "handoff.traversal_completion_check";
 export const TOOL_SURFACE_ISSUED_OBSERVATION_TYPE = "tool.surface.issued";
 // Bounded provider commentary (the visible text between tool calls), kept

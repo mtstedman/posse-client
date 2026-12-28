@@ -220,9 +220,20 @@ export class RemoteComposer {
       err.maxPromptChars = promptCap;
       throw err;
     }
+    // Sizes of the parts Node appends after the Remote skeleton. Remote's own
+    // sections arrive sized in metadata.sections; these complete the ledger.
+    const localSections = Object.entries({
+      local_policy_overlay: localPolicyOverlay,
+      enrichment,
+      inherited_research: inheritedResearch,
+      original_requirements: originalRequirements,
+      followup_evidence: followUpEvidence,
+      dev_brief_evidence: localDevBriefEvidence.text,
+    }).map(([key, text]) => ({ key, chars: String(text || "").length })).filter((section) => section.chars > 0);
     const composed = {
       prompt,
       systemPrompt,
+      localSections,
       stableContext,
       userPrompt,
       enrichment: enrichment || null,
@@ -380,6 +391,8 @@ function recordPromptSectionAccounting(packet, composed, { readSetting = getSett
         stable_context_chars: composed.stableContext?.length || 0,
         user_prompt_chars: composed.userPrompt?.length || 0,
         enrichment_chars: composed.enrichment?.length || 0,
+        recipient: packet?.recipient || packet?.job_type || null,
+        local_sections: Array.isArray(composed.localSections) ? composed.localSections : [],
         sections: Array.isArray(metadata.sections) ? metadata.sections : null,
         sections_dropped: Array.isArray(metadata.sections_dropped) ? metadata.sections_dropped : [],
         atlas_render: packet?.atlas_render_meta || null,

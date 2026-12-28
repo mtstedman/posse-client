@@ -1,5 +1,5 @@
 import { buildFollowUpEvidence } from "../../../planning/functions/follow-up-context.js";
-import { renderRequirementContracts } from "../../../planning/functions/requirement-contract.js";
+import { renderRequirementContracts, withoutRepeatedRequirementContracts } from "../../../planning/functions/requirement-contract.js";
 import { resolveAssessmentExecution, nextAssessmentTier } from "../../../settings/functions/assessment-execution.js";
 import { handleAssessmentInterruption } from "./assessment-interruption.js";
 import { emitDiagnostic } from "../../../../shared/telemetry/functions/diagnostic-logging.js";
@@ -29,6 +29,7 @@ import { extractJsonResult } from "../../../../shared/format/functions/json.js";
 import { promptLiteral } from "../../../../shared/format/functions/prompt-literals.js";
 import { log, jobLog } from "../../../../shared/telemetry/functions/logging/logger.js";
 import { recordObservation } from "../../../observability/functions/observations.js";
+import { recordAppendedPromptAccounting } from "../../../observability/functions/prompt-appended-accounting.js";
 import { isArtifactMode, buildManifest, validateManifestAgainstContract } from "../../../artifacts/functions/index.js";
 import { harnessAssessorEffort, harnessAssessorProvider } from "./assessment-shared.js";
 import { getProviderBackoff, tierModelName } from "../../../providers/functions/provider.js";
@@ -1190,9 +1191,14 @@ export async function assessResult(job, output, { silent = false, autoApprove = 
       },
     );
     composedAssessorProvider = String(providerName || "").trim().toLowerCase();
-    return assessorPacket.remote_prompt_composed
-      ? [composedPrompt, localAssessmentEvidence].filter(Boolean).join("\n\n")
-      : composedPrompt;
+    if (!assessorPacket.remote_prompt_composed) return composedPrompt;
+    const appendedEvidence = withoutRepeatedRequirementContracts(composedPrompt, localAssessmentEvidence, parsedJobPayload);
+    recordAppendedPromptAccounting({
+      workItemId: job?.work_item_id ?? null, jobId: job?.id ?? null, role: "assessor", provider: composedAssessorProvider,
+      composed: composedPrompt, parts: { local_assessment_evidence: appendedEvidence },
+      repeatedRequirementChars: String(localAssessmentEvidence || "").length - String(appendedEvidence || "").length,
+    });
+    return [composedPrompt, appendedEvidence].filter(Boolean).join("\n\n");
   };
   const assessorPacketProviderOptions = () => ({
     stableContext: assessorPacket?.stable_context || null,

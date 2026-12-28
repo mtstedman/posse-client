@@ -3266,15 +3266,18 @@ async function completeNativeToolCall({
     ...(resultSummary ? { resultSummary } : {}),
     ...(outcome === "failed" ? { error: resultDiagnostic } : {}),
     ...(outcome === "rejected" ? { rejection: resultDiagnostic } : {}),
-    ...(atlasLiveBuffer || readStats || scopedCheckResult?.detail || unitTestResult?.detail ? {
-      extraDetail: {
+    // Size of the text the agent receives, for every tool and outcome: token
+    // accounting by tool response needs it where no read stats apply.
+    extraDetail: {
+      response_chars: responseText.length,
+      ...(atlasLiveBuffer || readStats || scopedCheckResult?.detail || unitTestResult?.detail ? {
         ...(atlasLiveBuffer ? { atlas_live_buffer: atlasLiveBuffer } : {}),
         ...(readStats || {}),
         ...(commandReadsSource(toolName, args) ? { command_read: true } : {}),
         ...(scopedCheckResult?.detail ? { scoped_check_result: scopedCheckResult.detail } : {}),
         ...(unitTestResult?.detail ? { unit_test_result: unitTestResult.detail } : {}),
-      },
-    } : {}),
+      } : {}),
+    },
   });
   appendToolLog({
     event: "tool_result",

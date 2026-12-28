@@ -73,3 +73,17 @@ export function renderRequirementContracts(payload = {}) {
     JSON.stringify(contracts.map(({ digest, requirements }) => ({ digest, requirements }))),
   ].join("\n");
 }
+
+const REPEATED_REQUIREMENT_EVIDENCE = "ORIGINAL REQUIREMENT EVIDENCE: identical to the block under that heading earlier in this prompt, shown once. Every requirement listed there still applies here.";
+
+/**
+ * Local evidence appended after a composed prompt renders the contracts the
+ * composition already carries. The appended copy collapses to a pointer only
+ * when the composed prompt holds that exact block; any difference keeps both.
+ */
+export function withoutRepeatedRequirementContracts(composed, appended, payload = {}) {
+  const block = renderRequirementContracts(payload);
+  const text = String(appended || "");
+  if (!block || !String(composed || "").includes(block) || !text.includes(block)) return appended;
+  return text.replace(block, () => REPEATED_REQUIREMENT_EVIDENCE);
+}

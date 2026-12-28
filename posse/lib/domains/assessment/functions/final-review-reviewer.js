@@ -11,6 +11,7 @@ import { getJob, getWorkItem } from "../../queue/functions/index.js";
 import { resolveAssessmentExecution } from "../../settings/functions/assessment-execution.js";
 import { getSetting } from "../../settings/functions/repository-settings.js";
 import { parseJobPayload } from "../../queue/functions/payload.js";
+import { withoutRepeatedRequirementContracts } from "../../planning/functions/requirement-contract.js";
 import { buildHandoffPacket, handoff } from "../../handoff/functions/index.js";
 import { getAgentHandoffRecord } from "../../handoff/functions/agent-handoff-records.js";
 import { extractJsonResult } from "../../../shared/format/functions/json.js";
@@ -18,6 +19,7 @@ import { AGENT_CALL_CHILD_KINDS, AGENT_CALL_ROLE_LABELS } from "../../../catalog
 import { FINAL_REVIEW_REVIEWER_WALL_MS } from "../../../catalog/final-review.js";
 import { AGENT_HANDOFF_PROFILES } from "../../../catalog/handoff.js";
 import { runWithObservationContext } from "../../observability/functions/observations.js";
+import { recordAppendedPromptAccounting } from "../../observability/functions/prompt-appended-accounting.js";
 import {
   finalReviewCoreInstructions,
   finalReviewInstructions,
@@ -60,6 +62,7 @@ async function runFinalReviewerInContext({
   const { modelTier: tier, reasoningEffort: effort } = execution;
   let packet;
   let composedProvider;
+  let promptAccounting = null;
   // Reissue the read-only child contract for each fallback provider. Reusing
   // the first provider's packet would retain its prompt and native tool grant.
   const buildPromptForProvider = async (providerName, signal = abortSignal) => {
@@ -95,7 +98,13 @@ async function runFinalReviewerInContext({
       && packet.remote_tool_surface.includes("tools.final_review");
     const modeInstructions = finalReviewModeInstructions({ reportAndWait: canReportAndWait });
     composedProvider = providerName;
-    return [composed, modeInstructions, evidence].filter(Boolean).join("\n\n");
+    const reviewEvidence = withoutRepeatedRequirementContracts(composed, evidence, payload);
+    promptAccounting = {
+      provider: providerName, composed,
+      parts: { mode_instructions: modeInstructions, final_review_evidence: reviewEvidence },
+      repeatedRequirementChars: String(evidence || "").length - String(reviewEvidence || "").length,
+    };
+    return [composed, modeInstructions, reviewEvidence].filter(Boolean).join("\n\n");
   };
   const packetOptions = () => ({
     skipRolePrompt: !!packet.remote_prompt_composed,
@@ -150,7 +159,13 @@ async function runFinalReviewerInContext({
     persistJobProvider: false,
   }).then(result => { reviewerCallId ??= result?.agentCallId; return result; })
     .catch((error) => { throw wallExpired() ? wallError() : error; })
-    .finally(() => recordReviewSourceReads({ agentCallId: reviewerCallId, jobId, workItemId, attemptId, provider: providerName }));
+    .finally(() => {
+      if (promptAccounting) {
+        recordAppendedPromptAccounting({ ...promptAccounting, role: AGENT_CALL_ROLE_LABELS.FINAL_REVIEWER,
+          agentCallId: reviewerCallId, jobId, workItemId, attemptId });
+      }
+      recordReviewSourceReads({ agentCallId: reviewerCallId, jobId, workItemId, attemptId, provider: providerName });
+    });
   if (wallExpired()) throw wallError();
   const { _normalizeAssessorVerdictShape } = await import("../../worker/functions/helpers/assessment-pipeline.js");
   let parsed = extractJsonResult(result?.output || "").value;
