@@ -28,7 +28,7 @@ import { renderAgentHandoffCallableName } from "../functions/mcp-surface.js";
 import { getAtlasIntegrationConfig } from "../../../domains/integrations/functions/atlas/config.js";
 import { compactCodeStructureResult, compactCodeSurveyResult } from "../functions/atlas-result-paging.js";
 import { appendHashRefIfMajor, compactCodeWindowLensResult, createHashRefResult, fetchHashRefTool, hashRefTraversalInputs } from "../functions/hash-adder.js";
-import { operatorFeedbackDeliveryForJob, operatorFeedbackDeliveryText } from "../../../domains/providers/functions/shared/operator-feedback-delivery.js";
+import { operatorFeedbackGuide, operatorFeedbackDeliveryForJob, operatorFeedbackDeliveryText } from "../../../domains/providers/functions/shared/operator-feedback-delivery.js";
 import { randomToken, defaultPipePath, sendJson, readJsonBody, bearerFrom, tokenEqual, tokenHash } from "../functions/mcp-owner-transport.js";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -275,6 +275,10 @@ function injectSessionContext(message, session, { delegatedEvidence = false } = 
     : {};
   delete params._posseSession;
   const bootConfig = stripGatewaySessionTokenFields(session.bootConfig || {});
+  // The isolated tool process has no prompt bundle. Only an actual delivery
+  // renders this skill into a model-visible result.
+  const guide = operatorFeedbackGuide();
+  if (guide) bootConfig.operatorFeedbackGuide = guide;
   bootConfig.ownerAtlasGateEvents = session.atlasGateEventsSnapshot();
   bootConfig.ownerGatewayBindingEpoch = Number(session?._gatewayBindingEpoch) || 1;
   if (delegatedEvidence === true) bootConfig.delegatedEvidenceCursor = true;
@@ -1297,10 +1301,11 @@ function appendOwnerOperatorFeedbackDelivery(result, session, toolName = "") {
     const delivery = operatorFeedbackDeliveryForJob(session?.bootConfig?.jobId ?? null, {
       attemptId: session?.bootConfig?.attemptId ?? null,
       agentCallId: session?.bootConfig?.agentCallId ?? null,
+      toolAllowlist: session?.bootConfig?.toolAllowlist,
       toolName,
     });
     if (!delivery) return result;
-    const delivered = appendOwnerModelControlNotice(result, `\n\n${operatorFeedbackDeliveryText(delivery)}`, {
+    const delivered = appendOwnerModelControlNotice(result, `\n\n${operatorFeedbackDeliveryText(delivery, session.bootConfig)}`, {
       kind: "operator_feedback_delivery",
       trigger: "pending_operator_feedback",
     });
@@ -1441,6 +1446,10 @@ export class PersistentMcpOwner {
       : narrowBootConfigToSignedClaims(signedBootConfig, bootConfig);
     const sessionBootConfig = {
       ...resolvedBootConfig,
+      // The signed token contains permissions only. Preserve the separate
+      // display policy across attachments without updating the grant.
+      hiddenToolNames: (bootConfig.remoteToolSurface?.tools || [])
+        .filter(tool => tool.show_in_catalog === false).map(tool => tool.name),
       mcpOAuth: {
         verified: true,
         tokenId: id,
@@ -1528,6 +1537,7 @@ export class PersistentMcpOwner {
     const signedBootConfig = bootConfigFromMcpOAuthClaims(session.claims);
     const boundBootConfig = {
       ...bindAgentAttachmentToSignedContract(signedBootConfig, bootConfig),
+      hiddenToolNames: session.bootConfig.hiddenToolNames,
       mcpOAuth: {
         verified: true,
         tokenId: session.id,

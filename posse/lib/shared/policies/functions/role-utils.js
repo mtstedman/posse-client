@@ -1,6 +1,7 @@
 // Shared pure helpers for role execution, research budgets, and plan parsing.
 
 import { RESEARCH_BUDGETS, RESEARCH_BUDGET_STEP } from "../../../catalog/research-budget.js";
+import { SAME_FILE_LIMITS } from "../../../catalog/planning.js";
 import { MODEL_TIERS } from "../../../catalog/model.js";
 import { JOB_REASONING_EFFORTS } from "../../../catalog/job.js";
 
@@ -112,6 +113,7 @@ export function researchBudgetToMaxTurnsOverride(budget, role = "researcher", op
 export function maxTurnsOverrideFromPayload(payload = null) {
   const raw = payload?._max_turns_override ?? payload?.max_turns_override ?? null;
   const value = Number.parseInt(String(raw ?? ""), 10);
+  if (payload?._plan_same_file_tasks?.length > 1) return value > 0 ? Math.min(SAME_FILE_LIMITS.turns, value) : SAME_FILE_LIMITS.turns;
   if (!Number.isFinite(value) || value <= 0) return null;
   return Math.max(1, Math.min(200, value));
 }

@@ -60,6 +60,8 @@ import { ContextMeter } from "../../../shared/classes/ContextMeter.js";
 import { normalizeProjectDbCapability } from "../../../shared/tools/functions/issued-tool-policy.js";
 import { generateImageWithAllowance } from "./deterministic-mcp/image-generation.js";
 import { adjustJobToolUsage, jobToolUsage } from "../../queue/functions/job-tool-usage.js";
+import { validateToolArguments } from "../../../shared/tools/functions/schema-validation.js";
+import { hiddenRuntimeTool, projectRuntimeTool } from "../../../shared/skills/functions/runtime-tools.js";
 import { operatorFeedbackDeliveryForJob, operatorFeedbackDeliveryText } from "../../providers/functions/shared/operator-feedback-delivery.js";
 import { recordToolInvocation as _recordToolInvocation, recordObservation as _recordObservation, beginToolInvocation as _beginToolInvocation, finishToolInvocation as _finishToolInvocation, enterObservationContext, nativeReadResultStats, researchExplorationObservationStatus, runWithObservationContext } from "../../observability/functions/observations.js";
 import { scopedCheckToolResultObservation } from "../../observability/functions/scoped-check-tool-result.js";
@@ -1054,7 +1056,7 @@ function _stripToolsPrefix(name) {
 function remoteSurfaceToolEntries(catalog, suite) {
   const target = String(suite || "").trim().toLowerCase();
   return (Array.isArray(catalog?.tools) ? catalog.tools : [])
-    .filter((entry) => String(entry?.suite || "").trim().toLowerCase() === target);
+    .filter((entry) => entry?.enabled !== false && String(entry?.suite || "").trim().toLowerCase() === target);
 }
 
 function remoteNativeToolNames(catalog) {
@@ -2269,12 +2271,13 @@ function agentFeedback(args = {}) {
 
 function appendOperatorFeedbackDelivery(text, toolName) {
   const delivery = operatorFeedbackDeliveryForJob(mcpJobId, {
+    toolAllowlist: bootConfig.toolAllowlist,
     attemptId: mcpAttemptId,
     agentCallId: mcpAgentCallId,
     toolName,
   });
   if (!delivery) return { text, delivery: null };
-  const deliveryText = `\n\n${operatorFeedbackDeliveryText(delivery)}`;
+  const deliveryText = `\n\n${operatorFeedbackDeliveryText(delivery, bootConfig)}`;
   recordEmbeddedModelControlNotice(toolName, {
     kind: "operator_feedback_delivery",
     text: deliveryText,
@@ -3421,7 +3424,8 @@ async function handleRequest(msg) {
       .map(buildGatewayNativeToolDescriptor)
       .map((tool) => (researcherReadSurface
         ? applyResearcherTypedNativeToolShape(tool, { direct: researcherDirect })
-        : tool));
+        : tool))
+      .map(tool => projectRuntimeTool(tool, bootConfig));
     const allAtlasTools = atlasAvailable ? getStaticAtlasToolSchemas() : [];
     const atlasToolsRawCount = allAtlasTools.length;
     // Filter to the per-role allowlist so the LLM physically can't see ATLAS
@@ -3910,6 +3914,10 @@ async function handleRequest(msg) {
     // success/failure are captured — not just successful completions.
     const toolInvocation = beginToolInvocation({ tool: toolName, input: recordInput, cwd: workspaceCwd });
     try {
+      if (hiddenRuntimeTool("tools." + toolName, bootConfig)) {
+        const validation = validateToolArguments(TOOL_SCHEMA_MAP.get(toolName), args);
+        if (!validation.ok) throw new Error(validation.message);
+      }
       if (toolName === "agent_handoff" && countPendingOperatorFeedbackForJob(mcpJobId, mcpAgentCallId) > 0) {
         recordAgentHandoffRejection(mcpAgentCallId, {
           code: "pending_operator_feedback",
@@ -3923,7 +3931,7 @@ async function handleRequest(msg) {
           recordInput,
           start,
           toolInvocation,
-          result: "Error: agent_handoff paused: acknowledge pending operator feedback with ack_operator_feedback before terminal handoff.",
+          result: "Error: agent_handoff paused: pending operator feedback requires acknowledgment before terminal handoff.",
         });
         return;
       }

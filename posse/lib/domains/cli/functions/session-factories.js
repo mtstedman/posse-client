@@ -1,4 +1,5 @@
 import { approvalPolicyForPayload } from "../../../catalog/approval-policies.js";
+import { displayFileLocks } from "../../queue/functions/file-contention.js";
 import { getSetting } from "../../settings/functions/repository-settings.js";
 // CLI session factories: wire the ReviewSession and RunSession
 // constructor dependencies. These are the glue layer between the
@@ -35,7 +36,6 @@ import {
   getJob,
   getJobWriteScope,
   getWorkItem,
-  listActiveFileLocks,
   listJobs,
   listJobsByWorkItem,
   listWorkItems,
@@ -389,7 +389,7 @@ export async function createRunSessionDeps(bootDeps) {
     getArtifacts,
     getToolInvocationCountsByJob,
     getRecentToolInvocations,
-    listActiveFileLocks,
+    listActiveFileLocks: displayFileLocks,
     collectDirtyState: helpers.collectDirtyState || helpers._collectDirtyState,
     collectDirtyStateAsync: helpers.collectDirtyStateAsync,
     roleExecutionForBudget,

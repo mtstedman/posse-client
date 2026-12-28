@@ -140,7 +140,7 @@ export function renderMcpToolNameForProvider(toolName, { providerName = "generic
     .replace(/^_+|_+$/g, "");
 }
 
-export function renderMcpSurfaceName({ providerName = "generic", serverName, toolName, codexNestedMcp = false } = {}) {
+export function renderMcpSurfaceName({ providerName = "generic", serverName = "", toolName = "", codexNestedMcp = false } = {}) {
   const server = String(serverName || "").trim();
   const renderedTool = renderMcpToolNameForProvider(toolName, { providerName });
   if (!server || !renderedTool) return "";

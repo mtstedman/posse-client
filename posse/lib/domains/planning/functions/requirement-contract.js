@@ -57,11 +57,24 @@ export function requirementContracts(payload = {}) {
 
 export function inheritRequirementContracts(payload = {}) {
   const contracts = requirementContracts(payload);
-  return contracts.length ? { _requirement_contracts: structuredClone(contracts) } : {};
+  if (!contracts.length) return {};
+  return {
+    _requirement_contracts: structuredClone(contracts),
+    ...(payload._own_requirement_digests === undefined ? {} : { _own_requirement_digests: ownRequirementDigests(payload, contracts) }),
+  };
 }
 
-// The task's own contract is always last: rendering tells it apart from the
-// contracts it inherited by that position.
+// Ordinary and legacy jobs have a single final task contract. Merged jobs
+// retain each member's ownership even if de-duplication moved its contract.
+export function ownRequirementDigests(payload, contracts = requirementContracts(payload)) {
+  const explicit = payload._own_requirement_digests;
+  if (explicit === undefined) return contracts.slice(-1).map(contract => contract.digest);
+  const available = new Set(contracts.map(contract => contract.digest));
+  // Inconsistent metadata must never cause acceptance criteria to disappear.
+  if (!Array.isArray(explicit) || !explicit.length || explicit.some(id => !available.has(id))) return [...available];
+  return [...new Set(explicit)];
+}
+
 export function compileRequirementContracts(task, parent = {}) {
   const own = captureRequirementContract(task);
   const inherited = requirementContracts(parent).filter(contract => contract.digest !== own.digest);
@@ -79,10 +92,11 @@ export const INHERITED_REQUIREMENT_DETAIL = Object.freeze({ FULL: "full", CONSTR
 export function renderRequirementContracts(payload = {}, { inherited = INHERITED_REQUIREMENT_DETAIL.FULL } = {}) {
   const contracts = requirementContracts(payload);
   if (!contracts.length) return "";
+  const own = new Set(ownRequirementDigests(payload, contracts));
   const reduce = inherited === INHERITED_REQUIREMENT_DETAIL.CONSTRAINED;
   let omitted = 0;
-  const rendered = contracts.map(({ digest, requirements }, index) => {
-    if (index === contracts.length - 1) return { digest, scope: "this_task", requirements };
+  const rendered = contracts.map(({ digest, requirements }) => {
+    if (own.has(digest)) return { digest, scope: "this_task", requirements };
     const shown = reduce ? requirements.filter(requirement => requirement.state === REQUIREMENT_STATES.CONSTRAINED) : requirements;
     omitted += requirements.length - shown.length;
     return { digest, scope: "inherited", requirements: shown };

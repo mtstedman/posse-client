@@ -283,6 +283,7 @@ export const ADMIN_SETTING_LABEL_OVERRIDES = Object.freeze({
   planner_research_child_reasoning_effort: "Research helper reasoning",
   agent_dispatch_tool_timeout_sec: "Dispatch tool timeout",
   // Debug · agent limits
+  same_file_work: "Same-file work",
   planner_max_tasks: "Tasks per plan",
   planner_under_scoped_broad_gate: "Under-scoped plan policy",
   // Debug · assessor
@@ -501,6 +502,7 @@ export const ADMIN_SETTING_DESCRIPTION_OVERRIDES = Object.freeze({
   planner_research_child_reasoning_effort: "Reasoning effort for a research helper when the planner does not ask for one. The effort ceiling still applies.",
   agent_dispatch_tool_timeout_sec: "How long, in seconds, the dispatch tool waits for helpers before returning to the planner.",
   // Debug · agent limits
+  same_file_work: "Observe shows file contention. Merge also combines compatible small developer tasks in one plan and requests approval.",
   planner_max_tasks: "Most tasks the planner may put in one plan.",
   planner_under_scoped_broad_gate: "What happens to broad plans that list too few files. Off allows them; warn flags them; enforce rejects them.",
   // Debug · assessor

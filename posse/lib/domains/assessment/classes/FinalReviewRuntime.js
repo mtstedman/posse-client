@@ -512,6 +512,7 @@ export class FinalReviewRuntime {
           this.#release(parent);
           session = null;
         }
+        const developer = { job, attemptId: parent.attemptId, agentCallId: parent.agentCallId };
         let outcome;
         if (session && !session.ended && session.waitingForRevision) {
           // The reviewer is waiting in its own final_review call: hand it only
@@ -529,7 +530,7 @@ export class FinalReviewRuntime {
             status: FINAL_REVIEW_REVIEWER_STATUS.REVISED,
             revision: session.revision,
             review: [renderTestStrictness({ projectDir: parent.cwd }),
-              renderFinalReviewRevision({ revision: session.revision, testRun, delta, changedTestRun, checks })].join("\n\n"),
+              renderFinalReviewRevision({ ...developer, revision: session.revision, testRun, delta, changedTestRun, checks })].join("\n\n"),
           };
           const parked = session.parked;
           session.parked = null;
@@ -537,7 +538,7 @@ export class FinalReviewRuntime {
           else session.pendingRevision = revision;
         } else {
           const evidence = [renderTestStrictness({ projectDir: parent.cwd }),
-            renderFinalReviewEvidence({ job, workItem, payload, change, testRun, changedTestRun, checks })].join("\n\n");
+            renderFinalReviewEvidence({ ...developer, workItem, payload, change, testRun, changedTestRun, checks })].join("\n\n");
           const fresh = this.#startReviewer(parent, {
             instructions: finalReviewCoreInstructions(),
             evidence,

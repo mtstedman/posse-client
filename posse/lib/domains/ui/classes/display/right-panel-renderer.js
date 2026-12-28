@@ -577,6 +577,17 @@ export class DisplayRightPanelRenderer {
       roleLines.push(` ${C.dim}No role/tool aggregates available yet${C.reset}`);
     }
 
+    for (const group of data?.activeLocks?.file_contention || []) {
+      lockLines.push(` ${C.bold}File contention  ${_sanitizeDisplayLine(group.path).slice(0, Math.max(1, width - 20))}${C.reset}`);
+      for (const member of group.members) {
+        const scope = member.file_count === 1 ? "one file" : "mixed scope";
+        const tasks = member.task_count > 1 ? ` · ${member.task_count} tasks` : "";
+        const wait = member.waits_for.length ? " · waits for " + member.waits_for.join(", ") : "";
+        const line = `   WI#${member.work_item_id} #${member.job_id} ${member.status}${member.held ? " · held" : ""}${wait} · ${scope}${tasks}`;
+        lockLines.push(line.slice(0, width));
+      }
+      if (group.total > group.members.length) lockLines.push(`   +${group.total - group.members.length} more jobs`);
+    }
     if (activeLockLines.length > 0) {
       lockLines.push(...activeLockLines);
     } else {

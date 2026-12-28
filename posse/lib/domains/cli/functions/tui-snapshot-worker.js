@@ -133,7 +133,7 @@ async function buildToolData({ projectDir = null, dbPath = null } = {}) {
   const { setRuntimePathOverrides } = await import("../../runtime/functions/paths.js");
   setRuntimePathOverrides({ projectDir, dbPath });
   const { registeredToolCatalogSnapshot } = await import("./run-display-tools.js");
-  const { listActiveFileLocks } = await import("../../queue/functions/index.js");
+  const { displayFileLocks } = await import("../../queue/functions/file-contention.js");
   const {
     getRecentToolInvocations,
     getToolInvocationCountsByJob,
@@ -143,7 +143,7 @@ async function buildToolData({ projectDir = null, dbPath = null } = {}) {
     catalog: registeredToolCatalogSnapshot(),
     jobs: getToolInvocationCountsByJob({ limit: 20 }),
     recent: getRecentToolInvocations({ limit: 40, includeUnscoped: false, currentRunOnly: true }),
-    activeLocks: listActiveFileLocks(),
+    activeLocks: displayFileLocks(),
   };
 }
 

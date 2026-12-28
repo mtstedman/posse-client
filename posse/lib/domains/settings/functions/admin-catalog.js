@@ -486,6 +486,7 @@ export const SETTINGS_GROUPS = Object.freeze([
   group("debug_agent_limits", "debug", "Agent Turn & Output Limits", [
     ...PROVIDER_ROLE_NAMES.map((role) => `base_turns_${role}`).filter((key) => TURN_BASE_KEY_REVERSE_MAP[key]),
     ...PROVIDER_ROLE_NAMES.map((role) => `max_output_tokens_${role}`),
+    "same_file_work",
     "planner_max_tasks",
     "planner_under_scoped_broad_gate",
   ], "blank = provider defaults"),

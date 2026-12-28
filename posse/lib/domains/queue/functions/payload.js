@@ -1,3 +1,13 @@
+import { FINAL_REVIEW_CONTRACT_FIELDS } from "../../../catalog/final-review.js";
+
+// Preserve the serialized identity of existing reviews and transfers. Only
+// jobs with explicit ownership add that field to the fingerprint.
+export function reviewContractEntries(payload) {
+  return FINAL_REVIEW_CONTRACT_FIELDS
+    .filter(key => key !== "_own_requirement_digests" || payload?.[key] !== undefined)
+    .map(key => [key, payload?.[key] ?? null]);
+}
+
 export function parseJsonObject(value, fallback = {}) {
   if (value && typeof value === "object" && !Array.isArray(value)) return value;
   if (!value || typeof value !== "string") return fallback;

@@ -1,3 +1,4 @@
+import { SAME_FILE_MODES } from "./planning.js";
 import { EXPERIMENT_BUDGET_SETTINGS } from './experiment-budget.js';
 import { APPROVAL_POLICY_SETTINGS, FLOW_GROUP_SETTINGS } from "./approval-policies.js";
 import { NODE_PACKAGE_MANAGER_OPTIONS } from "./node-package-managers.js";
@@ -276,6 +277,7 @@ export const SETTING_DEFINITIONS = [
   { key: "context_expand_file_budget_per_attempt", default: "8", numeric: { integer: true, min: 0 }, description: "Maximum distinct files auto-added from MISSING_CONTEXT per attempt" },
   { key: "skills_enabled", default: "true", valueType: "boolean", description: "Enable planner-selected skill attachments for dev jobs" },
   { key: "skills_disabled_ids", default: "", description: "Skill ids disabled by admin; new skills are enabled by default" },
+  { key: "same_file_work", default: SAME_FILE_MODES.OFF, options: Object.values(SAME_FILE_MODES), description: "Show file contention or merge small same-file developer tasks within each plan before approval" },
   { key: "planner_max_tasks",        default: "50", numeric: { integer: true, min: 1 }, description: "Maximum tasks the planner is allowed to emit" },
   { key: "planner_under_scoped_broad_gate", default: "warn", options: PLANNER_UNDER_SCOPED_BROAD_GATE_VALUES, description: "Broad under-scoped gate mode: off, warn, or enforce" },
 

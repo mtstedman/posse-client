@@ -457,6 +457,7 @@ function _sanitizePayloadForRecipient(recipient, payload = {}) {
   }
   delete sanitized._blocked_file_requirements;
   delete sanitized._requirement_contracts;
+  delete sanitized._own_requirement_digests;
   return pruneBlockedFileRequirements(sanitized).payload;
 }
 
@@ -1014,6 +1015,7 @@ export function buildHandoffPacket(job, opts) {
 
   return {
     _local_requirement_contracts: payload._requirement_contracts,
+    _local_own_requirement_digests: payload._own_requirement_digests,
     // Planners see every inherited requirement; a developer job and its
     // reviewer see what requirementRenderOptions resolves for that job.
     _local_requirement_render: ["dev", "fix", "assessor"].includes(String(resolvedRole || "")) ? requirementRenderOptions(job) : {},
@@ -1507,6 +1509,7 @@ export async function handoff(input, { providerName = null, reviewerChildIdentit
   // as freshly compiled plans.
   Object.assign(packet, pruneBlockedFileRequirements(packet).payload);
   packet._local_requirement_contracts ??= packet._raw_payload?._requirement_contracts;
+  packet._local_own_requirement_digests ??= packet._raw_payload?._own_requirement_digests;
   packet._raw_payload = _sanitizePayloadForRecipient(packet.recipient, packet._raw_payload || {});
 
   // Normalize identity once so every phase timer and observation sees the

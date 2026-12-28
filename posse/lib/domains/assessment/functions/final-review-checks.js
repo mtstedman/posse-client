@@ -44,6 +44,24 @@ function existingChangedFiles(cwd, change) {
     .filter((file) => file && fs.existsSync(path.join(cwd, file)));
 }
 
+// Only the current developer call can supply test evidence. A previous
+// attempt or a reviewer can also have observations under this job id.
+export function* developerTestResults(job, attemptId, agentCallId) {
+  if (!job?.id || !attemptId || !agentCallId) return;
+  const rows = getDb().prepare(`
+    SELECT detail_json FROM job_observations
+    WHERE job_id = ? AND attempt_id = ? AND observation_type = 'tool.run_unit_test'
+    ORDER BY id
+  `).iterate(job.id, attemptId);
+  for (const row of rows) {
+    let detail;
+    try { detail = JSON.parse(row.detail_json); } catch { continue; }
+    // Wrapped local executors record the completed result without a phase.
+    if (detail?.agent_call_id !== agentCallId || (detail.phase && detail.phase !== "finish")) continue;
+    if (detail.unit_test_result?.path) yield detail.unit_test_result;
+  }
+}
+
 // A developer run selects a file for another run, never a verdict. Only
 // completed tool records from this call count. Scope, discovery and unfinished
 // ownership are checked against the current job before executing anything.
@@ -51,17 +69,8 @@ function developerTestPaths(job, payload, attemptId, agentCallId) {
   if (!job.id || !attemptId || !agentCallId) return [];
   const allowed = new Set(jobTestPaths(payload));
   if (!allowed.size) return [];
-  const rows = getDb().prepare(`
-    SELECT detail_json FROM job_observations
-    WHERE job_id = ? AND attempt_id = ? AND observation_type = 'tool.run_unit_test'
-    ORDER BY id
-  `).iterate(job.id, attemptId);
   const files = new Set();
-  for (const row of rows) {
-    let detail;
-    try { detail = JSON.parse(row.detail_json); } catch { continue; }
-    if (detail?.phase !== "finish" || detail.agent_call_id !== agentCallId) continue;
-    const result = detail.unit_test_result;
+  for (const result of developerTestResults(job, attemptId, agentCallId)) {
     if (result?.runner && ["passed", "product_failed"].includes(result.outcome)
       && allowed.has(result.path)) files.add(result.path);
   }

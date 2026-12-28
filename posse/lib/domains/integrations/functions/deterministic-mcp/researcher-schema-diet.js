@@ -5,7 +5,6 @@ const RESEARCHER_SCHEMA_DIET_DESCRIPTIONS = Object.freeze({
   "tools.agent_handoff": "Submit the terminal researcher report. Put each finding in claims with visible evidence; the receipt ends generation.",
   "tools.read": "Read a file with cat, head, tail or sed -n 'A,Bp' command lines. With Atlas active, use this only for non-source artifacts, changed source, or the documented Atlas fallback. "
     + `One read returns at most ${ATLAS_RESEARCHER_READ_MAX_LINES} lines of indexed source and ${ATLAS_CHAIN_READ_MAX_LINES} of any other file.`,
-  "tools.ack_operator_feedback": "Acknowledge newly delivered operator feedback after incorporating it into the current work.",
   "tools.search": "Search repository text with rg or grep command lines; output can be piped into head, tail, wc, sort, uniq, cut, tr or grep.",
   "tools.git_history": "Inspect bounded repository history for commits, file changes, or blame context.",
   "tools.inspect_file": "Inspect one file's bounded metadata or content without mutation.",

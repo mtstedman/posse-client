@@ -1,4 +1,5 @@
 import { REPO_COMMAND_PHASE } from "../../../catalog/tools/repo-command.js";
+import { mergedTaskSummary } from "./same-file-work.js";
 import { repoCommandApproval } from "./repo-command.js";
 // lib/plan-approval.js
 //
@@ -102,6 +103,7 @@ export function isPlanApprovalSuppressedForRun() {
 
 export function planApprovalRequirement({
   hasCriticalRisk = false,
+  hasMergedTasks = false,
   hasOperationalCommands = false,
 } = {}) {
   // Operational commands are never covered by auto-approve or a per-run plan
@@ -110,6 +112,7 @@ export function planApprovalRequirement({
   if (hasOperationalCommands) {
     return { required: true, reason: "operational_command" };
   }
+  if (hasMergedTasks) return { required: true, reason: "same_file_work" };
   const mode = getPlanApprovalMode();
   if (mode === PLAN_APPROVAL_MODES.ALL_PLANS) {
     return { required: true, reason: "configured" };
@@ -285,7 +288,9 @@ function mergePlanGatePayload(currentPayload, nextPayload) {
     commandsByJob.set(jobId, command);
   }
   const operationalCommands = [...commandsByJob.values()];
-  const requiresInteractiveApproval = current.requires_interactive_approval === true
+  const mergedTasks = [...new Map([...(currentSummary.merged_tasks || []), ...(nextSummary.merged_tasks || [])]
+    .map(entry => [entry.job_id, entry])).values()];
+  const requiresInteractiveApproval = mergedTasks.length > 0 || current.requires_interactive_approval === true
     || nextPayload.requires_interactive_approval === true
     || operationalCommands.length > 0;
   const summary = {
@@ -294,7 +299,8 @@ function mergePlanGatePayload(currentPayload, nextPayload) {
     job_count: gatedJobIds.length,
     ...(criticalRiskJobIds.length > 0 ? { critical_risk_job_ids: criticalRiskJobIds } : {}),
     operational_commands: operationalCommands,
-    ...(requiresInteractiveApproval ? { approval_reason: "operational_command" } : {}),
+    ...(mergedTasks.length ? { merged_tasks: mergedTasks } : {}),
+    ...(requiresInteractiveApproval ? { approval_reason: operationalCommands.length ? "operational_command" : "same_file_work" } : {}),
   };
   return {
     ...current,
@@ -302,7 +308,8 @@ function mergePlanGatePayload(currentPayload, nextPayload) {
     gated_job_ids: gatedJobIds,
     summary,
     requires_interactive_approval: requiresInteractiveApproval,
-    questions: [operationalCommandQuestion(operationalCommands)],
+    questions: [[operationalCommandQuestion(operationalCommands), ...mergedTasks.map(entry =>
+      `Combined job #${entry.job_id}\n` + entry.tasks.map(t => `- ${t.title} (${t.files.join(", ")})`).join("\n"))].join("\n\n")],
     created_at: current.created_at || nextPayload.created_at,
   };
 }
@@ -331,7 +338,7 @@ export function createPlanApprovalGate(planJob, createdJobIds, summary = null) {
     const operationalCommands = Array.isArray(summary?.operational_commands)
       ? summary.operational_commands
       : [];
-    const requiresInteractiveApproval = operationalCommands.length > 0;
+    const requiresInteractiveApproval = operationalCommands.length > 0 || Boolean(summary?.merged_tasks?.length);
     const payload = {
       subtype: "plan_approval",
       question_kind: "plan_approval",
@@ -466,6 +473,14 @@ export function approvePlan(wiId, {
     const operationalCommands = Array.isArray(gatePayload?.summary?.operational_commands)
       ? gatePayload.summary.operational_commands
       : [];
+    for (const item of gatePayload?.summary?.merged_tasks || []) {
+      const jobId = item.job_id;
+      const job = getJob(jobId);
+      if (!gatedJobIds.has(jobId) || job?.work_item_id !== wiId || job.job_type !== "dev"
+        || job.status !== "queued" || mergedTaskSummary(job).digest !== item.digest) {
+        return { ok: false, reason: "same_file_contract_changed", jobId };
+      }
+    }
     const approvals = [];
     for (const item of operationalCommands) {
       const jobId = Number(item?.job_id);

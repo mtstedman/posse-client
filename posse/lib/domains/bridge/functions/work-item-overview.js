@@ -1,4 +1,5 @@
 import path from "node:path";
+import { fileContentionGroups } from "../../queue/functions/file-contention.js";
 import { readWorkItemOutcome } from "../../queue/functions/work-item-outcome.js";
 import { safeOutcomeBrief } from "../../assessment/functions/work-item-outcome.js";
 
@@ -205,7 +206,9 @@ function projectLanes(workItemId) {
       lane_id: wait.lane_id,
       label: laneLabel(wait.path),
       state: "available",
-      holder_job_id: decimalId(wait.holder_job_id),
+      // Lane references must resolve within selected.agents. Foreign owners
+      // are identified separately in the cross-item contention projection.
+      holder_job_id: Number(wait.holder_work_item_id) === Number(workItemId) ? decimalId(wait.holder_job_id) : null,
       waiter_job_ids: [],
       updated_at: wait.updated_at || null,
     };
@@ -362,6 +365,10 @@ export async function projectWorkItemOverview(args = {}, context = {}) {
     const lanes = projectLanes(selectedWorkItem.id);
     const agentsAll = projectAgents(db, selectedWorkItem.id, selectedJobs, interactions, lanes);
     const agents = agentsAll.slice(0, WORK_ITEM_BOUNDS.AGENTS);
+    const visibleAgentIds = new Set(agents.map(agent => agent.job_id));
+    for (const lane of lanes) {
+      if (!visibleAgentIds.has(lane.holder_job_id)) lane.holder_job_id = null;
+    }
     const questionsAll = Array.isArray(interactions?.questions) ? interactions.questions : [];
     const questionsTotal = Number(interactions?.questions_total);
     const questionsTruncated = interactions?.questions_truncated;
@@ -398,6 +405,10 @@ export async function projectWorkItemOverview(args = {}, context = {}) {
     // The evidence readers own the current repository connection. Never mix
     // it with an explicitly supplied alternate database during projections.
     if (db === getDb()) {
+      try {
+        const groups = fileContentionGroups({ workItemId: selectedWorkItem.id });
+        if (groups.length) selected.file_contention = groups.map(({ path, ...group }) => ({ ...group, label: laneLabel(path) }));
+      } catch { /* optional queue projection */ }
       try {
         const outcome = readWorkItemOutcome(selectedWorkItem.id);
         if (outcome) selected.outcome = safeOutcomeBrief(outcome);

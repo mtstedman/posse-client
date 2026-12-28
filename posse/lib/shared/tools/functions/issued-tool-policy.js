@@ -197,6 +197,7 @@ function entrySuite(entry, fallback = "") {
 
 function canonicalToolEntry(entry, fallbackSuite = "") {
   const object = plainObject(entry);
+  if (object?.enabled === false) return null;
   const suite = entrySuite(entry, fallbackSuite);
   if (!suite) return null;
   const raw = object
@@ -441,8 +442,13 @@ export function normalizeRemoteIssuedPolicy(value, {
     webResearchHandoffV1: coordinationSource?.web_research_handoff_v1 === true,
     finalReviewV1: coordinationSource?.final_review_v1 === true,
   };
+  // Some responses carry both the string ceiling and resolved metadata.
+  // Disabled entries narrow either form. Discovery flags never authorize.
+  const disabled = new Set((Array.isArray(source.tools) ? source.tools : [])
+    .filter(entry => entry?.enabled === false)
+    .map(entry => canonicalToolEntry({ ...entry, enabled: true })?.canonical));
   const toolSurface = normalizeIssuedToolSurface(
-    Array.isArray(source.tool_surface) ? source.tool_surface : source.tools,
+    Array.isArray(source.tool_surface) ? source.tool_surface.filter(entry => !disabled.has(canonicalToolEntry(entry)?.canonical)) : source.tools,
     {
       policy: toolPolicy,
       role,

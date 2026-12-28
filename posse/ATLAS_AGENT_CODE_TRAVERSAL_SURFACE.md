@@ -129,13 +129,13 @@ Remote roles: `artificer`, `assessor`, `dev`, `planner`, `researcher`.
 | Parallel calls | No |
 | System-prefetch capable | No |
 
-Acknowledge one operator feedback item attached directly to a tool result. The default decision is accepted, so the usual case only needs interaction_id. Choose rejected or deferred with a short reason when the feedback will not be applied now.
+
 
 | Parameter | Type | Requirement | Constraints | Description |
 |---|---|---|---|---|
-| `decision` | `string` | Optional | values "accepted", "rejected", "deferred" | Acknowledgement decision. Defaults to accepted. |
-| `interaction_id` | `integer` | Required |  | The item id in the direct operator-feedback delivery. |
-| `reason` | `string` | Conditional | min length 1; max length 500 | Required for rejected or deferred; optional for accepted. |
+| `decision` | `string` | Optional | values "accepted", "rejected", "deferred" |  |
+| `interaction_id` | `integer` | Required |  |  |
+| `reason` | `string` | Conditional | min length 1; max length 500 |  |
 
 ### `tools.agent_claim`
 

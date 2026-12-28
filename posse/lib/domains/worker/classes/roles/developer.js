@@ -1,3 +1,4 @@
+import { sameFileAssignment } from "../../../planning/functions/same-file-assignment.js";
 import { checkSequenceAllocation } from "../../../verification/functions/sequence-drift.js";
 import { repoSandbox } from "../../../integrations/classes/SandboxClient.js";
 import { renderFailedAttemptRecovery } from "../../functions/helpers/failed-attempt-recovery.js";
@@ -271,7 +272,7 @@ export class DeveloperRole extends BaseRole {
       promptLiteral("WORK ITEM", workItem.title),
       promptLiteral("TASK", job.title),
       "",
-      promptLiteral("INSTRUCTIONS", payload.task_spec || job.title),
+      sameFileAssignment(job, payload) || promptLiteral("INSTRUCTIONS", payload.task_spec || job.title),
       dbOnlyTask
         ? [
           "",
@@ -360,6 +361,7 @@ export class DeveloperRole extends BaseRole {
       deepthink: !!ctx.payload.deepthink,
       skipRolePrompt: !!ctx.packet?.remote_prompt_composed,
       ...(maxTurns ? { maxTurns } : {}),
+      ...(ctx.payload?._plan_same_file_tasks?.length > 1 ? { _sameFileWork: true } : {}),
     };
   }
 

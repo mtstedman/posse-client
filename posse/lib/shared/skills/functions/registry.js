@@ -110,7 +110,7 @@ function buildManifest(skillsDir, dirName) {
   const markdown = fs.readFileSync(filePath, "utf-8");
   const { attrs, body } = parseFrontmatter(markdown);
   const id = normalizeSkillId(attrs.id || dirName);
-  if (!id) return null;
+  if (!id || truthySetting(attrs.harness_only, false)) return null;
   const appliesTo = parseInlineList(attrs.applies_to)
     .map((entry) => String(entry).trim().toLowerCase())
     .filter(Boolean);
@@ -185,6 +185,13 @@ export function loadSkillManifests({ skillsDir = DEFAULT_SKILLS_DIR, force = fal
   }
   registryCache.set(resolvedDir, { signature, manifests });
   return manifests;
+}
+
+// Protocol guidance is selected by the runtime, never by planner input or
+// repository files. Older signed bundles have no runtime skill collection.
+export function runtimeSkill(id) {
+  const bundle = getActivePromptBundle({ required: false });
+  return bundle?.runtime_skills?.find(skill => skill.harness_only && skill.id === id) || null;
 }
 
 export function getSkillById(id, opts = {}) {

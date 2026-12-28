@@ -16,7 +16,7 @@ export function inheritedRequirementDetail(job) {
   try {
     if (!Number.isInteger(job?.id) || !DEV_ROLE_JOB_TYPES.has(job.job_type)) return INHERITED_REQUIREMENT_DETAIL.FULL;
     const builtOn = getDependents(job.id).some((edge) => {
-      if (edge.job_status === "canceled") return false;
+      if (edge.dependency_kind !== "hard" || edge.job_status === "canceled") return false;
       const dependent = getJob(edge.job_id);
       return dependent && dependent.work_item_id === job.work_item_id && DEV_ROLE_JOB_TYPES.has(dependent.job_type);
     });

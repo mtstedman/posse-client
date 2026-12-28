@@ -10,7 +10,8 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { gitExecAsync, gitExecBufferAsync } from "../../git/functions/utils.js";
 import { getDb } from "../../../shared/storage/functions/index.js";
-import { FINAL_REVIEW_CONTRACT_FIELDS, FINAL_REVIEW_MAX_UNRESOLVED_ROUNDS, FINAL_REVIEW_OBSERVATIONS, FINAL_REVIEW_REVIEW_MODES } from "../../../catalog/final-review.js";
+import { reviewContractEntries } from "../../queue/functions/payload.js";
+import { FINAL_REVIEW_MAX_UNRESOLVED_ROUNDS, FINAL_REVIEW_OBSERVATIONS, FINAL_REVIEW_REVIEW_MODES } from "../../../catalog/final-review.js";
 import { finalReviewResultsForAttempt, finalReviewReviewsRemaining } from "./final-review-result.js";
 import { finalReviewScope } from "./final-review-snapshot.js";
 import { finalReviewFindingCorrection } from "./final-review-boundaries.js";
@@ -24,7 +25,7 @@ export function isAuthoritativeFinalReviewPass(job, verdict) {
 }
 
 function reviewContract(payload) {
-  return { ...Object.fromEntries(FINAL_REVIEW_CONTRACT_FIELDS.map((key) => [key, payload?.[key] ?? null])),
+  return { ...Object.fromEntries(reviewContractEntries(payload)),
     unresolved_scope_requests: unresolvedScopeRequests(payload) };
 }
 

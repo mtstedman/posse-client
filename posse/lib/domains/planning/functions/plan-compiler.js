@@ -1,6 +1,7 @@
 import { normalizeRepoCommand, repoCommandApproval } from "./repo-command.js";
 import { readSubRepositoryDevBrief, storeSubRepositoryDevBriefEvidence } from "./sub-repository-dev-brief.js";
-import { PLANNER_EXISTING_JOB_PREFIX } from "../../../catalog/planning.js";
+import { mergedTaskSummary, mergeSameFileTask, recordSameFileDecisions } from "./same-file-work.js";
+import { PLANNER_EXISTING_JOB_PREFIX, SAME_FILE_MODES } from "../../../catalog/planning.js";
 import { retainedExistingJobDependencies, validExistingJobDependency } from "./existing-job-dependencies.js";
 import { captureRequirementContract, compileRequirementContracts, requirementContracts as inheritedContracts } from "./requirement-contract.js";
 import { serializePlanScopeOverlaps } from "./plan-scope-overlap.js";
@@ -283,6 +284,7 @@ function stampPlanCompile(planJob, attemptId, completed, createdJobIds = []) {
     const fields = ["task_mode", "repository", "files_to_modify", "files_to_create", "files_to_delete",
       "create_roots", "output_root", "tests_to_run", "verification_check_ids", "repo_command"];
     return { id: job.id, title: job.title, job_type: job.job_type, model_tier: job.model_tier,
+      ...(task._plan_same_file_tasks ? { _plan_same_file_tasks: mergedTaskSummary(job).tasks } : {}),
       reasoning_effort: job.reasoning_effort, ...Object.fromEntries(fields.filter(key => task[key] != null).map(key => [key, task[key]])) };
   });
   const at = new Date().toISOString();
@@ -415,6 +417,8 @@ function compileJobsFromPlan(worker, planJob, tasks, {
         && planJobPayload.test_command.trim()
         ? planJobPayload.test_command.trim()
         : null;
+      const mergeEnabled = getSetting(SETTING_KEYS.SAME_FILE_WORK, { projectDir: worker.projectDir }) === SAME_FILE_MODES.MERGE;
+      const mergedIds = new Set();
       const jobMap = new Map(); // dependency target by planner task index
       const pendingDependencyLinks = [];
       const duplicateTaskClaims = new Map(); // semantic planner task -> first job created for it
@@ -2469,7 +2473,7 @@ function compileJobsFromPlan(worker, planJob, tasks, {
         }
         if (!hasJobCapacity(t.title, "main_job_spawn")) continue;
 
-        const job = spawnFromRole(plannerRole, "succeeded", finalJobType, {
+        const candidate = {
           work_item_id: planJob.work_item_id,
           title: t.title,
           parent_job_id: planJob.id,
@@ -2483,8 +2487,26 @@ function compileJobsFromPlan(worker, planJob, tasks, {
           planner_risk_score: plannerRiskScore,
           planner_failure_cost_score: plannerVerificationScore,
           skills: taskSkillIds,
-        });
+        };
+        const decisions = [];
+        if (mergeEnabled && finalJobType === "dev" && taskMode === "code") {
+          const merged = mergeSameFileTask({ decisions, candidate, tasks, index: i, jobMap, pendingDependencyLinks,
+            promoteFollowUp, sourceHashRefContext });
+          if (merged != null) {
+            recordSameFileDecisions(decisions, planJob.work_item_id, merged);
+            if (taskDedupeKey) duplicateTaskClaims.set(taskDedupeKey, {
+              task_index: i, job_id: merged, targetJobId: merged, job_type: finalJobType, title: t.title,
+            });
+            mergedIds.add(merged);
+            jobMap.set(i, merged);
+            recordCompiledTaskJob(i, merged);
+            worker.emit(planJob.id, `Merged task ${i} into job #${merged}: ${t.title}`);
+            continue;
+          }
+        }
+        const job = spawnFromRole(plannerRole, "succeeded", finalJobType, candidate);
         allCreatedJobIds.add(job.id);
+        if (decisions.length) recordSameFileDecisions(decisions, planJob.work_item_id, job.id);
         recordCompiledTaskJob(i, job.id);
         // ── Planner-executed db task ──
         // The planner may run a database-only work item itself and report it
@@ -2797,7 +2819,7 @@ function compileJobsFromPlan(worker, planJob, tasks, {
       // Deterministic: only dev/fix/artificer jobs need an assignment; promote
       // is deterministic and unassigned jobs still rotate at execution time.
       if (needsDelegation()) {
-        const delegatableJobs = [...jobMap.values()].map(id => getJob(id)).filter((j) =>
+        const delegatableJobs = (mergedIds.size ? [...new Set(jobMap.values())] : [...jobMap.values()]).map(id => getJob(id)).filter((j) =>
           j && j.status === "queued" && ASSESSABLE_JOB_TYPES.has(j.job_type)
         );
         if (delegatableJobs.length > 0) {
@@ -2892,7 +2914,9 @@ function compileJobsFromPlan(worker, planJob, tasks, {
             verification_eligible: false,
           }];
         });
+        const mergedTasks = createdIds.filter(id => mergedIds.has(id)).map(id => mergedTaskSummary(getJob(id)));
         const approval = planApprovalRequirement({
+          hasMergedTasks: mergedTasks.length > 0,
           hasCriticalRisk: criticalRiskJobIds.length > 0,
           hasOperationalCommands: operationalCommands.length > 0,
         });
@@ -2904,6 +2928,7 @@ function compileJobsFromPlan(worker, planJob, tasks, {
               task_count: createdCount,
               job_count: createdIds.length,
               approval_reason: approval.reason,
+              ...(mergedTasks.length ? { merged_tasks: mergedTasks } : {}),
               critical_risk_job_ids: criticalRiskJobIds,
               operational_commands: operationalCommands,
             });

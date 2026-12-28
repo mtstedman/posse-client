@@ -21,8 +21,7 @@ import {
   FINAL_REVIEW_DIFF_INLINE_MAX_CHARS,
   FINAL_REVIEW_TEST_OUTPUT_MAX_CHARS,
 } from "../../../catalog/final-review.js";
-import { renderChangedFileChecks } from "./final-review-checks.js";
-import { getDb } from "../../../shared/storage/functions/index.js";
+import { developerTestResults, renderChangedFileChecks } from "./final-review-checks.js";
 import { renderRepositoryCanonicalChecks, renderVerificationCheckRun } from "../../worker/functions/helpers/test-receipt-evidence.js";
 
 const SCOPE_FIELDS = Object.freeze(["files_to_modify", "files_to_create", "files_to_delete"]);
@@ -244,22 +243,18 @@ function renderDeferredChecks(testRun) {
 
 // Tests the developer asked the harness to run that did not run, from the tool
 // record. A later run of the same file replaces an earlier refusal.
-function renderUnrunDeveloperTests(job) {
-  if (!job?.id) return null;
-  let rows = [];
-  try {
-    rows = getDb().prepare("SELECT detail_json FROM job_observations WHERE job_id = ? AND observation_type = 'tool.run_unit_test' ORDER BY id").all(Number(job.id));
-  } catch { return null; }
+function renderUnrunDeveloperTests(job, attemptId, agentCallId) {
   const latest = new Map();
-  for (const row of rows) {
-    let result = null;
-    try { result = JSON.parse(row.detail_json || "{}").unit_test_result; } catch { /* unreadable record */ }
-    if (result?.path) latest.set(String(result.path), result);
+  for (const result of developerTestResults(job, attemptId, agentCallId)) {
+    const file = path.posix.normalize(String(result.path).trim().replace(/\\/g, "/"));
+    latest.set(file, result);
   }
-  const unrun = [...latest.values()].filter((result) => result.outcome === "unavailable").slice(0, 12);
+  const unrun = [...latest.values()].filter((result) => result.outcome === "unavailable");
   if (!unrun.length) return null;
   return ["TESTS THE DEVELOPER REQUESTED THAT DID NOT RUN (harness record; not task requirements):",
-    ...unrun.map((result) => `- ${result.path}: ${result.reason || "unavailable"}`)].join("\n");
+    ...unrun.slice(0, 12).map((result) => `- ${JSON.stringify(result.path).slice(1, -1)}: ${result.reason || "unavailable"}`),
+    ...(unrun.length > 12 ? [`… and ${unrun.length - 12} more unavailable tests.`] : []),
+  ].join("\n");
 }
 
 function renderReviewTests(run) {
@@ -317,7 +312,7 @@ function list(label, values) {
  * The reviewer's local evidence block: contract, test result, change. Appended
  * after the remotely composed reviewer prompt, never sent to the remote.
  */
-export function renderFinalReviewEvidence({ job, workItem, payload = {}, change, testRun, changedTestRun = null, checks = null }) {
+export function renderFinalReviewEvidence({ job, attemptId = null, agentCallId = null, workItem, payload = {}, change, testRun, changedTestRun = null, checks = null }) {
   const diff = String(change?.diff || "");
   const inline = diff.length <= FINAL_REVIEW_DIFF_INLINE_MAX_CHARS
     ? diff
@@ -344,7 +339,7 @@ export function renderFinalReviewEvidence({ job, workItem, payload = {}, change,
       ? `Task specification:\n${payload.root_task_spec || payload.original_task_spec || payload.task_spec || payload.instructions}` : null,
     payload.fix_instructions ? `Required repair (the original contract still applies):\n${payload.fix_instructions}` : null,
     list("Success criteria", payload.success_criteria),
-    renderUnrunDeveloperTests(job),
+    renderUnrunDeveloperTests(job, attemptId, agentCallId),
     list("Declared scope", [...SCOPE_FIELDS.flatMap((field) => payload[field] || []), ...(payload.create_roots || []).map((root) => `${root}/**`)]),
     "",
     renderTestRun(testRun),
@@ -406,13 +401,14 @@ export function finalReviewInstructions({ reportAndWait = true } = {}) {
  * test result and only what changed since its report, never the whole change
  * again.
  */
-export function renderFinalReviewRevision({ revision, testRun, delta, changedTestRun = null, checks = null }) {
+export function renderFinalReviewRevision({ job = null, attemptId = null, agentCallId = null, revision, testRun, delta, changedTestRun = null, checks = null }) {
   const changed = Array.isArray(delta?.changed) ? delta.changed : [];
   const diff = String(delta?.diff || "");
   const inline = diff.length <= FINAL_REVIEW_DELTA_INLINE_MAX_CHARS ? diff : diff.slice(0, FINAL_REVIEW_DELTA_INLINE_MAX_CHARS);
   return [
     `═══ FINAL REVIEW: REVISION ${revision} ═══`,
     "The developer revised the change after your report.",
+    renderUnrunDeveloperTests(job, attemptId, agentCallId),
     renderTestRun(testRun),
     renderReviewTests(changedTestRun),
     renderChangedFileChecks(checks),

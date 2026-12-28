@@ -1007,6 +1007,50 @@ batch; web findings, reports, and nominated source snapshots have durable refs.
 The planner reconciles findings and carries supporting refs into its plan.
 There is no separate automatic synthesis pass across batches.
 
+## Same-file work
+
+The `same_file_work` setting defaults to `off`. To inspect contention, run
+`posse admin settings set same_file_work observe`. The local TUI and Bossy
+show exact file matches, job and work item IDs, lock ownership and waits.
+Bossy shows the basename and an opaque lane ID. Each file has its own group,
+so a writer on two paths cannot join the two groups. The display is limited
+to 12 groups, eight members per group and four waits per member.
+
+Use `posse admin settings set same_file_work merge` to also combine compatible
+developer tasks during plan compilation. Only tasks from one plan are eligible.
+A separately specified one-file edit may join a task that includes that file.
+The compiler never extracts requirements from a mixed task. Prerequisites,
+write operations, policy, scope and evidence must remain compatible. Partial
+overlap, an intervening writer or extra contention keeps the ordinary jobs.
+Each decision is recorded as `plan.same_file_decision`.
+
+An operator must review the combined shape with `posse plan review <wi-id>`
+and approve or reject it with `posse plan approve <wi-id>` or
+`posse plan reject <wi-id>`. Changes to the pending assignment invalidate
+approval. The developer receives ordered JSON tasks and retains their
+requirements, criteria and tests. All tasks in that job share one review,
+retry and cancellation boundary. Jobs from different work items keep their
+own scheduling, locks and reviews. No work is reassigned mid-call.
+
+Initial limits are three tasks, four files, 3,900 characters of instructions
+and criteria, 24 test paths and 24 check IDs. A merged developer requests at
+most 11 turns. Exact live usage above 65,000 input tokens in a single request
+or 11 requests stops the call when reported. Providers that report usage late
+can exceed these limits before the worker observes them. Switching back to
+`off` affects future compilations and hides the view.
+
+## Runtime skills
+
+Remote ships harness-only skills separately from planner choices. The first
+live operator delivery per agent call includes the feedback skill and the
+issued tool's current JSON schema. Subsequent deliveries carry just the
+feedback envelope. Startup guidance does not consume that first delivery.
+Only the harness can select a runtime skill. The skill cannot enable a tool
+or widen the signed grant. Static MCP lists retain the callable name and a
+generic object declaration for hidden tools. The gateway validates arguments
+against the full local schema. The same-file assignment uses its own skill
+and has no feedback acknowledgment.
+
 ## Indexed tests and generated files
 
 The native test worker warms Git-visible tests in a detached checkout at boot.

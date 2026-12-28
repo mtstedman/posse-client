@@ -1,3 +1,4 @@
+import { SAME_FILE_LIMITS } from "../../../catalog/planning.js";
 import { PROVIDER_TURN_OVERAGE_OBSERVATION_TYPE } from "../../../catalog/observation.js";
 import { AGENT_COORDINATION_MODE_VALUES } from "../../../catalog/setting-policy.js";
 import { reserveBudget, attachBudgetCall, settleBudget, isBudgetPaused, budgetPauseError } from "../../queue/functions/admission-budget.js";
@@ -1034,6 +1035,7 @@ export class TrackedProviderClient {
     // writes; local synchronous tools cannot fetch a fresh grant per call.
     assertTeamManagedProvider(providerName);
     delete effectiveCapabilityOpts._attachedSourceEvidence;
+    delete effectiveCapabilityOpts._sameFileWork;
     // Resolve the account-backed lockdown once, before minting/attaching the
     // Agent gate, and pass that same boolean to the Provider. Previously only
     // the Codex adapter resolved the setting, after the MCP attachment had
@@ -1192,6 +1194,16 @@ export class TrackedProviderClient {
     const terminalAbortController = new AbortController();
     const providerAbortSignal = combinedAbortSignal(abortSignal, terminalAbortController?.signal);
     let terminalHandoffStop = null;
+    // Some transports only report max-turn overruns at close. Stop on
+    // measured growth as soon as the provider publishes exact live usage.
+    let sizeStop = null;
+    const checkMergedSize = (tokens, ordinal, precision) => {
+      if (!opts._sameFileWork || providerAbortSignal.aborted || terminalHandoffStop
+        || !["exact", "recovered_exact"].includes(precision)) return;
+      if (!(tokens > SAME_FILE_LIMITS.contextTokens || ordinal > SAME_FILE_LIMITS.turns)) return;
+      sizeStop = new Error(`Same-file work size limit exceeded (request ${ordinal}, context ${tokens} tokens)`);
+      terminalAbortController.abort(sizeStop);
+    };
     let terminalProviderError = null;
     let terminalAbortIssuedAt = null;
     let providerReturnedAt = null;
@@ -1257,8 +1269,11 @@ export class TrackedProviderClient {
           provider: segment?.provider || providerName,
           modelName: segment?.modelName || modelName,
         });
-        notePeakRequestContext(persisted?.request_context_input_tokens
-          ?? segment?.requestContextInputTokens ?? segment?.request_context_input_tokens);
+        const tokens = persisted?.request_context_input_tokens
+          ?? segment?.requestContextInputTokens ?? segment?.request_context_input_tokens;
+        notePeakRequestContext(tokens);
+        checkMergedSize(tokens, persisted?.request_ordinal ?? segment?.requestOrdinal ?? segment?.request_ordinal,
+          persisted?.precision ?? segment?.precision);
         const attemptId = observationContext?.attempt_id ?? opts.attemptId ?? null;
         if (attemptId != null && persisted?.request_ordinal != null) {
           this.deps.publishContextBudgetCheckpoint({
@@ -1282,6 +1297,7 @@ export class TrackedProviderClient {
         const requestContextInputTokens = nonNegativeTokenCount(
           progress?.requestContextInputTokens ?? progress?.request_context_input_tokens,
         );
+        checkMergedSize(requestContextInputTokens, sequenceId, precision);
         if (
           !["exact", "recovered_exact"].includes(precision)
           || sequenceId == null
@@ -1792,6 +1808,11 @@ export class TrackedProviderClient {
         );
       } catch (error) {
         providerReturnedAt = Date.now();
+        if (sizeStop && !terminalHandoffStop && !abortSignal?.aborted) {
+          sizeStop.stats = error?.stats || {};
+          sizeStop.output = error?.output || "";
+          throw sizeStop;
+        }
         if (
           !terminalHandoffStop
           || abortSignal?.aborted
@@ -1845,6 +1866,11 @@ export class TrackedProviderClient {
         error.stats = providerResult?.stats || {};
         error.output = providerResult?.output || "";
         throw error;
+      }
+      if (sizeStop && !terminalHandoffStop) {
+        sizeStop.stats = providerResult?.stats || {};
+        sizeStop.output = providerResult?.output || "";
+        throw sizeStop;
       }
       const providerOutput = typeof providerResult?.output === "string" ? providerResult.output : "";
       const stats = {

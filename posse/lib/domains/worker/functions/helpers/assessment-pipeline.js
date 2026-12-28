@@ -1,5 +1,5 @@
 import { buildFollowUpEvidence } from "../../../planning/functions/follow-up-context.js";
-import { renderRequirementContracts, withoutRepeatedRequirementContracts } from "../../../planning/functions/requirement-contract.js";
+import { INHERITED_REQUIREMENT_DETAIL, renderRequirementContracts, withoutRepeatedRequirementContracts } from "../../../planning/functions/requirement-contract.js";
 import { requirementRenderOptions } from "../../../planning/functions/requirement-inheritance.js";
 import { resolveAssessmentExecution, nextAssessmentTier } from "../../../settings/functions/assessment-execution.js";
 import { handleAssessmentInterruption } from "./assessment-interruption.js";
@@ -639,17 +639,18 @@ function stripInternalAssessmentPolicyPayload(payload = {}) {
   delete stripped._execution_policy;
   delete stripped._blocked_file_requirements;
   delete stripped._requirement_contracts;
+  delete stripped._own_requirement_digests;
   delete stripped._assess_review_correction;
   return stripped;
 }
 
-function _buildAssessmentBoundaryBlock(job) {
+function _buildAssessmentBoundaryBlock(job, includeObjective) {
   const taskBoundary = buildAssessmentTaskBoundary(job);
   return [
     `ASSESSMENT BOUNDARY:`,
     `Judge this job against the assigned TASK SPECIFICATION and its success criteria.`,
     `Protected files remain inaccessible. For versioned original requirement evidence, distinguish unresolved behavior from prohibited file access. Legacy tasks without that evidence retain their filtered assessment criteria. The exact .env.example source template is allowed under normal file scope.`,
-    `Use the original work-item objective to interpret and constrain the assigned task, but do not require this job to complete work assigned to other planned tasks.`,
+    includeObjective ? `Use the original work-item objective to interpret and constrain the assigned task, but do not require this job to complete work assigned to other planned tasks.` : null,
     `Do not fail, block, or lower confidence because pending sibling or downstream jobs have not completed.`,
     `Only spawn a fix for a defect in the assigned task; missing work owned by other planned tasks is not this job's fix scope.`,
     taskBoundary ? renderAssessmentTaskBoundary(taskBoundary) : null,
@@ -658,7 +659,7 @@ function _buildAssessmentBoundaryBlock(job) {
 
 function _buildRemoteAssessmentInstructions({
   job,
-  workItem,
+  assessmentScope,
   taskSpec = "",
   workflowModeBlock = "",
   verificationCapabilityBlock = "",
@@ -677,11 +678,7 @@ function _buildRemoteAssessmentInstructions({
     atlasBlock || null,
     historicalFinalReview || null,
     priorAssessmentFindings ? `PRIOR ASSESSMENT FINDINGS (build on these; do not re-request the same evidence unless necessary):\n${priorAssessmentFindings}` : null,
-    _buildAssessmentBoundaryBlock(job),
-    ``,
-    `ORIGINAL WORK ITEM OBJECTIVE:`,
-    promptLiteral("TITLE", workItem?.title || ""),
-    promptLiteral("DESCRIPTION", workItem?.description || "(none)"),
+    assessmentScope,
     ``,
     `TASK SPECIFICATION:`,
     taskSpec || `Title: ${job?.title || ""}`,
@@ -1127,13 +1124,22 @@ export async function assessResult(job, output, { silent = false, autoApprove = 
   });
   // Keep orchestration feedback visible even when a custom composer replaces
   // the ordinary task prose. It grants no tools or additional file scope.
+  const requirementOptions = requirementRenderOptions(job);
+  const includeObjective = requirementOptions.inherited === INHERITED_REQUIREMENT_DETAIL.FULL;
+  const boundary = _buildAssessmentBoundaryBlock(job, includeObjective);
+  const assessmentScope = [
+    boundary,
+    includeObjective ? "ORIGINAL WORK ITEM OBJECTIVE:" : "WORK ITEM (sibling tasks own the remaining requirements):",
+    promptLiteral("TITLE", workItem?.title || ""),
+    includeObjective ? promptLiteral("DESCRIPTION", workItem?.description || "(none)") : null,
+  ].filter(Boolean).join("\n");
   const localReviewCorrection = reviewCorrection ? [
     priorAssessmentFindings,
     promptLiteral("ASSIGNED TASK FOR THIS CORRECTION", taskSpec),
     promptLiteral("ASSIGNED SUCCESS CRITERIA", JSON.stringify(visibleJobPayload.success_criteria || [])),
-    _buildAssessmentBoundaryBlock(job),
+    boundary,
   ].join("\n\n") : "";
-  const localAssessmentEvidence = [buildFollowUpEvidence(workItem), renderRequirementContracts(parsedJobPayload, requirementRenderOptions(job)), localAssessmentEvidencePacket.text, localReviewCorrection].filter(Boolean).join("\n\n");
+  const localAssessmentEvidence = [buildFollowUpEvidence(workItem), renderRequirementContracts(parsedJobPayload, requirementOptions), localAssessmentEvidencePacket.text, localReviewCorrection].filter(Boolean).join("\n\n");
   const prompt = [
     `Assess this completed task. Check the actual files, not just the dev's claims.`,
     `Use the deterministic scope and test receipts plus the attached primary change view and any labeled read-only upstream contract diffs. If that bounded evidence cannot resolve a material criterion, use an issued read tool rather than requesting repository contents from the human.`,
@@ -1144,11 +1150,7 @@ export async function assessResult(job, output, { silent = false, autoApprove = 
     atlasBlock || null,
     historicalFinalReview || null,
     priorAssessmentFindings ? `PRIOR ASSESSMENT FINDINGS (build on these; do not re-request the same evidence unless necessary):\n${priorAssessmentFindings}` : null,
-    _buildAssessmentBoundaryBlock(job),
-    ``,
-    `ORIGINAL WORK ITEM OBJECTIVE:`,
-    promptLiteral("TITLE", workItem?.title || ""),
-    promptLiteral("DESCRIPTION", workItem?.description || "(none)"),
+    assessmentScope,
     ``,
     `TASK SPECIFICATION:`,
     taskSpec || `Title: ${job.title}`,
@@ -1166,7 +1168,7 @@ export async function assessResult(job, output, { silent = false, autoApprove = 
 
   const remoteAssessmentInstructions = _buildRemoteAssessmentInstructions({
     job,
-    workItem,
+    assessmentScope,
     taskSpec,
     workflowModeBlock,
     verificationCapabilityBlock,
@@ -1193,7 +1195,7 @@ export async function assessResult(job, output, { silent = false, autoApprove = 
     );
     composedAssessorProvider = String(providerName || "").trim().toLowerCase();
     if (!assessorPacket.remote_prompt_composed) return composedPrompt;
-    const appendedEvidence = withoutRepeatedRequirementContracts(composedPrompt, localAssessmentEvidence, parsedJobPayload, requirementRenderOptions(job));
+    const appendedEvidence = withoutRepeatedRequirementContracts(composedPrompt, localAssessmentEvidence, parsedJobPayload, requirementOptions);
     recordAppendedPromptAccounting({
       workItemId: job?.work_item_id ?? null, jobId: job?.id ?? null, role: "assessor", provider: composedAssessorProvider,
       composed: composedPrompt, parts: { local_assessment_evidence: appendedEvidence },

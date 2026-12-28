@@ -124,6 +124,7 @@ function renderClaudeExactToolNameGuidance(contract = {}, toolRenderer) {
   const bySuite = { tools: [], atlas: [] };
   for (const tool of Array.isArray(contract?.tools) ? contract.tools : []) {
     const canonical = canonicalToolName(tool);
+    if (canonical === TOOL_REFS.tools.ackOperatorFeedback.canonicalName) continue;
     const suite = String(tool?.suite || "").trim() === "atlas" || String(tool?.access || "").trim() === "atlas"
       ? "atlas"
       : "tools";

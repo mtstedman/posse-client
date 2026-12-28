@@ -112,7 +112,7 @@ function formatGuidanceRows(rows) {
 
   return [
     "OPERATOR GUIDANCE (available at startup; apply before continuing):",
-    "These startup items are already recorded as delivered. Mid-run feedback is attached directly to a later tool result and must be acknowledged there.",
+    "These startup items are already recorded as delivered.",
     ...lines,
     "",
   ].join("\n");
@@ -586,7 +586,7 @@ export function applyActiveAgentInteractionsForAttempt({
   const db = getDb();
   const nowIso = now();
 
-  if (!attemptId) {
+  if (!attemptId && !first_delivery_only) {
     const candidates = selectPendingOperatorFeedback(db, { job_id: jobId, nowIso, limit, agent_call_id: agentCallId });
     if (candidates.length > 0) {
       const update = db.prepare(`
@@ -616,12 +616,18 @@ export function applyActiveAgentInteractionsForAttempt({
       // items when more than one result-sized batch is pending.
       limit: first_delivery_only ? 100 : limit,
     });
+    let includeGuide = false;
     if (first_delivery_only) {
-      const alreadyDelivered = new Set(db.prepare(`
-        SELECT interaction_id
-        FROM agent_interaction_applications
-        WHERE attempt_id = ?
-      `).all(attemptId).map((row) => Number(row.interaction_id)));
+      if (!candidates.length) return [];
+      // Both the owner and the MCP process can win the first live delivery.
+      // Claim the guide in the same transaction as the item, per agent call.
+      // Startup guidance and recovery reads must not consume it.
+      const applications = db.prepare(`
+        SELECT interaction_id, agent_call_id, json_extract(metadata_json, '$.feedback_guide') AS guide
+        FROM agent_interaction_applications WHERE job_id = ? AND attempt_id IS ?
+      `).all(jobId, attemptId);
+      includeGuide = !applications.some(row => row.agent_call_id === agentCallId && row.guide);
+      const alreadyDelivered = new Set(applications.map(row => Number(row.interaction_id)));
       const safeLimit = Math.min(100, Math.max(1, Number.parseInt(String(limit), 10) || 20));
       candidates = candidates
         .filter((row) => !alreadyDelivered.has(row.id))
@@ -629,8 +635,8 @@ export function applyActiveAgentInteractionsForAttempt({
     }
     const insert = db.prepare(`
       INSERT OR IGNORE INTO agent_interaction_applications (
-        interaction_id, work_item_id, job_id, attempt_id, agent_call_id, applied_at, result
-      ) VALUES (?, ?, ?, ?, ?, ?, 'included')
+        interaction_id, work_item_id, job_id, attempt_id, agent_call_id, applied_at, result, metadata_json
+      ) VALUES (?, ?, ?, ?, ?, ?, 'included', ?)
     `);
     const update = db.prepare(`
       UPDATE agent_interactions
@@ -648,9 +654,14 @@ export function applyActiveAgentInteractionsForAttempt({
       // stays recoverable until it is acknowledged. Direct delivery filters
       // this audit state separately so normal tool results get one copy while
       // the internal recovery getter can still re-read an unacked item.
-      const info = insert.run(row.id, row.work_item_id, row.job_id, attemptId, agentCallId, nowIso);
+      const info = insert.run(row.id, row.work_item_id, row.job_id, attemptId, agentCallId, nowIso,
+        includeGuide ? JSON.stringify({ feedback_guide: true }) : null);
       update.run(nowIso, nowIso, nowIso, row.id);
       updateMetadata.run(retrievedMetadataJson(row, nowIso, tool_name), row.id);
+      if (includeGuide && info.changes > 0) {
+        row.include_feedback_guide = true;
+        includeGuide = false;
+      }
       rows.push({ row, firstDelivery: info.changes > 0 });
     }
     return rows;
@@ -664,7 +675,7 @@ export function applyActiveAgentInteractionsForAttempt({
       attempt_id: attemptId,
       event_type: applicationEventType(row.kind),
       actor_type: EVENT_ACTORS.WORKER,
-      message: `Delivered ${interactionLabel(row)} #${row.id} to attempt #${attemptId}`,
+      message: `Delivered ${interactionLabel(row)} #${row.id} to ${attemptId ? "attempt #" + attemptId : "job #" + jobId}`,
       event_json: {
         interaction_id: row.id,
         kind: row.kind,
@@ -851,17 +862,19 @@ export function takeOperatorFeedbackDeliveryForToolResult({
   const jobId = normalizePositiveInt(job_id);
   if (!jobId) return null;
   const attemptId = normalizePositiveInt(attempt_id);
-  const feedback = applyActiveAgentInteractionsForAttempt({
+  const delivered = applyActiveAgentInteractionsForAttempt({
     job_id: jobId,
     attempt_id: attemptId,
     agent_call_id,
     limit,
     first_delivery_only: true,
     tool_name,
-  }).map(feedbackToolPayload);
-  if (feedback.length === 0) return null;
+  });
+  if (!delivered.length) return null;
+  const feedback = delivered.map(feedbackToolPayload);
   return {
     protocol: OPERATOR_FEEDBACK_DELIVERY_PROTOCOL,
+    include_guide: delivered.some(row => row.include_feedback_guide),
     delivery_id: `job:${jobId}/attempt:${attemptId || 0}/items:${feedback.map((item) => item.id).join(",")}`,
     acknowledgement_required: true,
     default_ack_decision: "accepted",

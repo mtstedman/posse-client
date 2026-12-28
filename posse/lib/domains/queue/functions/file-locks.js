@@ -171,7 +171,7 @@ export async function getJobWriteScopeAsync(job = {}) {
 // Cross-WI handoff checks ask which paths this job may still touch, not which
 // WI-local lease barrier it currently projects. Keep unknown payload scope
 // conservative while avoiding a synthetic '*' veto for every declared path.
-function getJobPathTouchScope(job = {}) {
+export function getJobPathTouchScope(job = {}) {
   const scope = normalizeScopeFromPayload(parseJobPayload(job));
   if (jobNeedsWriteLocks(job) && !hasWriteScope(scope)) {
     return { files: [], roots: ["*"], unknown: true };

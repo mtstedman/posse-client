@@ -140,10 +140,5 @@ export function renderProviderPromptContracts(prompt, contract = {}) {
       const reference = toolReference(suite, action);
       return lookup(reference) || "";
     });
-  const acknowledgement = renderer.tryRender(TOOL_REFS.tools.ackOperatorFeedback);
-  if (!acknowledgement || String(prompt || "").includes(ATLAS_READ_GUIDANCE_TOKEN)
-    || selected.includes("{{tool:tools.ack_operator_feedback}}")
-    || renderedPrompt.includes(acknowledgement)) return renderedPrompt;
-  return [renderedPrompt.trim(), `Operator feedback acknowledgement tool: ${acknowledgement}. Acknowledge pending operator feedback before continuing.`]
-    .filter(Boolean).join("\n\n");
+  return renderedPrompt;
 }

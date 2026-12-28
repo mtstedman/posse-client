@@ -1,12 +1,11 @@
 import { createHash } from "node:crypto";
 import { REVIEWED_COMPLETION_KEY, REVIEWED_HANDOFF_VERSION, REVIEWED_HANDOFF_TRANSITIONS, REVIEWED_SOURCE_MERGE_KEY } from "../../../catalog/reviewed-handoffs.js";
-import { parseJobPayload } from "./payload.js";
-import { FINAL_REVIEW_CONTRACT_FIELDS } from "../../../catalog/final-review.js";
+import { parseJobPayload, reviewContractEntries } from "./payload.js";
 import { DEV_ROLE_JOB_TYPES } from "../../../catalog/job.js";
 
 export function reviewedAuthorityFingerprint(payload) {
   return createHash("sha256").update(JSON.stringify([
-    FINAL_REVIEW_CONTRACT_FIELDS.map((key) => [key, payload?.[key] ?? null]),
+    reviewContractEntries(payload),
     payload?.dev_brief?.key_files ?? [],
   ])).digest("hex");
 }

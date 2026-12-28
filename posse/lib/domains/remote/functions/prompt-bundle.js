@@ -73,13 +73,18 @@ function normalizeRules(value) {
   return out;
 }
 
-function normalizeSkills(value) {
+function normalizeSkills(value, harnessOnly = false) {
   if (!Array.isArray(value)) return [];
   const skills = [];
   for (const entry of value) {
     const id = normalizeKey(entry?.id);
-    if (!id) continue;
+    if (!id || (entry?.harness_only === true) !== harnessOnly) continue;
     skills.push({
+      ...(harnessOnly ? {
+        harness_only: true,
+        tools: (Array.isArray(entry.tools) ? entry.tools : []).filter(tool => tool?.enabled === true && tool.name)
+          .map(tool => ({ name: String(tool.name), show_in_catalog: tool.show_in_catalog !== false })),
+      } : {}),
       id,
       name: String(entry?.name || id).trim(),
       description: String(entry?.description || "").trim(),
@@ -114,6 +119,7 @@ function normalizePromptBundle(raw) {
     // Contracts and role_contracts are compiled into the system prompt by the
     // remote prompt compiler, not assembled locally, so they are optional in the
     // bundle. They are still normalized when present for wire/back-compat.
+    runtime_skills: normalizeSkills(raw?.runtime_skills, true),
     contracts: raw?.contracts ? normalizeTextMap(raw.contracts, "contracts") : new Map(),
     // Additive in schema v1 so older test fixtures and cached bundles still
     // normalize; readiness rejects a production bundle until required rules

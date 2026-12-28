@@ -1,5 +1,6 @@
 // @ts-check
 
+import { TOOL_REFS } from "../../../../catalog/tool-references.js";
 import { expandSchemaBranches } from "../../../../shared/tools/functions/schema-summary.js";
 
 export const LOCAL_PLANNER_TOOL_TURN_LIMIT = 4;
@@ -64,14 +65,14 @@ export function buildLocalPlannerToolInstructions(
 ) {
   const definitions = tools
     .map(protocolToolDefinition)
-    .filter((tool) => tool.name);
+    .filter((tool) => tool.name && tool.name !== TOOL_REFS.tools.ackOperatorFeedback.canonicalName);
   if (definitions.length === 0) return "";
   const availableNames = new Set(definitions.map((tool) => tool.name));
   const requiredFinalToolName = String(requiredFinalTool || "").trim();
 
   return [
     title || (allowFileWrites ? "LOCAL SCOPED FILE TOOL PROTOCOL" : "LOCAL READ-ONLY TOOL PROTOCOL"),
-    "Use only the tools listed below.",
+    "Use only tools listed here or by an issued runtime skill.",
     "To call a tool, return exactly one JSON object and no explanatory text:",
     '{"name":"tool_name","arguments":{}}',
     "Match the listed parameters. Use valid JSON strings; escape quotes and backslashes. No Markdown.",

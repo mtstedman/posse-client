@@ -1,11 +1,16 @@
 import { TERMINAL_JOB_STATUSES, DEV_ROLE_JOB_TYPES } from "../../../catalog/job.js";
 import { UNIT_TEST_SCOPE_REFUSALS } from "../../../catalog/unit-test-runner.js";
-import { execFileSync } from "child_process";
+import { gitExec } from "../../git/functions/utils.js";
+import fs from "node:fs";
+import path from "node:path";
+import { normPath } from "../../../shared/scope/functions/path.js";
 import { getDb } from "../../../shared/storage/functions/index.js";
 import { isTestCollateralPath } from "../../../shared/policies/functions/scope-auto-approval.js";
 
 const paths = (values) => (Array.isArray(values) ? values : [])
-  .filter((value) => typeof value === "string").map((value) => value.replace(/\\/g, "/").replace(/^\.\//, ""));
+  .filter((value) => typeof value === "string" && value.trim()).map(normPath);
+const createRoots = payload => paths(payload.create_roots).map(root => root.replace(/\/+$/, "")).filter(Boolean);
+const underRoot = (file, root) => file === root || file.startsWith(root + "/");
 
 export function jobTestPaths(payload = {}) {
   return [...new Set([...paths(payload.tests_to_run),
@@ -17,13 +22,23 @@ export function unfinishedTestOwners(job, payload = {}) {
   if (!job?.work_item_id) return new Map();
   const root = Number(payload.root_job_id || payload.original_job_id || job.id);
   const owners = new Map();
+  const roots = new Map();
   for (const sibling of getDb().prepare("SELECT id, status, payload_json FROM jobs WHERE work_item_id = ? AND job_type IN ('dev', 'fix')").all(job.work_item_id)) {
     if (sibling.id === Number(job.id) || TERMINAL_JOB_STATUSES.includes(sibling.status)) continue;
     const data = JSON.parse(sibling.payload_json || "{}");
     if (Number(data.root_job_id || data.original_job_id || sibling.id) === root) continue;
-    for (const file of [...paths(data.files_to_modify), ...paths(data.files_to_create)].filter(isTestCollateralPath)) owners.set(file, sibling.id);
+    // Discovery can recognize tests outside conventional test directories.
+    // Reserve every pending write and deletion for lookups of candidate tests.
+    for (const file of [...paths(data.files_to_modify), ...paths(data.files_to_create), ...paths(data.files_to_delete)]) owners.set(file, sibling.id);
+    for (const root of createRoots(data)) roots.set(root, sibling.id);
   }
-  return owners;
+  const get = requested => {
+    const file = normPath(requested);
+    if (owners.has(file)) return owners.get(file);
+    for (const [root, id] of roots) if (underRoot(file, root)) return id;
+    return undefined;
+  };
+  return { get, has: file => get(file) !== undefined };
 }
 
 // Project only the developer handoff. Assessment and integration retain
@@ -55,11 +70,17 @@ export function hasUnfinishedSiblingDevJobs(job, payload = {}) {
     });
 }
 
-// Whether the file has edits in the shared worktree that no commit holds yet.
-function hasUncommittedEdits(cwd, file) {
+// Verify the actual content even when assume-unchanged or skip-worktree
+// hides edits from status. Resolve both objects relative to the project cwd.
+function isCleanTest(cwd, file) {
+  if (!cwd || !file || path.isAbsolute(file) || file === ".." || file.startsWith("../")) return false;
   try {
-    return execFileSync("git", ["status", "--porcelain", "--untracked-files=all", "--", file],
-      { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 }).trim().length > 0;
+    const target = path.resolve(fs.realpathSync(cwd), file);
+    if (fs.realpathSync(target) !== target || !fs.statSync(target).isFile()) return false;
+    const options = { timeoutMs: 5000 };
+    const [head, staged] = String(gitExec(["rev-parse", "HEAD:./" + file, ":./" + file], cwd, options)).trim().split(/\r?\n/);
+    if (!head || head !== staged) return false;
+    return String(gitExec(["hash-object", "--path=" + file, "--", file], cwd, options)).trim() === head;
   } catch { return false; }
 }
 
@@ -67,8 +88,7 @@ function hasUncommittedEdits(cwd, file) {
 // approved scope additions, and anything under its create roots.
 function inOwnScope(payload, file) {
   if ([...paths(payload.tests_to_run), ...paths(payload.files_to_modify), ...paths(payload.files_to_create)].includes(file)) return true;
-  return paths(payload.create_roots).map((root) => root.replace(/\/+$/, ""))
-    .some((root) => root && (file === root || file.startsWith(root + "/")));
+  return createRoots(payload).some(root => underRoot(file, root));
 }
 
 // A developer may run any committed test in the repository, and any test in
@@ -86,9 +106,9 @@ export function jobTestPermission(jobId, requestedPath, { cwd = null } = {}) {
     allowed: false, code: UNIT_TEST_SCOPE_REFUSALS.PENDING_SIBLING_WRITE,
     reason: `Test is still being written by job #${owner}.`,
   };
-  if (cwd && file && !inOwnScope(payload, file) && hasUncommittedEdits(cwd, file)) return {
+  if (!file || (!inOwnScope(payload, file) && !isCleanTest(cwd, file))) return {
     allowed: false, code: UNIT_TEST_SCOPE_REFUSALS.UNCOMMITTED_OUTSIDE_SCOPE,
-    reason: "Test has uncommitted edits that are not this job's; run it once they are committed.",
+    reason: "Could not verify this test outside the job's scope as clean and committed.",
   };
   return { allowed: true };
 }

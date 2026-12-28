@@ -2585,27 +2585,23 @@ export const TOOL_GET_OPERATOR_FEEDBACK = {
 export const TOOL_ACK_OPERATOR_FEEDBACK = {
   type: "function",
   name: "ack_operator_feedback",
-  description:
-    "Acknowledge one operator feedback item attached directly to a tool result. " +
-    "The default decision is accepted, so the usual case only needs interaction_id. " +
-    "Choose rejected or deferred with a short reason when the feedback will not be applied now.",
+  // Keep the callable schema for static provider inventories. The first
+  // live feedback skill supplies all model-facing usage guidance.
+  description: "",
   parameters: {
     type: "object",
     properties: {
       interaction_id: {
         type: "integer",
-        description: "The item id in the direct operator-feedback delivery.",
       },
       decision: {
         type: "string",
         enum: ["accepted", "rejected", "deferred"],
-        description: "Acknowledgement decision. Defaults to accepted.",
       },
       reason: {
         type: "string",
         minLength: 1,
         maxLength: 500,
-        description: "Required for rejected or deferred; optional for accepted.",
       },
     },
     required: ["interaction_id"],
