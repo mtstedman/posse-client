@@ -2280,7 +2280,33 @@ export function normalizePlannerAgentHandoffArgs(args, { role = "" } = {}) {
   const candidate = plainObject(args);
   if (normalizedRole !== "planner" || !candidate || !Object.hasOwn(candidate, "tasks")) return args;
 
-  const source = exactKeys(candidate, ["shared_contracts", "tasks"], "agent_handoff");
+  // Unknown keys normally soften. A stale partial submission must never
+  // silently replace a complete plan with only the changed tasks.
+  if (Object.hasOwn(candidate, "retry_plan")) fail("AGENT_HANDOFF_SCHEMA_INVALID", "Submit the complete plan without a retry token.");
+  const source = exactKeys(candidate, ["shared_contracts", "common_constraints", "common_claims", "tasks"], "agent_handoff");
+  const common = source.common_constraints;
+  if (common !== undefined) {
+    if (!Array.isArray(common) || !common.length) {
+      fail("AGENT_HANDOFF_SCHEMA_INVALID", "common_constraints must be a non-empty array");
+    }
+    const { maxCommonConstraints, maxCommonConstraintChars } = AGENT_HANDOFF_LIMITS;
+    if (common.length > maxCommonConstraints) {
+      noteBudgetOverrun("agent_handoff.common_constraints", "count_over_cap", maxCommonConstraints, common.length);
+    }
+    for (const [index, line] of common.entries()) {
+      const label = `agent_handoff.common_constraints[${index}]`;
+      if (typeof line !== "string" || !line.trim() || /^\s*\[shared contract /im.test(line)) {
+        fail("AGENT_HANDOFF_SCHEMA_INVALID", `${label} must be nonempty text. Declare ownership only in shared_contracts.`);
+      }
+      if (line.length > maxCommonConstraintChars) {
+        noteBudgetOverrun(label, "text_over_cap", maxCommonConstraintChars, line.length);
+      }
+    }
+  }
+  const sharedClaims = source.common_claims;
+  if (sharedClaims !== undefined && (!Array.isArray(sharedClaims) || !sharedClaims.length)) {
+    fail("AGENT_HANDOFF_SCHEMA_INVALID", "common_claims must be a non-empty array");
+  }
   // Providers sometimes deliver a deeply nested array as its JSON text, or as
   // an object keyed by position. Both carry the tasks; recover them rather
   // than failing the whole planner call over transport shape.
@@ -2329,11 +2355,16 @@ export function normalizePlannerAgentHandoffArgs(args, { role = "" } = {}) {
     if (!Array.isArray(task.success_criteria) || task.success_criteria.length === 0) {
       fail("AGENT_HANDOFF_SCHEMA_INVALID", `${label}.success_criteria must be a non-empty array`);
     }
+    const dev = taskRole === "dev";
+    const claims = task.claims ?? [];
+    if (!Array.isArray(claims)) fail("AGENT_HANDOFF_SCHEMA_INVALID", `${label}.claims must be an array`);
+    // Every developer receives the same shared claims in the same order.
+    // A task's local evidence must not change that shared block.
     const report = {
       summary: task.summary,
-      claims: task.claims ?? [],
+      claims: dev && sharedClaims ? [...sharedClaims, ...claims] : claims,
       scope: task.scope ?? {},
-      constraints: [...(task.constraints ?? []), ...additions.constraints],
+      constraints: [...new Set([...(dev ? common ?? [] : []), ...(task.constraints ?? []), ...additions.constraints])],
       success_criteria: [...task.success_criteria, ...additions.successCriteria],
     };
     for (const key of AGENT_HANDOFF_PLANNER_REPORT_METADATA_KEYS) {
@@ -2347,6 +2378,9 @@ export function normalizePlannerAgentHandoffArgs(args, { role = "" } = {}) {
       report,
     };
   });
+  if ((common || sharedClaims) && !handoffs.some(entry => entry.target.role === "dev")) {
+    fail("AGENT_HANDOFF_SCHEMA_INVALID", "Common dev requirements require a dev task");
+  }
   // Producer dependencies are semantic edges, never file-order guesses. Reject
   // a conflicting plan before any jobs or ownership reservations materialize.
   const byId = new Map(handoffs.map((entry) => [entry.id, entry]));
@@ -3269,6 +3303,14 @@ function normalizeReportPayload(value, label, profile, { lenientProse = false, c
   return repair ? { repair } : {};
 }
 
+// After expansion the canonical plan no longer distinguishes shared and
+// local claims. Validate all of them, including when replaying a saved plan.
+function reportClaimLimit(profile, target) {
+  if (profile === AGENT_HANDOFF_PROFILES.PLANNER_PLAN && target?.role === "dev") return null;
+  const limits = AGENT_HANDOFF_RESEARCHER_LIMIT_POLICY[profile];
+  return limits ? limits.maxClaims : AGENT_HANDOFF_LIMITS.maxClaims;
+}
+
 function collectAgentHandoffValidationIssues(args, { context = {}, role = "", maxHandoffs = null } = {}) {
   const issues = [];
   const seen = new Set();
@@ -3299,13 +3341,6 @@ function collectAgentHandoffValidationIssues(args, { context = {}, role = "", ma
     }
   };
 
-  const serialized = JSON.stringify(args ?? null);
-  if (Buffer.byteLength(serialized, "utf8") > AGENT_HANDOFF_LIMITS.maxCallBytes) {
-    issues.push({
-      code: "AGENT_HANDOFF_TOO_LARGE",
-      message: `agent_handoff exceeds ${AGENT_HANDOFF_LIMITS.maxCallBytes} bytes`,
-    });
-  }
   const source = capture(() => exactKeys(args, ["protocol", "profile", "outcome", "confidence", "handoffs"], "agent_handoff"));
   if (!source) return issues;
 
@@ -3385,9 +3420,7 @@ function collectAgentHandoffValidationIssues(args, { context = {}, role = "", ma
     const summaryLimit = researcherLimits
       ? (researcherLimits.maxSummaryChars ?? AGENT_HANDOFF_LIMITS.maxCallBytes)
       : AGENT_HANDOFF_LIMITS.maxSummaryChars;
-    const claimCountLimit = researcherLimits
-      ? researcherLimits.maxClaims
-      : AGENT_HANDOFF_LIMITS.maxClaims;
+    const claimCountLimit = reportClaimLimit(profile, entry.target);
     const claimLengthLimit = researcherLimits
       ? (researcherLimits.maxClaimChars ?? AGENT_HANDOFF_LIMITS.maxCallBytes)
       : AGENT_HANDOFF_LIMITS.maxClaimChars;
@@ -3404,11 +3437,12 @@ function collectAgentHandoffValidationIssues(args, { context = {}, role = "", ma
     if (report.research != null) capture(() => normalizeResearchData(report.research, `${label}.report.research`, profile));
     capture(() => normalizePlannerReportMetadata(report, `${label}.report`, profile));
     for (const key of ["constraints", "success_criteria", "questions"]) {
+      const preserve = researcherReport || (profile === AGENT_HANDOFF_PROFILES.PLANNER_PLAN && key === "constraints");
       if (report[key] != null) capture(() => stringArray(
         report[key],
         `${label}.report.${key}`,
-        researcherReport ? AGENT_HANDOFF_LIMITS.maxCallBytes : 50,
-        researcherReport ? AGENT_HANDOFF_LIMITS.maxCallBytes : 1000,
+        preserve ? AGENT_HANDOFF_LIMITS.maxCallBytes : 50,
+        preserve ? AGENT_HANDOFF_LIMITS.maxCallBytes : 1000,
         lenientOptions,
       ));
     }
@@ -3581,9 +3615,14 @@ function materializeAgentHandoffStrict(args, { context = {}, role = "", maxHando
     ),
     { role: normalizedRole, context: materializationContext },
   );
-  const serialized = JSON.stringify(normalizedArgs ?? null);
-  if (Buffer.byteLength(serialized, "utf8") > AGENT_HANDOFF_LIMITS.maxCallBytes) {
-    fail("AGENT_HANDOFF_TOO_LARGE", `agent_handoff exceeds ${AGENT_HANDOFF_LIMITS.maxCallBytes} bytes`);
+  // The inbound byte limit was checked before normalization. The planner
+  // compiler expands common text into up to 50 tasks in the canonical packet.
+  const bytes = Buffer.byteLength(JSON.stringify(normalizedArgs ?? null), "utf8");
+  if (bytes > AGENT_HANDOFF_LIMITS.maxCallBytes) {
+    if (normalizedRole !== "planner" || !Object.hasOwn(shaped.value ?? {}, "tasks")) {
+      fail("AGENT_HANDOFF_TOO_LARGE", `agent_handoff exceeds ${AGENT_HANDOFF_LIMITS.maxCallBytes} bytes`);
+    }
+    noteBudgetOverrun("agent_handoff", "expanded_bytes_over_cap", AGENT_HANDOFF_LIMITS.maxCallBytes, bytes);
   }
   if (looksLikeTerminalCompletion(normalizedArgs || {})) {
     return materializeTerminalCompletion(normalizedArgs || {}, normalizedRole);
@@ -3625,9 +3664,6 @@ function materializeAgentHandoffStrict(args, { context = {}, role = "", maxHando
   const summaryLimit = researcherLimits
     ? (researcherLimits.maxSummaryChars ?? AGENT_HANDOFF_LIMITS.maxCallBytes)
     : AGENT_HANDOFF_LIMITS.maxSummaryChars;
-  const claimCountLimit = researcherLimits
-    ? researcherLimits.maxClaims
-    : AGENT_HANDOFF_LIMITS.maxClaims;
   const claimLengthLimit = researcherLimits
     ? (researcherLimits.maxClaimChars ?? AGENT_HANDOFF_LIMITS.maxCallBytes)
     : AGENT_HANDOFF_LIMITS.maxClaimChars;
@@ -3673,8 +3709,11 @@ function materializeAgentHandoffStrict(args, { context = {}, role = "", maxHando
         missingReportClaimsMessage(`handoffs[${index}]`, report.summary),
       );
     }
-    if (claimCountLimit != null && report.claims.length > claimCountLimit) {
-      report.claims = trimToCap(report.claims, `handoffs[${index}].report.claims`, claimCountLimit);
+    const claimCountLimit = reportClaimLimit(profile, entry.target);
+    if (claimCountLimit != null) {
+      report.claims = trimToCap(report.claims, `${reportLabel}.claims`, claimCountLimit);
+    } else if (profile === AGENT_HANDOFF_PROFILES.PLANNER_PLAN && report.claims.length > AGENT_HANDOFF_LIMITS.maxClaims) {
+      noteBudgetOverrun(`${reportLabel}.claims`, "count_over_cap", AGENT_HANDOFF_LIMITS.maxClaims, report.claims.length);
     }
     let claims = report.claims.map((claim, claimIndex) => {
       const materialized = materializeClaim(
@@ -4626,7 +4665,24 @@ export function stageAgentHandoff(args, {
   packet.attempt_id = resolvedContext.attemptId;
   const materializedJson = serializeStoredAgentHandoffPacket(packet);
   const digest = crypto.createHash("sha256").update(materializedJson).digest("hex");
-  return withPersistence(() => persistAgentHandoff(packet, resolvedContext, effectiveRole, diagnostics, materializedJson, digest));
+  const receipt = withPersistence(() => persistAgentHandoff(packet, resolvedContext, effectiveRole, diagnostics, materializedJson, digest));
+  if (effectiveRole === "planner" && receipt?.ok && !receipt.idempotent) {
+    try {
+      recordObservation({
+        db: database, work_item_id: resolvedContext.workItemId, job_id: resolvedContext.jobId, attempt_id: resolvedContext.attemptId,
+        observation_type: AGENT_HANDOFF_OBSERVATION_TYPES.PLANNER_SUBMISSION,
+        summary: "Planner handoff staged",
+        detail: {
+          agent_call_id: agentCallId, input_chars: serializedArgs.length,
+          submitted_tasks: Array.isArray(mergedArgs.tasks) ? mergedArgs.tasks.length : packet.handoffs.length,
+          compiled_tasks: packet.handoffs.length,
+          common_constraints: mergedArgs.common_constraints?.length ?? 0,
+          common_claims: mergedArgs.common_claims?.length ?? 0,
+        },
+      });
+    } catch { /* Observations cannot invalidate a staged handoff. */ }
+  }
+  return receipt;
 }
 
 function persistAgentHandoff(packet, resolvedContext, effectiveRole, diagnostics, materializedJson, digest) {

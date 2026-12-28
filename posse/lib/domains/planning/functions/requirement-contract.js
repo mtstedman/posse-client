@@ -96,10 +96,16 @@ export function renderRequirementContracts(payload = {}, { inherited = INHERITED
   const reduce = inherited === INHERITED_REQUIREMENT_DETAIL.CONSTRAINED;
   let omitted = 0;
   const rendered = contracts.map(({ digest, requirements }) => {
-    if (own.has(digest)) return { digest, scope: "this_task", requirements };
-    const shown = reduce ? requirements.filter(requirement => requirement.state === REQUIREMENT_STATES.CONSTRAINED) : requirements;
+    const assigned = own.has(digest);
+    const shown = !assigned && reduce ? requirements.filter(requirement => requirement.state === REQUIREMENT_STATES.CONSTRAINED) : requirements;
     omitted += requirements.length - shown.length;
-    return { digest, scope: "inherited", requirements: shown };
+    // The acceptance ledger owns the IDs. Model-facing text retains order,
+    // field, state and every policy restriction without repeating hashes.
+    return {
+      scope: assigned ? "this_task" : "inherited",
+      requirements: shown.map(({ field, text, state, blocked_paths }) =>
+        blocked_paths.length ? { field, text, state, blocked_paths } : { field, text, state }),
+    };
   });
   return ["ORIGINAL REQUIREMENT EVIDENCE (local, immutable; not additional tool authority):",
     "Policy-constrained requirements remain unresolved unless their behavior is established through permitted evidence or explicitly waived. Protected paths must not be read or changed. A safe equivalent may establish behavior; omission from executable instructions is not completion. Inherited requirements may span sibling tasks: evaluate only the assigned scope and report remaining work separately.",

@@ -187,13 +187,18 @@ export function sharedPlanContractAdditions(tasks, rawContracts) {
   return new Map(taskInfo.map((task, index) => {
     const selected = task.refs.map((ref) => contracts.get(ref));
     const kept = selected.filter((contract) => !degraded.has(contract.id));
+    // One scope warning suffices even when the task consumes many interfaces.
+    // Keep each machine-readable owner line, declaration and criterion intact.
+    const warning = "Ownership coordinates the interface; it does not expand file scope. Implement declarations only in this task's declared write scope. Declarations in sibling-owned files are read-only context for this task.";
     return [index, {
       dependsOn: kept.filter((contract) => contract.ownerTaskId !== task.id).map((contract) => contract.ownerTaskId),
       constraints: selected.flatMap((contract) => (degraded.has(contract.id)
         ? contract.declarations
         : [
           `[shared contract ${contract.id}] owner task: ${contract.ownerTaskId}`,
-          `[shared contract ${contract.id}] Ownership coordinates the interface; it does not expand file scope. Implement declarations only in this task's declared write scope. Declarations in sibling-owned files are read-only context for this task.`,
+          ...(contract !== kept[0] ? [] : [kept.length === 1
+            ? `[shared contract ${contract.id}] ${warning}`
+            : `For all shared contracts: ${warning}`]),
           ...contract.declarations.map((declaration) => `[shared contract ${contract.id}] ${declaration}`),
         ])),
       successCriteria: kept.map(

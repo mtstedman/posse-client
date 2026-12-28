@@ -19,6 +19,10 @@ export function applyPlannerSchemaDiet(definition, { dbExecutionAvailable = fals
     if (fields.claims) {
       fields.claims = { ...stripAgentSchemaDescriptions(fields.claims), description: PLANNER_CLAIMS_DESCRIPTION };
     }
+    if (schema.properties.common_claims) {
+      const shared = schema.properties.common_claims;
+      schema.properties.common_claims = { ...stripAgentSchemaDescriptions(shared), description: shared.description };
+    }
     if (fields.scope) fields.scope.description = PLANNER_SCOPE_DESCRIPTION;
     if (!dbExecutionAvailable) delete fields.executed_by_planner;
     return { ...definition, description, [definition.inputSchema ? "inputSchema" : "parameters"]: schema };

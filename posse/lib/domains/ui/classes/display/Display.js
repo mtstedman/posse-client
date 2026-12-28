@@ -40,7 +40,7 @@ import {
   _isLowSignalStructuredMarker,
 } from "../../functions/display/helpers/formatters.js";
 import { roleBrandColor, roleBrandIcon, roleBrandLabel } from "../../functions/display/helpers/brand.js";
-import { getCatalogRuntimeFallbackInt } from "../../../settings/functions/catalog.js";
+import { DEFAULT_SCHEDULER_CONCURRENCY } from "../../../settings/functions/catalog.js";
 import {
   getDisplayEventRateLimitPerSec,
   getDisplayMaxEvents,
@@ -68,7 +68,6 @@ export function computeRenderMinGap({ force = false, reason = "general", pending
 
 const WORKER_BOOT_SLOW_MS = 15_000;
 const WORKER_BOOT_STALLED_MS = 45_000;
-const DEFAULT_DISPLAY_CONCURRENCY = getCatalogRuntimeFallbackInt("scheduler_concurrency", 3);
 const PROVIDER_USAGE_REFRESH_TIMEOUT_MS = Math.min(15_000, Math.max(1_000, PROVIDER_USAGE_REFRESH_MS - 1_000));
 const PROVIDER_USAGE_REFRESH_ERROR_MIN_MS = 60_000;
 const RIGHT_PANEL_MODES = new Set(["log", "pipeline", "tools", "monitor", "session"]);
@@ -206,7 +205,7 @@ function queueSnapshotSignature(snapshot) {
 
 export class Display {
   constructor({
-    concurrency = DEFAULT_DISPLAY_CONCURRENCY,
+    concurrency = DEFAULT_SCHEDULER_CONCURRENCY,
     runStartedAtIso = null,
     rightMode = "log",
     projectDir = null,

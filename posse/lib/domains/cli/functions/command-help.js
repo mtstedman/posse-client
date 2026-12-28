@@ -4,7 +4,7 @@ import { findCommandOnPath } from "../../../shared/platform/functions/command-la
 import { C } from "../../../shared/format/functions/colors.js";
 import { REQUEST_KIND_CHOICES, INTAKE_TERMINAL_OUTPUTS } from "../../../catalog/intake.js";
 import { WORK_ITEM_MODES } from "../../../catalog/work-item.js";
-import { getCatalogRuntimeFallbackInt } from "../../settings/functions/catalog.js";
+import { DEFAULT_SCHEDULER_CONCURRENCY, getCatalogRuntimeFallbackInt } from "../../settings/functions/catalog.js";
 import { getRuntimeDbPath } from "../../runtime/functions/paths.js";
 import { atlasV2UsageSummary } from "./atlas-v2-help.js";
 import { STARTUP_UPDATE_FLAGS } from "../../../catalog/cli-flags.js";
@@ -271,7 +271,7 @@ ${aliasDiagnostic}
       ${C.cyan}--red-team-plan${C.reset}  Use primary planner -> red-team planner -> synthesis planner
       ${C.cyan}--iterate${C.reset}        Guided iterative workflow intake ${C.dim}([b]ugfix|[d]esign/ux|[r]efactor|[a]udit|[i]terate)${C.reset}
       ${C.cyan}--iterate-red-team${C.reset} Persist red-team planning across iterative follow-up rounds
-      ${C.cyan}--concurrency N${C.reset}  Run N workers in parallel       ${C.dim}(default: ${getCatalogRuntimeFallbackInt("scheduler_concurrency", 3)})${C.reset}
+      ${C.cyan}--concurrency N${C.reset}  Run N workers in parallel       ${C.dim}(default: ${DEFAULT_SCHEDULER_CONCURRENCY})${C.reset}
     ${C.cyan}--no-tui${C.reset}         Disable split-screen display (classic output)
     ${C.cyan}--non-interactive${C.reset} Suppress terminal prompts; leave app gates open instead
     ${C.cyan}--bossy${C.reset}          Open the Bossy fleet TUI for this machine's posses instead of the CLI

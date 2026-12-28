@@ -1471,6 +1471,20 @@ export const TOOL_AGENT_HANDOFF_RESEARCHER = semanticRoleTool({
   ],
 });
 
+function plannerSharedFields(claims) {
+  return {
+    common_constraints: {
+      type: "array", minItems: 1,
+      items: { type: "string", minLength: 1 },
+      description: "Binding constraints for every dev task. Write once. Grants no scope.",
+    },
+    common_claims: {
+      type: "array", minItems: 1, items: claims.items,
+      description: "Optional shared context with surfaced spec evidence. Posse places these claims before local claims in every dev task.",
+    },
+  };
+}
+
 export const TOOL_AGENT_HANDOFF_PLANNER = {
   type: "function",
   name: "agent_handoff",
@@ -1486,6 +1500,7 @@ export const TOOL_AGENT_HANDOFF_PLANNER = {
   parameters: {
     type: "object",
     properties: {
+      ...plannerSharedFields(V2_HANDOFF_CLAIMS),
       shared_contracts: {
         type: "array",
         maxItems: AGENT_HANDOFF_SHARED_PLAN_CONTRACT_POLICY.maxContracts,
@@ -1735,6 +1750,7 @@ export const TOOL_AGENT_HANDOFF_PLANNER_V3 = {
   parameters: {
     type: "object",
     properties: {
+      ...plannerSharedFields(HANDOFF_CLAIMS),
       shared_contracts: {
         type: "array",
         maxItems: AGENT_HANDOFF_SHARED_PLAN_CONTRACT_POLICY.maxContracts,

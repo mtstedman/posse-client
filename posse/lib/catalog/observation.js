@@ -15,6 +15,7 @@ export const TOOL_SURFACE_ISSUED_OBSERVATION_TYPE = "tool.surface.issued";
 // beside the job's tool rows so the conversation orders and retains both alike.
 export const AGENT_COMMENTARY_OBSERVATION_TYPE = "agent.commentary";
 export const AGENT_HANDOFF_OBSERVATION_TYPES = Object.freeze({
+  PLANNER_SUBMISSION: "agent_handoff.planner_submission",
   SHAPE_NORMALIZED: "agent_handoff.shape_normalized",
   TARGET_DERIVED: "agent_handoff.target_derived",
   EVIDENCE_CLEANUP: "agent_handoff.evidence_cleanup",

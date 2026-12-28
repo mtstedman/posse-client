@@ -13,7 +13,7 @@ import {
 } from "../../intake/functions/input-contexts.js";
 import { normalizeIntakeHints } from "../../intake/functions/hints.js";
 import { getSetting } from "../../queue/functions/index.js";
-import { getCatalogRuntimeFallbackInt } from "../../settings/functions/catalog.js";
+import { DEFAULT_SCHEDULER_CONCURRENCY } from "../../settings/functions/catalog.js";
 import { isValidWiMode } from "../../artifacts/functions/index.js";
 import {
   maxResearchBudget,
@@ -103,7 +103,7 @@ export function parseConcurrency(argv = process.argv) {
       if (v != null) return v;
     }
   } catch { /* DB not ready */ }
-  return getCatalogRuntimeFallbackInt("scheduler_concurrency", 3);
+  return DEFAULT_SCHEDULER_CONCURRENCY;
 }
 
 function stallTimeoutFlagError() {

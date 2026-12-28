@@ -135,6 +135,8 @@ export const AGENT_HANDOFF_LIMITS = Object.freeze({
   maxCallBytes: 256 * 1024,
   maxEntryBytes: 32 * 1024,
   maxClaims: 12,
+  maxCommonConstraints: 12,
+  maxCommonConstraintChars: 1000,
   // Coverage requirements may share a report claim. Keep this independent
   // from maxClaims so an explicit multi-part task is not collapsed merely to
   // fit the report's narrative claim limit.

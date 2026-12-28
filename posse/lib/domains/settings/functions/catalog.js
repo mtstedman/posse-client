@@ -250,6 +250,8 @@ export function getCatalogRuntimeFallbackInt(key, fallback = null) {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+export const DEFAULT_SCHEDULER_CONCURRENCY = getCatalogRuntimeFallbackInt("scheduler_concurrency", 5);
+
 export function isCatalogKey(key) {
   return SETTINGS_CATALOG.some((entry) => entry.key === key);
 }

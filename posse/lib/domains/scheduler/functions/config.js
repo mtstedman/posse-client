@@ -1,5 +1,5 @@
 import { getSetting } from "../../queue/functions/index.js";
-import { getCatalogRuntimeFallbackInt } from "../../settings/functions/catalog.js";
+import { DEFAULT_SCHEDULER_CONCURRENCY, getCatalogRuntimeFallbackInt } from "../../settings/functions/catalog.js";
 import { SETTING_KEYS } from "../../../catalog/settings.js";
 
 export function readPositiveIntSetting(key, fallback = null) {
@@ -37,7 +37,7 @@ export function readBoolSetting(key, fallback = false) {
 export const DEFAULT_POLL_MS = getCatalogRuntimeFallbackInt("scheduler_poll_ms", 500);
 export const DEFAULT_REPAIR_POLL_MS = getCatalogRuntimeFallbackInt("scheduler_repair_poll_ms", 5000);
 export const DEFAULT_LEASE_SEC = getCatalogRuntimeFallbackInt("default_lease_seconds", 120);
-export const DEFAULT_CONCURRENCY = getCatalogRuntimeFallbackInt("scheduler_concurrency", 3);
+export const DEFAULT_CONCURRENCY = DEFAULT_SCHEDULER_CONCURRENCY;
 export const LOCK_RENEW_SEC = 30;
 // Idle repair ticks rebuild the held-lock index from the DB only when the
 // durable wake generation moved, plus one unconditional rebuild per interval
