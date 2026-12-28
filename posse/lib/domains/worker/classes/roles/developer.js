@@ -272,7 +272,7 @@ export class DeveloperRole extends BaseRole {
       promptLiteral("WORK ITEM", workItem.title),
       promptLiteral("TASK", job.title),
       "",
-      sameFileAssignment(job, payload) || promptLiteral("INSTRUCTIONS", payload.task_spec || job.title),
+      sameFileAssignment(job, payload, packet.tests_to_run) || promptLiteral("INSTRUCTIONS", payload.task_spec || job.title),
       dbOnlyTask
         ? [
           "",

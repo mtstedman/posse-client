@@ -2914,15 +2914,14 @@ function compileJobsFromPlan(worker, planJob, tasks, {
             verification_eligible: false,
           }];
         });
-        const mergedTasks = createdIds.filter(id => mergedIds.has(id)).map(id => mergedTaskSummary(getJob(id)));
         const approval = planApprovalRequirement({
-          hasMergedTasks: mergedTasks.length > 0,
           hasCriticalRisk: criticalRiskJobIds.length > 0,
           hasOperationalCommands: operationalCommands.length > 0,
         });
         if (approval.required) {
           if (createdIds.length > 0) {
             const wi = getWorkItem(planJob.work_item_id);
+            const mergedTasks = createdIds.filter(id => mergedIds.has(id)).map(id => mergedTaskSummary(getJob(id)));
             const gateId = createPlanApprovalGate(planJob, createdIds, {
               wi_title: wi?.title || planJob.title,
               task_count: createdCount,

@@ -62,7 +62,8 @@ import { generateImageWithAllowance } from "./deterministic-mcp/image-generation
 import { adjustJobToolUsage, jobToolUsage } from "../../queue/functions/job-tool-usage.js";
 import { validateToolArguments } from "../../../shared/tools/functions/schema-validation.js";
 import { hiddenRuntimeTool, projectRuntimeTool } from "../../../shared/skills/functions/runtime-tools.js";
-import { operatorFeedbackDeliveryForJob, operatorFeedbackDeliveryText } from "../../providers/functions/shared/operator-feedback-delivery.js";
+import { operatorFeedbackDeliveryForJob, operatorFeedbackDeliveryText, usesHandoffReceipt } from "../../providers/functions/shared/operator-feedback-delivery.js";
+import { stageWithOperatorFeedback } from "../../queue/functions/agent-interactions.js";
 import { recordToolInvocation as _recordToolInvocation, recordObservation as _recordObservation, beginToolInvocation as _beginToolInvocation, finishToolInvocation as _finishToolInvocation, enterObservationContext, nativeReadResultStats, researchExplorationObservationStatus, runWithObservationContext } from "../../observability/functions/observations.js";
 import { scopedCheckToolResultObservation } from "../../observability/functions/scoped-check-tool-result.js";
 import { unitTestToolResultObservation } from "../../observability/functions/unit-test-tool-result.js";
@@ -2335,25 +2336,37 @@ function ackOperatorFeedback(args = {}) {
 }
 
 function executeAgentHandoff(args = {}) {
-  // The persistent owner holds the live child binding and validates this
-  // handoff before forwarding it. Its gateway runs in another process and
-  // cannot inspect that binding's in-memory runtime.
-  const ownerValidatedHandoff = ownerHotGateway && mcpMessageSessionScoped;
-  if (!ownerValidatedHandoff) assertSubAgentParentReady(mcpAgentCallId);
-  const preparedSubAgentHandoff = ownerValidatedHandoff
-    ? false
-    : prepareSubAgentHandoff(mcpAgentCallId, args);
-  const receipt = stageAgentHandoff(args, {
-    context: {
-      workItemId: mcpWorkItemId,
-      jobId: mcpJobId,
-      attemptId: mcpAttemptId,
-      agentCallId: mcpAgentCallId,
-    },
-    role: roleName,
-    projectDir: workspaceCwd,
-    maxHandoffs: roleName === "planner" ? getIntSetting("planner_max_tasks", 50) : 1,
+  const handoffReceipt = usesHandoffReceipt(bootConfig.toolAllowlist);
+  let preparedSubAgentHandoff = false;
+  const receipt = stageWithOperatorFeedback(mcpJobId, mcpAttemptId, mcpAgentCallId, handoffReceipt, withPersistence => {
+    // The persistent owner holds the live child binding and validates this
+    // handoff before forwarding it. Its gateway runs in another process and
+    // cannot inspect that binding's in-memory runtime.
+    const ownerValidatedHandoff = ownerHotGateway && mcpMessageSessionScoped;
+    if (!ownerValidatedHandoff) assertSubAgentParentReady(mcpAgentCallId);
+    preparedSubAgentHandoff = ownerValidatedHandoff
+      ? false
+      : prepareSubAgentHandoff(mcpAgentCallId, args);
+    return stageAgentHandoff(args, {
+      withPersistence,
+      context: {
+        workItemId: mcpWorkItemId,
+        jobId: mcpJobId,
+        attemptId: mcpAttemptId,
+        agentCallId: mcpAgentCallId,
+      },
+      role: roleName,
+      projectDir: workspaceCwd,
+      maxHandoffs: roleName === "planner" ? getIntSetting("planner_max_tasks", 50) : 1,
+    });
   });
+  if (!receipt) {
+    const message = handoffReceipt
+      ? "agent_handoff paused: apply the attached operator feedback before resubmitting."
+      : "agent_handoff paused: acknowledge pending operator feedback before terminal handoff.";
+    recordAgentHandoffRejection(mcpAgentCallId, { code: "pending_operator_feedback", message }, { args });
+    return "Error: " + message;
+  }
   if (receipt.repair) return "Error: " + receipt.repair;
   if (receipt.diagnostics) {
     if (receipt.diagnostics.ignored_field_count > 0) {
@@ -3917,23 +3930,6 @@ async function handleRequest(msg) {
       if (hiddenRuntimeTool("tools." + toolName, bootConfig)) {
         const validation = validateToolArguments(TOOL_SCHEMA_MAP.get(toolName), args);
         if (!validation.ok) throw new Error(validation.message);
-      }
-      if (toolName === "agent_handoff" && countPendingOperatorFeedbackForJob(mcpJobId, mcpAgentCallId) > 0) {
-        recordAgentHandoffRejection(mcpAgentCallId, {
-          code: "pending_operator_feedback",
-          message: "agent_handoff paused: acknowledge pending operator feedback before terminal handoff.",
-        }, { args });
-        await completeNativeToolCall({
-          id,
-          requestedToolName,
-          toolName,
-          args,
-          recordInput,
-          start,
-          toolInvocation,
-          result: "Error: agent_handoff paused: pending operator feedback requires acknowledgment before terminal handoff.",
-        });
-        return;
       }
       const activeCall = session
         ? { key: runtimeSessionKey(session.bootConfig, session.sessionId), controller: new AbortController() }

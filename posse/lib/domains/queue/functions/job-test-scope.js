@@ -4,6 +4,7 @@ import { gitExec } from "../../git/functions/utils.js";
 import fs from "node:fs";
 import path from "node:path";
 import { normPath } from "../../../shared/scope/functions/path.js";
+import { projectLockScope, projectPathFromRepository, repositoryPathPrefix } from "../../../shared/scope/functions/repository-scope.js";
 import { getDb } from "../../../shared/storage/functions/index.js";
 import { isTestCollateralPath } from "../../../shared/policies/functions/scope-auto-approval.js";
 
@@ -23,17 +24,24 @@ export function unfinishedTestOwners(job, payload = {}) {
   const root = Number(payload.root_job_id || payload.original_job_id || job.id);
   const owners = new Map();
   const roots = new Map();
+  const prefix = repositoryPathPrefix(payload);
   for (const sibling of getDb().prepare("SELECT id, status, payload_json FROM jobs WHERE work_item_id = ? AND job_type IN ('dev', 'fix')").all(job.work_item_id)) {
     if (sibling.id === Number(job.id) || TERMINAL_JOB_STATUSES.includes(sibling.status)) continue;
     const data = JSON.parse(sibling.payload_json || "{}");
     if (Number(data.root_job_id || data.original_job_id || sibling.id) === root) continue;
     // Discovery can recognize tests outside conventional test directories.
     // Reserve every pending write and deletion for lookups of candidate tests.
-    for (const file of [...paths(data.files_to_modify), ...paths(data.files_to_create), ...paths(data.files_to_delete)]) owners.set(file, sibling.id);
-    for (const root of createRoots(data)) roots.set(root, sibling.id);
+    // Payloads are repository-relative. Compare them in the same project
+    // namespace as the file locks, including parent/child repository overlaps.
+    const scope = projectLockScope(data, {
+      files: [...paths(data.files_to_modify), ...paths(data.files_to_create), ...paths(data.files_to_delete)],
+      roots: createRoots(data),
+    });
+    for (const file of scope.files) owners.set(normPath(file), sibling.id);
+    for (const root of scope.roots) roots.set(normPath(root), sibling.id);
   }
   const get = requested => {
-    const file = normPath(requested);
+    const file = normPath(projectPathFromRepository(prefix, normPath(requested)));
     if (owners.has(file)) return owners.get(file);
     for (const [root, id] of roots) if (underRoot(file, root)) return id;
     return undefined;

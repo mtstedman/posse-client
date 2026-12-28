@@ -1022,12 +1022,17 @@ A separately specified one-file edit may join a task that includes that file.
 The compiler never extracts requirements from a mixed task. Prerequisites,
 write operations, policy, scope and evidence must remain compatible. Partial
 overlap, an intervening writer or extra contention keeps the ordinary jobs.
-Each decision is recorded as `plan.same_file_decision`.
+If the compiler cannot replace the original task context, it keeps the jobs
+separate. Each decision is recorded as `plan.same_file_decision`.
 
-An operator must review the combined shape with `posse plan review <wi-id>`
-and approve or reject it with `posse plan approve <wi-id>` or
-`posse plan reject <wi-id>`. Changes to the pending assignment invalidate
-approval. The developer receives ordered JSON tasks and retains their
+Combined jobs follow `plan_approval_mode` like other jobs. With `auto_approve`
+they can start without review. With `critical_risk` only critical-risk plans
+pause, and `all_plans` pauses every plan. Operational commands always require
+a person to approve the exact command. When a plan pauses, the approval
+question lists the combined tasks. Changes to the pending assignment
+invalidate approval.
+
+The developer receives ordered JSON tasks and retains their
 requirements, criteria and tests. All tasks in that job share one review,
 retry and cancellation boundary. Jobs from different work items keep their
 own scheduling, locks and reviews. No work is reassigned mid-call.
@@ -1041,15 +1046,22 @@ can exceed these limits before the worker observes them. Switching back to
 
 ## Runtime skills
 
-Remote ships harness-only skills separately from planner choices. The first
-live operator delivery per agent call includes the feedback skill and the
-issued tool's current JSON schema. Subsequent deliveries carry just the
-feedback envelope. Startup guidance does not consume that first delivery.
+Remote ships harness-only skills separately from planner choices. When the
+call has the acknowledgment tool, its first live operator delivery includes
+the feedback skill and the issued tool's current JSON schema. Subsequent
+deliveries carry just the feedback envelope. Startup guidance does not
+consume that first delivery.
 Only the harness can select a runtime skill. The skill cannot enable a tool
 or widen the signed grant. Static MCP lists retain the callable name and a
 generic object declaration for hidden tools. The gateway validates arguments
 against the full local schema. The same-file assignment uses its own skill
 and has no feedback acknowledgment.
+
+When a call has terminal handoff without the acknowledgment tool, unseen
+feedback pauses handoff. Feedback previously shown to another call or
+without the receipt instruction is shown again with that instruction.
+A successful handoff confirms receipt for that call. Failed submissions
+leave feedback pending. The harness records no acceptance decision.
 
 ## Indexed tests and generated files
 

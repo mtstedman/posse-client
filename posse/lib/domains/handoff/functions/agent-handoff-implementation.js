@@ -4535,6 +4535,7 @@ export function stageAgentHandoff(args, {
   projectDir = null,
   scopePredicates = null,
   db = getDb(),
+  withPersistence = persist => persist(),
 } = {}) {
   const agentCallId = positiveInt(context.agentCallId ?? context.agent_call_id);
   if (!agentCallId) fail("AGENT_HANDOFF_CONTEXT_INVALID", "agent_handoff requires an active agent call");
@@ -4606,7 +4607,6 @@ export function stageAgentHandoff(args, {
       shape_normalizations: packet.shape_normalizations,
     } : {}),
   };
-  const hasDiagnostics = Object.keys(diagnostics).length > 0;
   const workItem = resolvedContext.workItemId
     ? database.prepare("SELECT metadata_json FROM work_items WHERE id = ?").get(resolvedContext.workItemId)
     : null;
@@ -4626,6 +4626,12 @@ export function stageAgentHandoff(args, {
   packet.attempt_id = resolvedContext.attemptId;
   const materializedJson = serializeStoredAgentHandoffPacket(packet);
   const digest = crypto.createHash("sha256").update(materializedJson).digest("hex");
+  return withPersistence(() => persistAgentHandoff(packet, resolvedContext, effectiveRole, diagnostics, materializedJson, digest));
+}
+
+function persistAgentHandoff(packet, resolvedContext, effectiveRole, diagnostics, materializedJson, digest) {
+  const { agentCallId, db: database } = resolvedContext;
+  const hasDiagnostics = Object.keys(diagnostics).length > 0;
   const existing = handoffRow(agentCallId, database);
   if (existing) {
     if (existing.packet_digest === digest && ["staged", "committed"].includes(existing.status)) {

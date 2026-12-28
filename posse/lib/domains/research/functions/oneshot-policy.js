@@ -197,7 +197,7 @@ export function normalizeCandidatePath(value) {
 export function explicitOneshotCreatePaths(requestText) {
   const text = String(requestText || "").replace(/\\/g, "/");
   const paths = new Set();
-  const instruction = /(?:^|[.!?;:\n]|\b(?:and|then|also|please|must)|#oneshot)\s*create\b(?:\s+(?:a|the))?(?:\s+new)?(?:\s+files?\b(?:\s+named)?)?:?\s+/gi;
+  const instruction = /(?:(?:^|[.!?;:\n]|#oneshot)\s*(?:(?:can|could|would|will)\s+you\s+)?|\b(?:and|then|also|please|must)\s+)create\b(?:\s+(?:a|the))?(?:\s+new)?(?:\s+files?\b(?:\s+named)?)?:?\s+/gi;
   const target = /(?:([`"'])([^\n`"']+)\1|([\w./-]+))(?=$|\.(?=\s|$)|[\s,;:!?])/y;
   const separator = /(?:\s*,\s*(?:and\s+)?|\s+and\s+)/iy;
   for (const match of text.matchAll(instruction)) {
@@ -213,7 +213,9 @@ export function explicitOneshotCreatePaths(requestText) {
       if (!separator.test(text)) break;
       target.lastIndex = separator.lastIndex;
     }
-    if (/^\s+(?:in|inside|under|within)\b/i.test(text.slice(end))) continue;
+    // An unquoted target consumes its trailing period. A location qualifier
+    // in the next sentence cannot change this instruction's destination.
+    if (text[end - 1] !== "." && /^\s+(?:in|inside|under|within)\b/i.test(text.slice(end))) continue;
     for (const file of list) paths.add(file);
   }
   return paths;

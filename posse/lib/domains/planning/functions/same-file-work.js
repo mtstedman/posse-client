@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -6,6 +6,7 @@ import { EVENT_ACTORS, EVENT_TYPES } from "../../../catalog/event.js";
 import { HASH_REF_LANES } from "../../../catalog/hash-store.js";
 import { SAME_FILE_DECISIONS as D, SAME_FILE_LIMITS as LIMIT } from "../../../catalog/planning.js";
 import { SETTING_KEYS } from "../../../catalog/settings.js";
+import { canonicalJsonNullFallback } from "../../../shared/format/functions/canonical-json.js";
 import { getDb } from "../../../shared/storage/functions/index.js";
 import { normPath } from "../../../shared/scope/functions/path.js";
 import { normalizeHashRefHandoffPacket, reissueHashRefHandoffPacket } from "../../handoff/functions/helpers/hash-ref-packet.js";
@@ -65,15 +66,26 @@ function member(index, title, p) {
     verification_check_ids: p.verification_check_ids, write_tests: p.write_tests };
 }
 
+// File names alone don't identify the target repository. Bind the complete
+// compiled payload and routing, excluding volatile queue timestamps.
+function mergedAssignmentDigest(job, payload) {
+  return createHash("sha256").update(canonicalJsonNullFallback([
+    job.title, job.parent_job_id, job.provider, job.model_name, job.model_tier, job.reasoning_effort, job.priority, payload,
+  ])).digest("hex");
+}
+
 export function mergedTaskSummary(job) {
   const p = parseJobPayload(job);
   const tasks = p._plan_same_file_tasks?.map(({ index, title, task_id, files }) => ({ index, title, task_id, files }));
-  const digest = createHash("sha256").update(JSON.stringify([
-    job.title, p._plan_same_file_tasks, p.task_spec, p._requirement_contracts, p._own_requirement_digests, p.success_criteria,
-    ...operations.map(key => p[key]), p.create_roots, p.must_modify, p.tests_to_run,
-    p.verification_check_ids, p.write_tests, p.test_command, p._merge_requirements,
-  ])).digest("hex");
-  return { job_id: job.id, tasks, digest };
+  return { job_id: job.id, tasks, digest: mergedAssignmentDigest(job, p) };
+}
+
+export function matchesMergedAssignment(job, digest) {
+  const p = parseJobPayload(job);
+  const tasks = p._plan_same_file_tasks;
+  return Array.isArray(tasks) && tasks.length >= 2 && tasks.length <= LIMIT.tasks
+    && tasks.every(task => Array.isArray(task?.files))
+    && mergedAssignmentDigest(job, p) === digest && !unsupported(p);
 }
 
 function combineBrief(a, b) {
@@ -155,6 +167,25 @@ function evaluatePair(ctx, job, prior, a, b) {
   } };
 }
 
+// Never truncate the original task if the context directory cannot be
+// updated. A failed replacement leaves both edits eligible as separate jobs.
+function replaceTaskContext(dir, title, changed) {
+  const file = path.join(dir, "task.json");
+  const temporary = file + "." + randomUUID();
+  try {
+    const context = JSON.parse(fs.readFileSync(file, "utf8"));
+    for (const key of [...Object.keys(context), "dev_brief", "hash_ref_packet", "_merge_requirements"]) {
+      if (key in changed) context[key] = changed[key];
+    }
+    fs.writeFileSync(temporary, JSON.stringify({ ...context, title }, null, 2), { flag: "wx" });
+    fs.renameSync(temporary, file);
+    return true;
+  } catch {
+    try { fs.unlinkSync(temporary); } catch { /* best effort */ }
+    return false;
+  }
+}
+
 // At this point both tasks have passed normal compiler routing, pruning,
 // splitting and policy checks. Alias the second index before spawning it so
 // there is never a second job to lease, cancel, repair or recover.
@@ -175,41 +206,36 @@ export function mergeSameFileTask(ctx) {
       const proposal = evaluatePair(ctx, job, prior, a, b);
       if (typeof proposal === "string") return proposal;
       const { changed, title } = proposal;
-      if (b.hash_ref_packet) {
-        // Reissuing evidence can mint job-scoped refs. Don't leave them
-        // attached to this job if even one lane cannot be transferred.
-        db.exec("SAVEPOINT merge_evidence");
-        try {
+      // Roll back job-scoped evidence and assignment changes together if
+      // the merge is declined. The normal compiler then spawns this edit.
+      db.exec("SAVEPOINT merge_task");
+      try {
+        if (b.hash_ref_packet) {
           const packet = combineEvidence(a.hash_ref_packet, b.hash_ref_packet, job, ctx.sourceHashRefContext);
           if (!packet) {
-            db.exec("ROLLBACK TO merge_evidence");
+            db.exec("ROLLBACK TO merge_task");
             return D.UNSUPPORTED;
           }
           changed.hash_ref_packet = packet;
-        } finally {
-          db.exec("RELEASE merge_evidence");
         }
+        const write = db.prepare(`UPDATE jobs SET title = ? WHERE id = ? AND status = 'queued'
+          AND attempt_count = 0 AND payload_json = ?`).run(title, id, job.payload_json);
+        if (!write.changes) throw new Error(`Plan job #${id} changed during compilation`);
+        updateJobPayload(id, JSON.stringify({ ...a, ...changed }));
+        if (a.context_dir && !replaceTaskContext(a.context_dir, title, changed)) {
+          db.exec("ROLLBACK TO merge_task");
+          return D.CONTEXT;
+        }
+        return proposal;
+      } finally {
+        db.exec("RELEASE merge_task");
       }
-      const write = db.prepare(`UPDATE jobs SET title = ? WHERE id = ? AND status = 'queued'
-        AND attempt_count = 0 AND payload_json = ?`).run(title, id, job.payload_json);
-      if (!write.changes) throw new Error(`Plan job #${id} changed during compilation`);
-      updateJobPayload(id, JSON.stringify({ ...a, ...changed }));
-      return proposal;
     });
     const reason = typeof result === "string" ? result : D.MERGED;
     ctx.decisions.push({ reason, job_id: id, task_indexes: [prior, index], paths,
       incoming_title: candidate.title, existing_files: files(a), incoming_files: files(b) });
     if (typeof result === "string") continue;
-    const { link, order, title, changed } = result;
-    if (link) link.dependsOnIndexes = order.external;
-    if (a.context_dir) {
-      const file = path.join(a.context_dir, "task.json");
-      const context = JSON.parse(fs.readFileSync(file, "utf8"));
-      for (const key of [...Object.keys(context), "dev_brief", "hash_ref_packet", "_merge_requirements"]) {
-        if (key in changed) context[key] = changed[key];
-      }
-      fs.writeFileSync(file, JSON.stringify({ ...context, title }, null, 2));
-    }
+    if (result.link) result.link.dependsOnIndexes = result.order.external;
     return id;
   }
   return null;

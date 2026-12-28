@@ -51,19 +51,22 @@ export function fileContentionGroups({ workItemId = null, locks = null } = {}) {
     const entry = byPath.get(lock.path)?.get(lock.job_id);
     if (entry) entry.held = true;
   }
-  function wait(id, target) {
-    for (const entry of members.get(id) || []) {
-      if (entry.status === "queued" && entry.waits_for.length < LIMIT.waits && !entry.waits_for.includes(target)) entry.waits_for.push(target);
-    }
+  function wait(entry, target) {
+    if (entry?.status === "queued" && entry.waits_for.length < LIMIT.waits && !entry.waits_for.includes(target)) entry.waits_for.push(target);
   }
   for (const row of listFileLaneWaits()) {
-    if (row.holder_job_id) wait(row.waiter_job_id, "#" + row.holder_job_id);
-    else if (row.holder_work_item_id) wait(row.waiter_job_id, "WI#" + row.holder_work_item_id);
+    if (row.lock_kind !== "file") continue;
+    const member = byPath.get(row.path)?.get(row.waiter_job_id);
+    if (row.holder_job_id) wait(member, "#" + row.holder_job_id);
+    else if (row.holder_work_item_id) wait(member, "WI#" + row.holder_work_item_id);
   }
+  // Hard prerequisites block the job on every path.
   for (const edge of db.prepare(`SELECT d.job_id, d.depends_on_job_id FROM job_dependencies d
     JOIN jobs j ON j.id = d.job_id JOIN jobs p ON p.id = d.depends_on_job_id
     WHERE d.dependency_kind = 'hard' AND j.status = 'queued' AND p.status != 'succeeded'
-    ORDER BY d.job_id, d.depends_on_job_id`).all()) wait(edge.job_id, "#" + edge.depends_on_job_id);
+    ORDER BY d.job_id, d.depends_on_job_id`).all()) {
+    for (const entry of members.get(edge.job_id) || []) wait(entry, "#" + edge.depends_on_job_id);
+  }
   const groups = [];
   for (const [path, bucket] of byPath) {
     if (bucket.size < 2) continue;

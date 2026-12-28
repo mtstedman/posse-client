@@ -23,5 +23,5 @@ export const SAME_FILE_ASSIGNMENT = Object.freeze({
 export const SAME_FILE_DECISIONS = Object.freeze({
   MERGED: "merged", PARTIAL: "partial_overlap", UNSUPPORTED: "unsupported_task",
   DEPENDENCY: "different_prerequisites", POLICY: "incompatible_policy",
-  SIZE: "size_limit", CONTENTION: "additional_contention", SCOPE: "incompatible_scope",
+  CONTEXT: "context_update_failed", SIZE: "size_limit", CONTENTION: "additional_contention", SCOPE: "incompatible_scope",
 });

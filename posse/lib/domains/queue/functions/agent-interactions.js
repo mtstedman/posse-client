@@ -4,7 +4,8 @@ import { normalizeJsonText } from "../../../shared/format/functions/json-text.js
 // A nudge is durable guidance scoped to a job. Feedback pending before a
 // provider starts is included in its prompt and recorded as delivered. New
 // feedback that arrives mid-run is delivered through the live tool channel
-// and must be explicitly acknowledged by the agent.
+// and normally requires an explicit agent decision. A call issued only
+// handoff can confirm receipt without recording a decision.
 
 import { EVENT_ACTORS, EVENT_TYPES } from "../../../catalog/event.js";
 import { OPERATOR_FEEDBACK_DELIVERY_PROTOCOL } from "../../../catalog/operator-feedback.js";
@@ -140,12 +141,12 @@ function feedbackMatchesCall(db, row, agentCallId) {
   return !db.prepare("SELECT parent_agent_call_id FROM agent_calls WHERE id = ?").get(agentCallId)?.parent_agent_call_id;
 }
 
-function selectPendingOperatorFeedback(db, { job_id, nowIso, limit = 20, agent_call_id = undefined }) {
-  const safeLimit = Math.min(100, Math.max(1, Number.parseInt(String(limit), 10) || 20));
-  return db.prepare(`
-    SELECT *
+const PENDING_FEEDBACK = `
     FROM agent_interactions
     WHERE job_id = ?
+      AND (? = 0 OR agent_call_id = ? OR (agent_call_id IS NULL AND NOT EXISTS (
+        SELECT 1 FROM agent_calls WHERE id = ? AND parent_agent_call_id IS NOT NULL
+      )))
       AND direction = 'user_to_agent'
       AND kind IN ('nudge','answer','scope_request','status_request')
       AND status IN ('active','answered')
@@ -153,10 +154,38 @@ function selectPendingOperatorFeedback(db, { job_id, nowIso, limit = 20, agent_c
       AND ack_state = 'pending'
       AND ack_decision IS NULL
       AND (expires_at IS NULL OR expires_at > ?)
-    ORDER BY created_at ASC, id ASC
-    LIMIT ?
-  `).all(job_id, nowIso, agent_call_id === undefined ? safeLimit : 100).map(normalizeRow)
-    .filter((row) => agent_call_id === undefined || feedbackMatchesCall(db, row, agent_call_id)).slice(0, safeLimit);
+`;
+
+function pendingFeedbackParams(jobId, agentCallId, nowIso) {
+  return [jobId, agentCallId === undefined ? 0 : 1, agentCallId ?? null, agentCallId ?? null, nowIso];
+}
+
+// Normal delivery is once per attempt. A handoff-only grant must also
+// have shown this particular call the receipt instruction. Preserve the
+// original application and record each such delivery in its metadata.
+const UNSEEN_FEEDBACK = `AND NOT EXISTS (
+  SELECT 1 FROM agent_interaction_applications a
+  WHERE a.interaction_id = agent_interactions.id AND a.attempt_id IS ?
+    AND (? IS NULL OR json_extract(a.metadata_json, ?) IS NOT NULL)
+)`;
+
+function receiptPath(callId) {
+  return `$.handoff_receipts."${callId}"`;
+}
+
+function selectPendingOperatorFeedback(db, {
+  job_id, nowIso, limit = 20, agent_call_id = undefined, excludeAttempt = undefined, receipt = null,
+}) {
+  const safeLimit = Math.min(100, Math.max(1, Number.parseInt(String(limit), 10) || 20));
+  const params = pendingFeedbackParams(job_id, agent_call_id, nowIso);
+  // Apply call and delivery filters before LIMIT so earlier batches and
+  // feedback for siblings cannot hide a new item from the next tool result.
+  const unseen = excludeAttempt === undefined ? "" : UNSEEN_FEEDBACK;
+  if (unseen) params.push(excludeAttempt, receipt, receipt);
+  return db.prepare(`
+    SELECT * ${PENDING_FEEDBACK} ${unseen}
+    ORDER BY created_at ASC, id ASC LIMIT ?
+  `).all(...params, safeLimit).map(normalizeRow);
 }
 
 function feedbackToolPayload(row) {
@@ -577,6 +606,7 @@ export function applyActiveAgentInteractionsForAttempt({
   agent_call_id = null,
   limit = 20,
   first_delivery_only = false,
+  handoff_receipt = false,
   tool_name = null,
 } = {}) {
   const jobId = normalizePositiveInt(job_id);
@@ -607,32 +637,21 @@ export function applyActiveAgentInteractionsForAttempt({
     return candidates;
   }
 
+  const receipt = first_delivery_only && handoff_receipt && agentCallId ? receiptPath(agentCallId) : null;
   const applied = runImmediateTransaction(db, () => {
-    let candidates = selectPendingOperatorFeedback(db, {
-      job_id: jobId,
-      agent_call_id: agentCallId,
-      nowIso,
-      // Direct delivery must advance past already-delivered, unacknowledged
-      // items when more than one result-sized batch is pending.
-      limit: first_delivery_only ? 100 : limit,
+    const candidates = selectPendingOperatorFeedback(db, {
+      receipt,
+      job_id: jobId, agent_call_id: agentCallId, nowIso, limit,
+      excludeAttempt: first_delivery_only ? attemptId : undefined,
     });
-    let includeGuide = false;
-    if (first_delivery_only) {
-      if (!candidates.length) return [];
-      // Both the owner and the MCP process can win the first live delivery.
-      // Claim the guide in the same transaction as the item, per agent call.
-      // Startup guidance and recovery reads must not consume it.
-      const applications = db.prepare(`
-        SELECT interaction_id, agent_call_id, json_extract(metadata_json, '$.feedback_guide') AS guide
-        FROM agent_interaction_applications WHERE job_id = ? AND attempt_id IS ?
-      `).all(jobId, attemptId);
-      includeGuide = !applications.some(row => row.agent_call_id === agentCallId && row.guide);
-      const alreadyDelivered = new Set(applications.map(row => Number(row.interaction_id)));
-      const safeLimit = Math.min(100, Math.max(1, Number.parseInt(String(limit), 10) || 20));
-      candidates = candidates
-        .filter((row) => !alreadyDelivered.has(row.id))
-        .slice(0, safeLimit);
-    }
+    if (!candidates.length) return [];
+    // The owner and MCP process race for the first live delivery. Claim the
+    // guide in the same transaction, excluding startup and recovery reads.
+    let includeGuide = first_delivery_only && !handoff_receipt && !db.prepare(`
+      SELECT 1 FROM agent_interaction_applications
+      WHERE job_id = ? AND attempt_id IS ? AND agent_call_id IS ?
+        AND json_extract(metadata_json, '$.feedback_guide') = 1
+    `).get(jobId, attemptId, agentCallId);
     const insert = db.prepare(`
       INSERT OR IGNORE INTO agent_interaction_applications (
         interaction_id, work_item_id, job_id, attempt_id, agent_call_id, applied_at, result, metadata_json
@@ -648,14 +667,22 @@ export function applyActiveAgentInteractionsForAttempt({
     const updateMetadata = db.prepare(`
       UPDATE agent_interactions SET metadata_json = ? WHERE id = ?
     `);
+    const markReceipt = receipt && db.prepare(`
+      UPDATE agent_interaction_applications
+      SET metadata_json = json_set(COALESCE(metadata_json, '{}'), ?, ?)
+      WHERE interaction_id = ? AND attempt_id IS ?
+    `);
     const rows = [];
     for (const row of candidates) {
       // The application row is a delivery AUDIT, not a delivery gate: an item
       // stays recoverable until it is acknowledged. Direct delivery filters
       // this audit state separately so normal tool results get one copy while
       // the internal recovery getter can still re-read an unacked item.
-      const info = insert.run(row.id, row.work_item_id, row.job_id, attemptId, agentCallId, nowIso,
-        includeGuide ? JSON.stringify({ feedback_guide: true }) : null);
+      const existing = markReceipt?.run(receipt, nowIso, row.id, attemptId);
+      const info = existing?.changes ? existing : insert.run(
+        row.id, row.work_item_id, row.job_id, attemptId, agentCallId, nowIso,
+        receipt ? JSON.stringify({ handoff_receipts: { [agentCallId]: nowIso } })
+          : includeGuide ? JSON.stringify({ feedback_guide: true }) : null);
       update.run(nowIso, nowIso, nowIso, row.id);
       updateMetadata.run(retrievedMetadataJson(row, nowIso, tool_name), row.id);
       if (includeGuide && info.changes > 0) {
@@ -792,21 +819,8 @@ export function hasPendingOperatorFeedbackForJob(jobId) {
 export function countPendingOperatorFeedbackForJob(jobId, agentCallId = undefined) {
   const normalizedJobId = normalizePositiveInt(jobId);
   if (!normalizedJobId) return 0;
-  const row = getDb().prepare(`
-    SELECT COUNT(*) AS count
-    FROM agent_interactions
-    WHERE job_id = ?
-      AND (? = 0 OR agent_call_id = ? OR (agent_call_id IS NULL AND NOT EXISTS (
-        SELECT 1 FROM agent_calls WHERE id = ? AND parent_agent_call_id IS NOT NULL
-      )))
-      AND direction = 'user_to_agent'
-      AND kind IN ('nudge','answer','scope_request','status_request')
-      AND status IN ('active','answered')
-      AND blocking_policy IN ('checkpoint','wait')
-      AND ack_state = 'pending'
-      AND ack_decision IS NULL
-      AND (expires_at IS NULL OR expires_at > ?)
-  `).get(normalizedJobId, agentCallId === undefined ? 0 : 1, agentCallId ?? null, agentCallId ?? null, now());
+  const row = getDb().prepare(`SELECT COUNT(*) AS count ${PENDING_FEEDBACK}`)
+    .get(...pendingFeedbackParams(normalizedJobId, agentCallId, now()));
   return Number(row?.count || 0);
 }
 
@@ -850,7 +864,7 @@ export function getOperatorFeedbackForJob({
  * recovery getter, this returns each pending item at most once per attempt so
  * parallel/batched tool results do not repeat the same operator message.
  * @param {{job_id?: number|string, attempt_id?: number|null,
- * agent_call_id?: number|null, limit?: number, tool_name?: string|null}} [options]
+ * agent_call_id?: number|null, limit?: number, tool_name?: string|null, handoff_receipt?: boolean}} [options]
  */
 export function takeOperatorFeedbackDeliveryForToolResult({
   job_id,
@@ -858,6 +872,7 @@ export function takeOperatorFeedbackDeliveryForToolResult({
   agent_call_id = null,
   limit = 20,
   tool_name = null,
+  handoff_receipt = false,
 } = {}) {
   const jobId = normalizePositiveInt(job_id);
   if (!jobId) return null;
@@ -868,6 +883,7 @@ export function takeOperatorFeedbackDeliveryForToolResult({
     agent_call_id,
     limit,
     first_delivery_only: true,
+    handoff_receipt,
     tool_name,
   });
   if (!delivered.length) return null;
@@ -881,6 +897,34 @@ export function takeOperatorFeedbackDeliveryForToolResult({
     ack_tool: "ack_operator_feedback",
     items: feedback,
   };
+}
+
+// A narrowed session may confirm receipt only for items already shown to
+// this exact call with the handoff instruction. A new item pauses handoff
+// again. Leave failed submissions pending and never infer an agent decision.
+export function stageWithOperatorFeedback(jobId, attemptId, agentCallId, allowReceipt, stage) {
+  if (!jobId) return stage();
+  const db = getDb();
+  const path = allowReceipt && agentCallId ? receiptPath(agentCallId) : null;
+  const blocked = db.prepare(`SELECT 1 ${PENDING_FEEDBACK} ${path ? UNSEEN_FEEDBACK : ""}`);
+  const filter = path ? [attemptId, path, path] : [];
+  if (blocked.get(...pendingFeedbackParams(jobId, agentCallId, now()), ...filter)) return null;
+
+  // Validate and materialize the report without holding a write lock. Check
+  // again when writing it so feedback arriving during validation pauses it.
+  return stage(persist => runImmediateTransaction(db, () => {
+    const at = now();
+    const params = pendingFeedbackParams(jobId, agentCallId, at);
+    if (blocked.get(...params, ...filter)) return null;
+    const receipt = persist();
+    if (!path || receipt.repair) return receipt;
+    const result = db.prepare(`
+      UPDATE agent_interactions SET ack_state = 'acknowledged', acknowledged_at = ?, updated_at = ?
+      WHERE id IN (SELECT id ${PENDING_FEEDBACK})
+    `).run(at, at, ...params);
+    if (result.changes) notifyQueueStateChanged({ reason: "operator_feedback_acknowledged", jobId });
+    return receipt;
+  }));
 }
 
 export function acknowledgeOperatorFeedback({
