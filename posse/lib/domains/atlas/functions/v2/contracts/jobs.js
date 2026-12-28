@@ -93,6 +93,9 @@
  * @property {number} ledger_entries_appended
  * @property {string | null} view_written     Absolute path of the produced view file, or null if no view was materialized.
  * @property {string | null} view_etag        ViewMeta.built_at or a derived ETag.
+ * @property {"current" | "cursor" | "replay" | "clone" | "build"} [wi_view_action] View operation for this WI warm.
+ * @property {number} [wi_writer_wait_ms] Time queued behind other conductor writes.
+ * @property {boolean} [wi_shared] True for a follower of an identical queued WI request.
  * @property {number} [wi_publication_ms] Time spent warming and mounting the WI view.
  * @property {boolean} [wi_source_verified]  Post-commit WI source and mounted view were refreshed successfully.
  * @property {number} [wi_source_seq]         Exact ledger sequence containing committed proof, before the live overlay.

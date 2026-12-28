@@ -35,6 +35,7 @@ import {
   treeCompressionInputSignature,
   treeCompressionSnapshotIsValidEmpty,
 } from "../../functions/v2/tree-compression.js";
+import { ATLAS_TREE_COMPRESSION_DEFAULT_MAX_SEEDS } from "../../../../catalog/atlas.js";
 import { normalizeTreeCompressionMode } from "../../functions/v2/tree-compression-policy.js";
 import { runSqliteWrite } from "../../../../shared/concurrency/functions/sqlite-gate.js";
 import { ATLAS_SCIP_ROWS_SPEC_VERSION, normalizeLangFromScip } from "../../functions/v2/scip/to-rows.js";
@@ -115,7 +116,7 @@ export function viewFingerprintForOptions(options = {}) {
   const treeCompressionMode = normalizeTreeCompressionMode(options.treeCompressionMode);
   const treeCompressionMaxSeeds = treeCompressionMode === "off"
     ? null
-    : (positiveIntOrNull(options.treeCompressionMaxSeeds) ?? null);
+    : (positiveIntOrNull(options.treeCompressionMaxSeeds) ?? ATLAS_TREE_COMPRESSION_DEFAULT_MAX_SEEDS);
   return sha256Hex(JSON.stringify({
     schema_version: VIEW_SCHEMA_VERSION,
     parser_contract: ATLAS_PARSER_VERSION,
@@ -404,6 +405,22 @@ export class ViewBuilder {
       });
       /** @type {Set<string>} */
       const rematerialize = new Set();
+      // A definition added or removed elsewhere can change a previously
+      // unique match (including its confidence). Collect bound callers on
+      // both sides of the change, before deleted targets lose their IDs.
+      const changedPaths = JSON.stringify([...after.keys()]);
+      const collectBoundCallers = () => {
+        const rows = db.prepare(`
+          SELECT DISTINCT e.repo_rel_path FROM edges e
+          JOIN symbols target ON target.global_id = e.to_global_id
+          WHERE e.source = 'treesitter' AND target.name IN (
+            SELECT name FROM symbols WHERE repo_rel_path IN (SELECT value FROM json_each(?))
+          )`).all(changedPaths);
+        for (const row of /** @type {Array<{repo_rel_path: string}>} */ (rows)) {
+          rematerialize.add(row.repo_rel_path);
+        }
+      };
+      collectBoundCallers();
       let applied = 0;
       emitPhase("entries", 0, entries.length);
       for (const e of entries) {
@@ -416,6 +433,7 @@ export class ViewBuilder {
           emitPhase("entries", applied, entries.length);
         }
       }
+      collectBoundCallers();
       for (const caller of callers) rematerialize.add(caller);
       // Edges materialize after every entry's symbols, against the resulting
       // snapshot, exactly as a full build would bind them.
@@ -426,8 +444,9 @@ export class ViewBuilder {
           ? createScipTargets(ledgerDb, buildScipMonikerIndex(ledgerDb, snapshot, legacySourcesByHash))
           : null,
       });
+      const blobToPaths = pathsByBlob(snapshot);
       for (const repoRelPath of rematerialize) {
-        materializePathEdges(db, ledgerRows, snapshot, repoRelPath);
+        materializePathEdges(db, ledgerRows, snapshot, blobToPaths, repoRelPath);
       }
     })();
     // New symbols may now satisfy references that were previously
@@ -677,13 +696,7 @@ async function populateSymbolsAndEdges(viewDb, ledgerDb, pathToBlob, useLayerMer
   // (two full sweeps over pathToBlob) plus a slice for parent backfill + resolver.
   const pathCount = pathToBlob.size;
   // Build reverse map content_hash -> [paths] for cross-blob edge resolution.
-  /** @type {Map<string, string[]>} */
-  const blobToPaths = new Map();
-  for (const [p, h] of pathToBlob) {
-    const list = blobToPaths.get(h) || [];
-    list.push(p);
-    blobToPaths.set(h, list);
-  }
+  const blobToPaths = pathsByBlob(pathToBlob);
 
   const legacySourcesByHash = readLegacySourcesByHash(ledgerDb);
   const ledgerRows = createLedgerRowReader(ledgerDb, useLayerMerge, {
@@ -1154,6 +1167,18 @@ function applyEntrySymbols(viewDb, ledgerDb, entry, options = {}) {
   }
 }
 
+/** @param {Map<string, string>} pathToBlob */
+function pathsByBlob(pathToBlob) {
+  /** @type {Map<string, string[]>} */
+  const blobToPaths = new Map();
+  for (const [p, h] of pathToBlob) {
+    const list = blobToPaths.get(h) || [];
+    list.push(p);
+    blobToPaths.set(h, list);
+  }
+  return blobToPaths;
+}
+
 /**
  * Replace the edges of one materialized path, binding them against
  * `snapshot` (and the reader's moniker targets) as a full build does. A path
@@ -1162,19 +1187,12 @@ function applyEntrySymbols(viewDb, ledgerDb, entry, options = {}) {
  * @param {import("better-sqlite3").Database} viewDb
  * @param {ReturnType<typeof createLedgerRowReader>} ledgerRows
  * @param {Map<string, string>} snapshot
+ * @param {Map<string, string[]>} blobToPaths
  * @param {string} onlyPath
  */
-function materializePathEdges(viewDb, ledgerRows, snapshot, onlyPath) {
+function materializePathEdges(viewDb, ledgerRows, snapshot, blobToPaths, onlyPath) {
   const content_hash = snapshot.get(onlyPath);
   if (!content_hash) return;
-
-  /** @type {Map<string, string[]>} */
-  const blobToPaths = new Map();
-  for (const [p, h] of snapshot) {
-    const list = blobToPaths.get(h) || [];
-    list.push(p);
-    blobToPaths.set(h, list);
-  }
 
   viewDb.prepare(
     "DELETE FROM edges WHERE from_global_id IN (SELECT global_id FROM symbols WHERE repo_rel_path = ?)",

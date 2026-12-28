@@ -142,3 +142,29 @@ export async function publishForkedBaselineView(builder, ledger, {
     }
   }
 }
+
+/**
+ * Run a guarded update on a private snapshot. The caller holds the destination
+ * writer lock. Validate the closed candidate synchronously just before rename.
+ *
+ * @param {ViewBuilder} builder
+ * @param {string} destPath
+ * @param {(view: View) => Promise<void>} apply
+ * @param {() => boolean} validate
+ */
+export async function publishUpdatedView(builder, destPath, apply, validate) {
+  const stagedPath = createCloneStagingPath(destPath);
+  let published = false;
+  try {
+    builder.cloneView({ sourcePath: destPath, destPath: stagedPath });
+    const candidate = View.mount({ dbPath: stagedPath, mode: "readwrite" });
+    try { await apply(candidate); }
+    finally { candidate.close(); }
+    if (!validate()) return false;
+    publishStagedViewClone(stagedPath, destPath);
+    published = true;
+    return true;
+  } finally {
+    if (!published) removeSqliteFile(stagedPath);
+  }
+}

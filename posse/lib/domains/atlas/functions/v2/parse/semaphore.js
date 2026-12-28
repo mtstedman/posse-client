@@ -1,9 +1,10 @@
 // @ts-check
 
+import { ConductorWriteQueue } from "../../../classes/v2/ConductorWriteQueue.js";
 import { ParseSemaphore } from "../../../classes/v2/ParseSemaphore.js";
 
 export function createDbWriteSemaphore() {
-  return new ParseSemaphore(1);
+  return new ConductorWriteQueue();
 }
 
 export function createScipStageSemaphore(max) {

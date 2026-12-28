@@ -161,6 +161,7 @@ runDaemonThread(async (payload, _message, emitProgress) => {
       const ledger = await getLedger(request.ledgerPath, request.dbPath);
       const { ParseEngine } = await import("../../../classes/v2/ParseEngine.js");
       const { sharedParserAdapter } = await import("../../../classes/v2/ParserAdapter.js");
+      let progress = emitProgress;
       const engine = new ParseEngine({
         ledger,
         parserAdapter: sharedParserAdapter,
@@ -172,7 +173,7 @@ runDaemonThread(async (payload, _message, emitProgress) => {
         // Stream ParseEngine's per-stage progress back over the daemon's progress
         // channel so callers (the TUI readiness bars) can render live movement —
         // this is the per-stage progress the strict request/response path dropped.
-        onProgress: (event) => emitProgress(event),
+        onProgress: (event) => progress(event),
         // Embeddings run AFTER the write-queue slot is released (flush below):
         // the encode pass is the longest warm stage and read-only w.r.t. the
         // ledger/view writers, so queued merges/warms must not wait behind it.
@@ -182,7 +183,10 @@ runDaemonThread(async (payload, _message, emitProgress) => {
         || purpose === "wi-catchup"
         || purpose === "wi-prefetch"
         || purpose === "wi-live";
-      const result = await dbWrite.run(() => engine.handleWarmJob(request.job ?? { paths: request.paths ?? [] }));
+      const result = await dbWrite.runWarm(request, (emit) => {
+        progress = emit;
+        return engine.handleWarmJob(request.job ?? { paths: request.paths ?? [] });
+      }, emitProgress);
       if (!targetLocal && result?.embeddings_deferred === true) {
         const flushKey = `embedding-flush-${++embeddingFlushSeq}`;
         pendingEmbeddingFlushes.set(flushKey, {

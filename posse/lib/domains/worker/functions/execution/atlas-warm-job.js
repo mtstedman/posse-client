@@ -998,6 +998,12 @@ async function runRealWarmer({ payload, branch, paths, worker, jobId, baselineBr
               ...warmTelemetry,
               outcome: atlasWarmCompletionStatus(result) === "succeeded" ? "ok" : "error",
               duration_ms: nowMs() - conductorStartedAt,
+              ...(purpose === "wi" ? {
+                writer_queue_ms: result?.wi_writer_wait_ms ?? null,
+                publication_ms: result?.wi_publication_ms ?? null,
+                view_action: result?.wi_view_action ?? null,
+                shared: result?.wi_shared === true,
+              } : {}),
               paths_indexed: Number(result?.paths_indexed) || 0,
               blobs_ingested: Number(result?.blobs_ingested) || 0,
               ledger_entries_appended: Number(result?.ledger_entries_appended) || 0,

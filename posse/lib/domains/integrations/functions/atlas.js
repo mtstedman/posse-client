@@ -1958,6 +1958,8 @@ async function v2JoinResultAsync(args = {}) {
     appendRunTelemetry("diagnostics", { kind: "atlas.worktree_join", work_item_id: workItemId,
       ledger_open_ms: opened - opening, fork_and_close_ms: forked - opened, fork_queue_ms: forkWaitMs,
       source_verification_ms: refreshed.verification_ms, conductor_ms: refreshed.conductor_ms,
+      writer_queue_ms: refreshed.wi_writer_wait_ms ?? null, shared: refreshed.wi_shared === true,
+      view_action: refreshed.wi_view_action ?? null,
       publication_within_conductor_ms: refreshed.wi_publication_ms ?? null, lease_generation: leaseGeneration });
     return {
       attempted: true,

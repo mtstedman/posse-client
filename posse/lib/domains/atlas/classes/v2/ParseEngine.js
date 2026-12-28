@@ -67,7 +67,7 @@ import {
   removeSqliteFile,
   viewFreshness,
 } from "../../functions/v2/view-health.js";
-import { publishClonedView, publishForkedBaselineView } from "../../functions/v2/view-clone-publication.js";
+import { publishUpdatedView, publishClonedView, publishForkedBaselineView } from "../../functions/v2/view-clone-publication.js";
 import { ledgerHasCurrentParsedBlob, reconcileScipCoveredParseGaps, shouldMergeTreeSitterRowsForScipBlob } from "../../functions/v2/parse/layer-coverage.js";
 import { viewCanServeBranch } from "../../functions/v2/view-can-serve.js";
 import { sourceStatRecord, sourceStatMatches } from "../../functions/v2/source-stats.js";
@@ -92,6 +92,7 @@ import {
   shouldInspectSourceForMinification,
 } from "../../functions/v2/parser/index-filters.js";
 import { sha256Hex } from "../../functions/v2/hash.js";
+import { publishWiSnapshots } from "../../functions/v2/wi-source-snapshots.js";
 import {
   assertWiRefreshKeepsSource,
   materializeWiCommitPaths,
@@ -100,7 +101,7 @@ import {
   wiPathsDifferingFromCommit,
   wiLivePaths,
 } from "../../functions/v2/wi-source-proof.js";
-import { ATLAS_SCIP_WARM_PURPOSES, ATLAS_WI_REFRESH_MAX_SOURCE_PASSES, ATLAS_MAIN_GENERATION_PURPOSES } from "../../../../catalog/atlas.js";
+import { ATLAS_TREE_COMPRESSION_DEFAULT_MAX_SEEDS, ATLAS_SCIP_WARM_PURPOSES, ATLAS_WI_REFRESH_MAX_SOURCE_PASSES, ATLAS_MAIN_GENERATION_PURPOSES } from "../../../../catalog/atlas.js";
 import { ATLAS_EVENTS } from "../../functions/v2/contracts/events.js";
 import { ingestScipFile, listScipFiles, scipIngestRecordedArtifact } from "../../functions/v2/scip/ingester.js";
 import { mergeLayerRows } from "../../functions/v2/ledger/layer-merge.js";
@@ -285,7 +286,7 @@ export class ParseEngine {
       this.#runtimeConfig?.treeCompressionMaxSeeds
         ?? this.#runtimeConfig?.atlasTreeCompressionMaxSeeds
         ?? this.#runtimeConfig?.atlas_tree_compression_max_seeds,
-      80,
+      ATLAS_TREE_COMPRESSION_DEFAULT_MAX_SEEDS,
     );
     this.#onProgress = typeof onProgress === "function" ? onProgress : null;
     this.#deferEmbeddings = deferEmbeddings === true;
@@ -1192,37 +1193,38 @@ export class ParseEngine {
             const { sourceRoot, head: indexedCommit } = await verifyWiSource({ repoRoot: this.#repoRoot,
               worktreePath: payload.worktree_path, commitSha: payload.commit_sha });
             const tree = await wiCommitTree(sourceRoot, indexedCommit);
-            const snapshot = this.#ledger.pathSnapshotAt(branch, this.#ledger.headSeq(branch));
+            const head = this.#ledger.headSeq(branch);
+            const snapshot = this.#ledger.pathSnapshotAt(branch, head);
             await assertWiRefreshKeepsSource({ worktreePath: sourceRoot, commitSha: payload.commit_sha,
               head: indexedCommit, tree, snapshot });
             const paths = [...new Set([...tree.keys(), ...snapshot.keys()])];
             base.paths_considered = paths.length;
-            await this.#indexWiCommitPaths({ paths, tree, branch, base, sourceRoot, commitSha: indexedCommit });
+            // Collect both projections before advancing the public branch.
+            // A repeated refresh can reuse the earlier committed checkpoint.
+            const committed = new Map(snapshot);
+            await this.#indexWiCommitPaths({ stagedSnapshot: committed, paths, tree, branch, base, sourceRoot, commitSha: indexedCommit });
             if (base.skipped.some((skip) => !ACCOUNTED_EXCLUSION_REASONS.has(skip.reason))) {
               throw new Error("WI source refresh did not index every eligible path");
             }
             await verifyWiSource({ repoRoot: this.#repoRoot,
               worktreePath: sourceRoot, commitSha: indexedCommit });
             base.wi_source_commit = indexedCommit;
-            // Pin committed proof before restoring the agent-facing live
-            // overlay. The latest branch head is allowed to contain edits;
-            // consumers needing committed evidence use this exact sequence.
-            base.wi_source_seq = this.#ledger.headSeq(branch);
+            const live = new Map(committed);
             const livePaths = await wiLivePaths(sourceRoot, indexedCommit);
             if (livePaths.length > 0) {
-              await this.#indexPaths({ paths: livePaths, branch, base, sourceRoot });
+              await this.#indexPaths({ paths: livePaths, branch, base, sourceRoot, stagedSnapshot: live });
               if (base.skipped.some((skip) => !ACCOUNTED_EXCLUSION_REASONS.has(skip.reason))) {
                 throw new Error("WI live overlay did not index every eligible path");
               }
             }
-            // Live edits usually reconcile the mounted view before the commit
-            // lands. When it already holds this ledger head, check it in place
-            // (as the worktree join does) instead of building a parked copy
-            // that the mount below would leave unused.
+            await publishWiSnapshots({ ledger: this.#ledger, branch, head, current: snapshot, committed, live, base });
+            // A mounted WI view can already be current or a few entries
+            // behind. Warm it directly, preserving the old generation until
+            // the replacement is complete. Explicit destinations still win.
             const mountedViewPath = worktreeViewPath(sourceRoot);
-            const mountedIsCurrent = !payload.out_view_path && !!this.#currentViewMeta(mountedViewPath, branch);
+            const reuseMount = !payload.out_view_path && fs.existsSync(mountedViewPath);
             const publicationStarted = nowMs();
-            await this.#warmWi(mountedIsCurrent ? { ...payload, out_view_path: mountedViewPath } : payload, base);
+            await this.#warmWi(reuseMount ? { ...payload, out_view_path: mountedViewPath } : payload, base);
             const mounted = await this.mountForWorktreeAsync({ workItemId: payload.work_item_id, ledgerBranch: branch, worktreePath: sourceRoot });
             // An unchanged mount published nothing: the view #warmWi wrote, and
             // stamped view_etag from, stays the one reported.
@@ -1445,7 +1447,7 @@ export class ParseEngine {
           layerMerge: this.#viewLayerMerge,
         });
         try { existing.view.close(); } catch { /* ignore */ }
-        if (canServe.ok) {
+        if (canServe.ok && this.#viewMetaMatchesBuildMode(existing.meta)) {
           // Already mounted, readable, and current for the target branch.
           return { from: "none", viewPath: dest };
         }
@@ -1454,6 +1456,10 @@ export class ParseEngine {
       // fallback stages a closed SQLite snapshot before atomic publication.
     }
 
+    // Only an untouched fork can be served by its parent. Rebranding a
+    // parent with a nonzero WI sequence would hide the branch's own edits.
+    const parentCloneSeq = branchRec && this.#ledger.headSeq(branchName) === 0
+      ? branchRec.parent_seq : null;
     if (fs.existsSync(warmed)) {
       const warmedProbe = openViewWithMeta(warmed, View);
       const canMountWarmed = warmedProbe.ok
@@ -1461,13 +1467,13 @@ export class ParseEngine {
             meta: warmedProbe.meta,
             ledger: this.#ledger,
             branch: targetBranch,
-            allowParentBranchAtSeq: branchRec?.parent_seq ?? null,
+            allowParentBranchAtSeq: parentCloneSeq,
             parentBranch: branchRec?.parent_branch || this.#defaultBranch,
             layerMerge: this.#viewLayerMerge,
           })
         : { ok: false };
       try { if (warmedProbe.ok) warmedProbe.view.close(); } catch { /* ignore */ }
-      if (canMountWarmed.ok) {
+      if (canMountWarmed.ok && warmedProbe.ok && this.#viewMetaMatchesBuildMode(warmedProbe.meta)) {
         publishClonedView(this.#builder, warmed, dest, branchRec
           ? {
             branch: branchRec.name,
@@ -1492,7 +1498,7 @@ export class ParseEngine {
             meta: mainProbe.meta,
             ledger: this.#ledger,
             branch: targetBranch,
-            allowParentBranchAtSeq: branchRec?.parent_seq ?? null,
+            allowParentBranchAtSeq: parentCloneSeq,
             parentBranch: branchRec?.parent_branch || this.#defaultBranch,
             layerMerge: this.#viewLayerMerge,
           })
@@ -1500,7 +1506,7 @@ export class ParseEngine {
       if (mainProbe.ok) {
         try { mainProbe.view.close(); } catch { /* ignore */ }
       }
-      if (canCloneMain.ok) {
+      if (canCloneMain.ok && mainProbe.ok && this.#viewMetaMatchesBuildMode(mainProbe.meta)) {
         publishClonedView(this.#builder, main, dest, branchRec
           ? {
             branch: branchRec.name,
@@ -1931,9 +1937,9 @@ export class ParseEngine {
    * sibling dirties while the checkout is being read are re-read from the
    * commit in a bounded follow-up pass.
    *
-   * @param {{ paths: string[], tree: Map<string, { mode: string, type: string, oid: string }>, branch: string, base: AtlasWarmJobResult, sourceRoot: string, commitSha: string }} args
+   * @param {{ paths: string[], tree: Map<string, { mode: string, type: string, oid: string }>, branch: string, base: AtlasWarmJobResult, sourceRoot: string, commitSha: string, stagedSnapshot: Map<string, string> }} args
    */
-  async #indexWiCommitPaths({ paths, tree, branch, base, sourceRoot, commitSha }) {
+  async #indexWiCommitPaths({ paths, tree, branch, base, sourceRoot, commitSha, stagedSnapshot }) {
     const overlayRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), "posse-wi-commit-"));
     const commitSource = { root: overlayRoot, paths: /** @type {Map<string, string | null>} */ (new Map()) };
     try {
@@ -1947,7 +1953,7 @@ export class ParseEngine {
         }
         const materialized = await materializeWiCommitPaths({ worktreePath: sourceRoot, tree, paths: unread, overlayRoot });
         for (const [repoRelPath, sourcePath] of materialized) commitSource.paths.set(repoRelPath, sourcePath);
-        await this.#indexPaths({ paths: pass === 0 ? paths : unread, branch, base, sourceRoot, commitSource });
+        await this.#indexPaths({ paths: pass === 0 ? paths : unread, branch, base, sourceRoot, commitSource, stagedSnapshot });
       }
     } finally {
       await fs.promises.rm(overlayRoot, { recursive: true, force: true });
@@ -1955,31 +1961,101 @@ export class ParseEngine {
   }
 
   /**
-   * Meta of the view at `viewPath` when it is the current materialization of
-   * `branch` at its ledger head under this engine's build mode; null when it
-   * is missing, unreadable, or stale.
-   *
-   * @param {string} viewPath
-   * @param {string} branch
-   * @returns {import("../../functions/v2/contracts/schemas.js").ViewMeta | null}
+   * A matching cursor alone cannot rule out an interrupted materialization.
+   * Check the entire path map and derived state before carrying a WI forward.
+   * @param {View} view
+   * @param {Map<string, string>} expected
    */
-  #currentViewMeta(viewPath, branch) {
-    if (!fs.existsSync(viewPath)) return null;
-    let meta = null;
+  #wiViewMatches(view, expected) {
+    const db = view._unsafeDb();
+    if (!inspectViewMaterialization(db, {
+      treeCompressionMode: this.#treeCompressionMode, allowCarriedMlLabels: true,
+    }).ok) return false;
+    const rows = /** @type {Array<{repo_rel_path: string, content_hash: string}>} */ (
+      db.prepare("SELECT repo_rel_path, content_hash FROM path_to_blob").all()
+    );
+    return rows.length === expected.size && rows.every(row => expected.get(row.repo_rel_path) === row.content_hash);
+  }
+
+  /**
+   * Caller holds the canonical view writer lock. Only a change to the actual
+   * materialization needs replay or a build. A new committed proof followed
+   * by the very same overlay can leave the final materialization unchanged.
+   * @param {string} outPath
+   * @param {string} branch
+   * @param {AtlasWarmJobResult} base
+   */
+  async #reuseWiView(outPath, branch, base) {
+    const fork = this.#ledger.getBranch(branch);
+    if (!fork || /** @type {any} */ (base)._forceViewRebuild) return null;
+    const head = this.#ledger.headSeq(branch);
+    const compatible = (meta, seq) => meta.branch === branch && meta.ledger_seq === seq
+      && meta.parent_branch === (fork.parent_branch ?? null)
+      && meta.parent_seq === (fork.parent_seq ?? null)
+      && this.#viewMetaMatchesBuildMode(meta);
+    const stillCurrent = () => {
+      const latest = this.#ledger.getBranch(branch);
+      return latest && latest.parent_branch === fork.parent_branch && latest.parent_seq === fork.parent_seq
+        && this.#ledger.headSeq(branch) === head;
+    };
+    const probe = openViewWithMeta(outPath, View);
+    if (!probe.ok) return null;
+    const from = probe.meta.ledger_seq;
+    let unchanged = false;
     try {
-      const view = View.mount({ dbPath: viewPath });
-      try { meta = view.metaLocal(); }
-      finally { view.close(); }
-    } catch {
-      // Corrupt / partial file: the caller rebuilds from the ledger.
-      return null;
+      if (!Number.isSafeInteger(from) || from < 0 || from > head || !compatible(probe.meta, from)) return null;
+      if (!fork.parent_branch) return from === head ? probe.meta : null;
+      if (probe.meta.layer_row_count == null) return null;
+      unchanged = this.#wiViewMatches(probe.view, this.#ledger.pathSnapshotAt(branch, head));
+      if (from === head) {
+        if (!unchanged || !stillCurrent()) return null;
+        base.wi_view_action = "current";
+        return probe.meta;
+      }
+    } finally { probe.view.close(); }
+
+    if (unchanged) {
+      // Never attach an old Git identity to a live overlay. Update the cursor
+      // in one SQLite transaction, without copying the graph or evicting it.
+      const view = View.mount({ dbPath: outPath, mode: "readwrite" });
+      try {
+        const db = view._unsafeDb();
+        const advanced = db.transaction(() => {
+          const meta = view.metaLocal();
+          if (!compatible(meta, from) || meta.layer_row_count == null
+            || !this.#wiViewMatches(view, this.#ledger.pathSnapshotAt(branch, from))
+            || !this.#wiViewMatches(view, this.#ledger.pathSnapshotAt(branch, head))
+            || !stillCurrent()) return null;
+          db.prepare("UPDATE meta SET value = ? WHERE key = 'ledger_seq'").run(String(head));
+          db.prepare("DELETE FROM meta WHERE key = 'git_oid'").run();
+          db.prepare("UPDATE meta SET value = ? WHERE key = 'built_at'").run(new Date().toISOString());
+          const result = view.metaLocal();
+          if (!compatible(result, head) || !stillCurrent()) throw new Error("WI changed while advancing the view");
+          return result;
+        }).immediate();
+        if (advanced) base.wi_view_action = "cursor";
+        return advanced;
+      } finally { view.close(); }
     }
-    return meta
-      && meta.branch === branch
-      && meta.ledger_seq === this.#ledger.headSeq(branch)
-      && this.#viewMetaMatchesBuildMode(meta)
-      ? meta
-      : null;
+
+    // Replaying a genuinely changed graph still requires a private candidate.
+    const limit = 64;
+    const entries = this.#ledger.tail(branch, from, { upToSeq: head, limit: limit + 1 });
+    if (entries.length > limit || entries.at(-1)?.seq !== head) return null;
+    let updated = null;
+    const published = await publishUpdatedView(this.#builder, outPath, async (candidate) => {
+      if (!compatible(candidate.metaLocal(), from)
+        || !this.#wiViewMatches(candidate, this.#ledger.pathSnapshotAt(branch, from))) return;
+      await this.#builder.incrementalApply({
+        view: candidate, ledger: this.#ledger, entries, options: this.#viewBuildOptions(),
+      });
+      if (compatible(candidate.metaLocal(), head)
+        && this.#wiViewMatches(candidate, this.#ledger.pathSnapshotAt(branch, head))) updated = candidate.metaLocal();
+    }, () => !!updated && stillCurrent() && this.#viewMetaMatchesBuildMode(updated));
+    if (!published) return null;
+    base.wi_view_action = "replay";
+    base.tail_entries = entries.length;
+    return updated;
   }
 
   /**
@@ -2008,11 +2084,6 @@ export class ParseEngine {
     }
     return await withAtlasViewWriteLock(outPath, async () => {
       if (fs.existsSync(outPath)) {
-        // Already warmed — check whether the existing file is fresh
-        // relative to the current ledger head. Stale views get rebuilt;
-        // current views short-circuit as a no-op success. This keeps the
-        // mount path from serving deltas-old hot-data after `main` has
-        // advanced (post-commit reindex landed but warm wasn't refreshed).
         const branchForFreshness = payload.branch || (
           payload.work_item_id != null ? ledgerBranchForWi(payload.work_item_id) : this.#defaultBranch
         );
@@ -2020,7 +2091,13 @@ export class ParseEngine {
           ? branchForFreshness
           : this.#defaultBranch;
         await this.#emitStage("view", `checking existing view ${path.basename(outPath)}`);
-        const existingMeta = this.#currentViewMeta(outPath, checkBranch);
+        let existingMeta = null;
+        try {
+          existingMeta = await this.#reuseWiView(outPath, checkBranch, base);
+        } catch (error) {
+          if (isAbortLikeError(error)) throw error;
+          logAtlasError("[ParseEngine.#warmWi] reuse failed, rebuilding:", error);
+        }
         if (existingMeta) {
           base.view_written = outPath;
           base.view_etag = existingMeta.built_at;
@@ -2028,9 +2105,6 @@ export class ParseEngine {
           await this.#maybeIngestEmbeddings({ viewPath: outPath, base, purpose: "wi" });
           return base;
         }
-        // Stale or unreadable — drop the complete SQLite family so
-        // buildFrom can write a fresh view at the same path.
-        removeSqliteFile(outPath);
       }
       const branchHint = payload.branch || (
         payload.work_item_id != null ? ledgerBranchForWi(payload.work_item_id) : this.#defaultBranch
@@ -2061,7 +2135,11 @@ export class ParseEngine {
         if (mainProbe.ok) {
           try { mainProbe.view.close(); } catch { /* ignore */ }
         }
-        if (canCloneMain.ok) {
+        // A clone must meet the same build contract as a replay. Otherwise
+        // the first request gets the wrong view and its next edit rebuilds.
+        if (canCloneMain.ok && mainProbe.ok && this.#viewMetaMatchesBuildMode(mainProbe.meta)
+          && !/** @type {any} */ (base)._forceViewRebuild) {
+          base.wi_view_action = "clone";
           await this.#emitStage("view", `cloning main view for ${targetBranch}`);
           publishClonedView(this.#builder, main, outPath, branchRec
             ? {
@@ -2084,6 +2162,7 @@ export class ParseEngine {
           return base;
         }
       }
+      base.wi_view_action = "build";
       await this.#emitStage("view", `building ${targetBranch} view at seq ${atSeq}`);
       const meta = await this.#builder.buildFromAsync({
         ledger: this.#ledger,
@@ -2092,6 +2171,7 @@ export class ParseEngine {
         outPath,
         options: {
           ...this.#viewBuildOptions(),
+          replaceExisting: true,
           warmedForFiles: warmedFiles || undefined,
           // Active 3.4 warming — the hint drives the neighborhood prefetch
           // pass inside buildFrom (callers/callees up to depth hops). Skips
@@ -3004,15 +3084,22 @@ export class ParseEngine {
    * `commitSource` maps paths to committed copies under `commitSource.root`
    * (null: absent from the commit); those are read instead of `sourceRoot`.
    *
-   * @param {{ paths: string[], branch: string, base: AtlasWarmJobResult, sourceRoot?: string, documentIntake?: LanguageLaneDocumentIntake | null, stageScipPaths?: ((paths: string[]) => Promise<unknown>) | null, commitSource?: { root: string, paths: Map<string, string | null> } | null }} args
+   * @param {{ paths: string[], branch: string, base: AtlasWarmJobResult, sourceRoot?: string, stagedSnapshot?: Map<string, string> | null, documentIntake?: LanguageLaneDocumentIntake | null, stageScipPaths?: ((paths: string[]) => Promise<unknown>) | null, commitSource?: { root: string, paths: Map<string, string | null> } | null }} args
    */
-  async #indexPaths({ paths, branch, base, sourceRoot = this.#repoRoot, documentIntake = null, stageScipPaths = null, commitSource = null }) {
+  async #indexPaths({ paths, branch, base, sourceRoot = this.#repoRoot, documentIntake = null, stageScipPaths = null, commitSource = null, stagedSnapshot = null }) {
     const exclusions = repositoryIndexExclusions(this.#repoRoot);
     if (!this.#parser) return;
     await this.#emitStage("snapshot", `loading ${branch} path snapshot`);
     const headSeq = this.#ledger.headSeq(branch);
     // A newly forked branch at local seq 0 still inherits its parent's files.
-    const snapshot = this.#ledger.pathSnapshotAt(branch, headSeq);
+    const snapshot = stagedSnapshot ?? this.#ledger.pathSnapshotAt(branch, headSeq);
+    /** @param {import("../../functions/v2/contracts/api.js").LedgerAppendInput} entry */
+    const appendDelta = async entry => {
+      if (stagedSnapshot) return;
+      if (entry.before_content_hash) recordStaleEmbeddingHash(base, entry.before_content_hash);
+      await this.#ledger.append(entry);
+      base.ledger_entries_appended++;
+    };
     documentIntake?.registerPaths(paths);
     const scipWork = typeof stageScipPaths === "function"
       ? Promise.resolve().then(() => stageScipPaths(paths))
@@ -3124,8 +3211,7 @@ export class ParseEngine {
         text: `removing excluded file ${ordinal}/${total} ${repoRelPath}`,
         language,
       });
-      recordStaleEmbeddingHash(base, before);
-      await this.#ledger.append({
+      await appendDelta({
         branch,
         op: "remove",
         repo_rel_path: repoRelPath,
@@ -3133,7 +3219,6 @@ export class ParseEngine {
         after_content_hash: null,
       });
       await deletePathSourceStat(repoRelPath);
-      base.ledger_entries_appended++;
       snapshot.delete(repoRelPath);
     };
 
@@ -3178,8 +3263,7 @@ export class ParseEngine {
               text: `removing generated source artifact ${ordinal}/${total} ${repo_rel_path}`,
               language: pathLanguage,
             });
-            recordStaleEmbeddingHash(base, before);
-            await this.#ledger.append({
+            await appendDelta({
               branch,
               op: "remove",
               repo_rel_path,
@@ -3187,7 +3271,6 @@ export class ParseEngine {
               after_content_hash: null,
             });
             await deletePathSourceStat(repo_rel_path);
-            base.ledger_entries_appended++;
             snapshot.delete(repo_rel_path);
           }
           /** @type {any} */ (base).generated_artifacts_excluded =
@@ -3219,8 +3302,7 @@ export class ParseEngine {
           });
           const before = snapshot.get(repo_rel_path);
           if (before) {
-            recordStaleEmbeddingHash(base, before);
-            await this.#ledger.append({
+            await appendDelta({
               branch,
               op: "remove",
               repo_rel_path,
@@ -3228,7 +3310,6 @@ export class ParseEngine {
               after_content_hash: null,
             });
             await deletePathSourceStat(repo_rel_path);
-            base.ledger_entries_appended++;
             snapshot.delete(repo_rel_path);
           }
           return;
@@ -3344,8 +3425,7 @@ export class ParseEngine {
           // delta; reparsing and reingesting the identical layer would advance
           // the global materialization epoch for no semantic change.
           base.blobs_reused++;
-          if (beforeHash) recordStaleEmbeddingHash(base, beforeHash);
-          await this.#ledger.append({
+          await appendDelta({
             branch,
             op: beforeHash ? "modify" : "add",
             repo_rel_path,
@@ -3353,7 +3433,6 @@ export class ParseEngine {
             after_content_hash: contentHash,
           });
           await recordPathSourceStat(repo_rel_path, contentHash, fileStat);
-          base.ledger_entries_appended++;
           base.paths_indexed++;
           snapshot.set(repo_rel_path, contentHash);
           await documentIntake?.markTreeSitter({ repo_rel_path, content_hash: contentHash });
@@ -3547,8 +3626,7 @@ export class ParseEngine {
           text: `recording delta ${ordinal}/${total} ${repo_rel_path}`,
           language: pathLanguage,
         });
-        if (before) recordStaleEmbeddingHash(base, before);
-        await this.#ledger.append({
+        await appendDelta({
           branch,
           op: before ? "modify" : "add",
           repo_rel_path,
@@ -3556,7 +3634,6 @@ export class ParseEngine {
           after_content_hash: parsed.content_hash,
         });
         await recordPathSourceStat(repo_rel_path, parsed.content_hash, fileStat);
-        base.ledger_entries_appended++;
         base.paths_indexed++;
         snapshot.set(repo_rel_path, parsed.content_hash);
         await documentIntake?.markTreeSitter({ repo_rel_path, content_hash: parsed.content_hash });

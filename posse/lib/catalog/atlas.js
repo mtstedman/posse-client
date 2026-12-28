@@ -87,6 +87,8 @@ export const ATLAS_SCIP_WARM_PURPOSES = ATLAS_MAIN_GENERATION_PURPOSES;
 export const ATLAS_AUTO_FEEDBACK_VALUES = Object.freeze(["off", "dry-run", "write"]);
 export const VALID_ATLAS_AUTO_FEEDBACK_MODES = readonlySet(ATLAS_AUTO_FEEDBACK_VALUES);
 
+// Match the native tree compressor when max_seeds is omitted.
+export const ATLAS_TREE_COMPRESSION_DEFAULT_MAX_SEEDS = 80;
 export const ATLAS_TREE_COMPRESSION_MODE_VALUES = Object.freeze(["off", "deterministic", "ml"]);
 export const VALID_ATLAS_TREE_COMPRESSION_MODES = readonlySet(ATLAS_TREE_COMPRESSION_MODE_VALUES);
 

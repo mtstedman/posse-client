@@ -1,7 +1,7 @@
 // @ts-check
 import fs from "node:fs";
 import path from "node:path";
-import { gitExecAsync, gitExecBufferAsync } from "../../../git/functions/utils.js";
+import { gitExecAsync, gitExecBufferAsync, isGitCaptureLimitError } from "../../../git/functions/utils.js";
 import { ledgerBranchForWi } from "./runtime-paths.js";
 
 const WI_COMMIT_TREE_MAX_BUFFER = 64 * 1024 * 1024;
@@ -53,12 +53,21 @@ export async function verifyWiSource({ repoRoot, worktreePath, commitSha, signal
   const root = fs.realpathSync(repoRoot);
   const source = fs.realpathSync(worktreePath);
   if (root === source) throw new Error("WI refresh cannot index the trunk checkout");
-  const commonDir = async (cwd) => fs.realpathSync(path.resolve(cwd,
-    String(await gitExecAsync(["rev-parse", "--git-common-dir"], cwd, { signal })).trim()));
-  if (await commonDir(root) !== await commonDir(source)) {
+  // Probe both checkouts on every verification. Read the source identity
+  // and HEAD together, splitting only the final line (paths can contain LF).
+  const [rootDir, sourceInfo] = await Promise.all([
+    gitExecAsync(["rev-parse", "--git-common-dir"], root, { signal }),
+    gitExecAsync(["rev-parse", "--git-common-dir", "HEAD"], source, { signal }),
+  ]);
+  const info = String(sourceInfo).trimEnd();
+  const split = info.lastIndexOf("\n");
+  const head = info.slice(split + 1);
+  if (split <= 0 || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(head)) {
+    throw new Error("WI refresh could not verify checkout identity and HEAD");
+  }
+  if (fs.realpathSync(path.resolve(root, String(rootDir).trim())) !== fs.realpathSync(path.resolve(source, info.slice(0, split)))) {
     throw new Error("WI refresh worktree belongs to a different repository");
   }
-  const head = String(await gitExecAsync(["rev-parse", "HEAD"], source, { signal })).trim();
   if (head !== commitSha && !(await isAncestorCommit(source, commitSha, head, signal))) {
     throw new Error("WI refresh source no longer contains the committed revision");
   }
@@ -184,6 +193,54 @@ export async function assertWiRefreshKeepsSource({ worktreePath, commitSha, head
     + "deletes none; refusing to publish the WI view");
 }
 
+// Bound both the input list and the buffered reply. Split only on capture
+// overflow. A single large object still gets the native limit without framing.
+const WI_BATCH_OBJECTS = 128;
+const WI_BATCH_BYTES = 8 * 1024 * 1024;
+
+/**
+ * @param {string} cwd
+ * @param {string[]} oids
+ * @returns {AsyncGenerator<Buffer>}
+ */
+async function* readWiBlobs(cwd, oids) {
+  let output;
+  try {
+    output = await gitExecBufferAsync(["cat-file", "--batch"], cwd, {
+      input: oids.join("\n") + "\n", maxBuffer: WI_BATCH_BYTES,
+    });
+  } catch (error) {
+    if (!isGitCaptureLimitError(error)) throw error;
+    if (oids.length === 1) {
+      const bytes = await gitExecBufferAsync(["cat-file", "blob", oids[0]], cwd);
+      if (!Buffer.isBuffer(bytes)) throw new Error("Expected binary WI blob");
+      yield bytes;
+    } else {
+      const mid = Math.floor(oids.length / 2);
+      yield* readWiBlobs(cwd, oids.slice(0, mid));
+      yield* readWiBlobs(cwd, oids.slice(mid));
+    }
+    return;
+  }
+
+  // Only the header is text. A blob may contain any bytes, including
+  // newlines, NULs or a valid-looking header for the next object.
+  if (!Buffer.isBuffer(output)) throw new Error("Expected binary WI blob batch");
+  let offset = 0;
+  for (const oid of oids) {
+    const end = output.indexOf(10, offset);
+    const header = end < 0 ? "" : output.toString("utf8", offset, end);
+    const match = /^([0-9a-f]+) blob (\d+)$/u.exec(header);
+    if (!match || match[1] !== oid) throw new Error(`Missing or invalid WI blob ${oid}`);
+    const start = end + 1;
+    const next = start + Number(match[2]);
+    if (output[next] !== 10) throw new Error(`Truncated WI blob ${oid}`);
+    yield output.subarray(start, next);
+    offset = next + 1;
+  }
+  if (offset !== output.length) throw new Error("Unexpected trailing bytes in WI blob batch");
+}
+
 /**
  * Write the committed state of `paths` under `overlayRoot` from the object
  * store so the refresh reads the commit's bytes instead of the working tree.
@@ -196,6 +253,8 @@ export async function assertWiRefreshKeepsSource({ worktreePath, commitSha, head
 export async function materializeWiCommitPaths({ worktreePath, tree, paths, overlayRoot }) {
   /** @type {Map<string, string | null>} */
   const sources = new Map();
+  /** @type {{oid: string, mode: string, overlayPath: string}[]} */
+  const blobs = [];
   for (const repoRelPath of paths) {
     const entry = tree.get(repoRelPath);
     if (!entry) {
@@ -203,16 +262,19 @@ export async function materializeWiCommitPaths({ worktreePath, tree, paths, over
       continue;
     }
     const overlayPath = path.join(overlayRoot, repoRelPath);
-    await fs.promises.mkdir(path.dirname(overlayPath), { recursive: true });
-    if (entry.type === "blob") {
-      const size = Number(String(await gitExecAsync(["cat-file", "-s", entry.oid], worktreePath)).trim()) || 0;
-      const bytes = await gitExecBufferAsync(["cat-file", "blob", entry.oid], worktreePath, { maxBuffer: size + 1024 });
-      if (entry.mode === "120000") await fs.promises.symlink(bytes.toString("utf8"), overlayPath);
-      else await fs.promises.writeFile(overlayPath, bytes);
-    } else {
-      await fs.promises.mkdir(overlayPath, { recursive: true });
-    }
+    if (entry.type === "blob") blobs.push({ oid: entry.oid, mode: entry.mode, overlayPath });
+    else await fs.promises.mkdir(overlayPath, { recursive: true });
     sources.set(repoRelPath, overlayPath);
+  }
+  for (let i = 0; i < blobs.length; i += WI_BATCH_OBJECTS) {
+    const batch = blobs.slice(i, i + WI_BATCH_OBJECTS);
+    let index = 0;
+    for await (const bytes of readWiBlobs(worktreePath, batch.map(blob => blob.oid))) {
+      const { mode, overlayPath } = batch[index++];
+      await fs.promises.mkdir(path.dirname(overlayPath), { recursive: true });
+      if (mode === "120000") await fs.promises.symlink(bytes.toString("utf8"), overlayPath);
+      else await fs.promises.writeFile(overlayPath, bytes);
+    }
   }
   return sources;
 }
