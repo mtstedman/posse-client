@@ -181,14 +181,14 @@ export class Ledger {
    * @param {string} operation
    * @param {unknown} request
    * @param {string} label
-   * @param {{ waitMs?: number, label?: string }} [opts]
+   * @param {{ waitMs?: number, label?: string, signal?: AbortSignal | null }} [opts]
    * @returns {Promise<any>}
    */
   #write(operation, request, label, opts = {}) {
     return runSqliteWrite(
       this.#dbPath,
       () => writeLedgerNativeAsync(this.#dbPath, operation, request),
-      { label: opts.label || label, waitMs: opts.waitMs },
+      { label: opts.label || label, waitMs: opts.waitMs, signal: opts.signal },
     );
   }
 
@@ -415,6 +415,31 @@ export class Ledger {
    * @returns {Promise<BranchRecord>}
    */
   async forkBranch(name, parentBranch, atSeq, opts = {}) {
+    if (!Number.isInteger(atSeq) || atSeq < 0) {
+      throw new RangeError("Ledger.forkBranch: atSeq must be a non-negative integer");
+    }
+    return this.#fork(name, parentBranch, atSeq, opts);
+  }
+
+  /**
+   * A joining worktree needs the head when its turn arrives. Another writer
+   * can advance the parent or create this very branch while we wait.
+   * @param {string} name
+   * @param {string} parentBranch
+   * @param {{ waitMs?: number, label?: string, signal?: AbortSignal | null, onAcquire?: (ms: number) => void }} [opts]
+   */
+  async ensureForkAtHead(name, parentBranch, opts = {}) {
+    return this.#fork(name, parentBranch, null, opts);
+  }
+
+  /**
+   * @param {string} name
+   * @param {string} parentBranch
+   * @param {number | null} atSeq
+   * @param {{ waitMs?: number, label?: string, signal?: AbortSignal | null, onAcquire?: (ms: number) => void }} opts
+   * @returns {Promise<BranchRecord>}
+   */
+  async #fork(name, parentBranch, atSeq, opts) {
     if (!name || typeof name !== "string") {
       throw new TypeError("Ledger.forkBranch: name is required");
     }
@@ -424,26 +449,28 @@ export class Ledger {
     if (!parentBranch || typeof parentBranch !== "string") {
       throw new TypeError("Ledger.forkBranch: parentBranch is required");
     }
-    if (!Number.isInteger(atSeq) || atSeq < 0) {
-      throw new RangeError("Ledger.forkBranch: atSeq must be a non-negative integer");
-    }
-    if (this.getBranch(name)) {
-      throw new Error(`Ledger.forkBranch: branch '${name}' already exists`);
-    }
-    const parent = this.getBranch(parentBranch);
-    if (!parent) throw new Error(`Ledger.forkBranch: unknown parent '${parentBranch}'`);
-    const parentHead = this.headSeq(parentBranch);
-    if (atSeq > parentHead) {
-      throw new RangeError(
-        `Ledger.forkBranch: atSeq ${atSeq} exceeds parent head ${parentHead}`,
-      );
-    }
-    const result = await this.#write("fork_branch", {
-      name,
-      parent_branch: parentBranch,
-      at_seq: atSeq,
-    }, "Ledger.forkBranch", opts);
-    return /** @type {BranchRecord} */ (result?.value);
+    return runSqliteWrite(this.#dbPath, async ({ waitMs }) => {
+      opts.onAcquire?.(waitMs);
+      const existing = this.getBranch(name);
+      if (existing) {
+        if (atSeq === null && existing.parent_branch === parentBranch) return existing;
+        throw new Error(`Ledger.forkBranch: branch '${name}' already exists`);
+      }
+      const parent = this.getBranch(parentBranch);
+      if (!parent) throw new Error(`Ledger.forkBranch: unknown parent '${parentBranch}'`);
+      const parentHead = this.headSeq(parentBranch);
+      if (atSeq !== null && atSeq > parentHead) {
+        throw new RangeError(
+          `Ledger.forkBranch: atSeq ${atSeq} exceeds parent head ${parentHead}`,
+        );
+      }
+      const result = /** @type {{ value: BranchRecord }} */ (await writeLedgerNativeAsync(this.#dbPath, "fork_branch", {
+        name,
+        parent_branch: parentBranch,
+        at_seq: atSeq ?? parentHead,
+      }));
+      return result.value;
+    }, { label: opts.label || "Ledger.forkBranch", waitMs: opts.waitMs, signal: opts.signal });
   }
 
   /**
@@ -467,7 +494,7 @@ export class Ledger {
    * target branch is not literally named "main" (for example "master").
    *
    * @param {string} name
-   * @param {{ waitMs?: number, label?: string }} [opts]
+   * @param {{ waitMs?: number, label?: string, signal?: AbortSignal | null }} [opts]
    * @returns {Promise<BranchRecord>}
    */
   async ensureRootBranch(name, opts = {}) {

@@ -1,5 +1,6 @@
 import { IMPLICIT_TYPECHECK_DEFERRED } from "../../../catalog/verification.js";
-import { unfinishedTestOwners } from "../../queue/functions/job-test-scope.js";
+import { getDb } from "../../../shared/storage/functions/index.js";
+import { jobTestPaths, unfinishedTestOwners } from "../../queue/functions/job-test-scope.js";
 // Deterministic evidence final_review gathers beyond the planner's declared
 // tests: the changed-file lint/typecheck the assessment harness runs after
 // handoff, and the unit test files the change itself adds or edits. Both run
@@ -44,17 +45,44 @@ function existingChangedFiles(cwd, change) {
     .filter((file) => file && fs.existsSync(path.join(cwd, file)));
 }
 
+// A developer run selects a file for another run, never a verdict. Only
+// completed tool records from this call count. Scope, discovery and unfinished
+// ownership are checked against the current job before executing anything.
+function developerTestPaths(job, payload, attemptId, agentCallId) {
+  if (!job.id || !attemptId || !agentCallId) return [];
+  const allowed = new Set(jobTestPaths(payload));
+  if (!allowed.size) return [];
+  const rows = getDb().prepare(`
+    SELECT detail_json FROM job_observations
+    WHERE job_id = ? AND attempt_id = ? AND observation_type = 'tool.run_unit_test'
+    ORDER BY id
+  `).iterate(job.id, attemptId);
+  const files = new Set();
+  for (const row of rows) {
+    let detail;
+    try { detail = JSON.parse(row.detail_json); } catch { continue; }
+    if (detail?.phase !== "finish" || detail.agent_call_id !== agentCallId) continue;
+    const result = detail.unit_test_result;
+    if (result?.runner && ["passed", "product_failed"].includes(result.outcome)
+      && allowed.has(result.path)) files.add(result.path);
+  }
+  return [...files];
+}
+
 /**
  * Unit test plan for test files the change adds or edits that the declared
  * plan does not already run, or null when there are none. Only files the
  * repository's unit-test runner recognizes resolve. `lineagePaths` are the
  * test files changed since the lineage base (lineageTestFiles): a fix runs
  * the tests its root committed, as its post-change receipt does, even when
- * the fix leaves them untouched.
+ * the fix leaves them untouched. Also refresh scoped developer checks that
+ * would otherwise have no evidence on the current candidate.
  */
 export function changedTestPlan(job, payload, change, declaredPlan, {
   cwd,
   lineagePaths = [],
+  attemptId = null,
+  agentCallId = null,
 } = {}) {
   if (!cwd || !DEV_ROLE_JOB_TYPES.has(String(job?.job_type || ""))
     || String(payload?.task_mode || "code") !== "code") return null;
@@ -68,15 +96,19 @@ export function changedTestPlan(job, payload, change, declaredPlan, {
   if (!capability.available) return null;
   const discovered = new Set(capability.files);
   const foreignOwners = unfinishedTestOwners(job, payload);
-  const candidates = [...new Set([...existingChangedFiles(cwd, change), ...lineage])]
+  const changed = new Set([...existingChangedFiles(cwd, change), ...lineage]);
+  const executed = developerTestPaths(job, payload, attemptId, agentCallId);
+  const candidates = [...new Set([...changed, ...executed])]
     .filter((file) => discovered.has(file) && !declared.has(file) && !foreignOwners.has(file));
   if (candidates.length === 0) return null;
-  // The changed files run alone: the declared plan already carries the
+  // Run just these files. The declared plan already carries the
   // repository's registered checks. The lineage base stays on the plan so a
   // failing file can be told apart from one the base tree did not have.
   let base = null;
   try { base = lineageBaseCommit(job, payload) || null; } catch { base = null; }
-  return changedUnitTestPlan(candidates, { cwd, capability, base });
+  const plan = changedUnitTestPlan(candidates, { cwd, capability, base });
+  const refreshed = candidates.filter((file) => !changed.has(file));
+  return plan && refreshed.length ? { ...plan, refreshed_test_paths: refreshed } : plan;
 }
 
 /**

@@ -45,6 +45,7 @@ import {
   requestAtlasMainRepositoryRecheck,
 } from "../../atlas/functions/v2/main-intake-state.js";
 import { adoptPublishedAtlasMainGeneration, withAtlasMainSourceProofLock } from "../../atlas/functions/v2/main-generation.js";
+import { ATLAS_JOIN_REQUEUE_DELAY_MS } from "../../../catalog/scheduler-lifecycle.js";
 import { runSqliteWriteUntilReleased } from "../../../shared/concurrency/functions/sqlite-gate.js";
 import { embeddingStoreGatePath, runEmbeddingStoreWrite } from "../../atlas/functions/v2/embeddings/store-gate.js";
 import { ThreadManager } from "../../../shared/concurrency/classes/ThreadManager.js";
@@ -93,8 +94,9 @@ export { computeAtlasLayerReadiness, summarizeAtlasReadiness } from "../../atlas
 export { enqueueAtlasSelfRepair } from "../../atlas/functions/v2/self-repair.js";
 import { enqueueAtlasSelfRepair as enqueueAtlasSelfRepairSync } from "../../atlas/functions/v2/self-repair.js";
 
-// How long a worktree join waits for the ledger before it requeues the job.
-const ATLAS_FORK_BRANCH_WAIT_MS = 120_000;
+// Stay in the writer queue during the former retry delay. A release can
+// wake the join immediately, without giving up its place or repeating setup.
+const ATLAS_FORK_BRANCH_WAIT_MS = 120_000 + ATLAS_JOIN_REQUEUE_DELAY_MS;
 
 const ATLAS_V2_BOOT_WORKER_URL = new URL("./atlas-v2-boot-worker.js", import.meta.url);
 // Boot-time main-view freshness checks run in a worker thread so their
@@ -1918,15 +1920,14 @@ async function v2JoinResultAsync(args = {}) {
     ledger = await Ledger.open({ dbPath: ctx.ledgerDbPath });
     const opened = Date.now();
     signal?.throwIfAborted();
+    let forkWaitMs = 0;
     if (!ledger.getBranch(baselineBranch)) {
-      await ledger.ensureRootBranch(baselineBranch, { label: "atlas.ensureBaselineBranch" });
+      await ledger.ensureRootBranch(baselineBranch, { label: "atlas.ensureBaselineBranch", signal });
     }
     if (ledgerBranch && !ledger.getBranch(ledgerBranch)) {
-      // The fork is one small write. A boot-time index of main can hold the
-      // ledger for over a minute, and failing here costs a requeue delay and
-      // a second setup, so wait longer than the default before giving up.
-      await ledger.forkBranch(ledgerBranch, baselineBranch, ledger.headSeq(baselineBranch), {
-        label: "atlas.forkBranch", waitMs: ATLAS_FORK_BRANCH_WAIT_MS,
+      await ledger.ensureForkAtHead(ledgerBranch, baselineBranch, {
+        label: "atlas.forkBranch", waitMs: ATLAS_FORK_BRANCH_WAIT_MS, signal,
+        onAcquire: (ms) => { forkWaitMs = ms; },
       });
     }
     // Fork metadata is not source freshness. Reconcile against the actual WI
@@ -1955,7 +1956,7 @@ async function v2JoinResultAsync(args = {}) {
         ledgerBranch, refreshed.verifiedHead, refreshed.wi_source_seq, meta.ledger_seq, meta.layer_revision,
         meta.layer_row_count, meta.view_fingerprint])) : null;
     appendRunTelemetry("diagnostics", { kind: "atlas.worktree_join", work_item_id: workItemId,
-      ledger_open_ms: opened - opening, fork_and_close_ms: forked - opened,
+      ledger_open_ms: opened - opening, fork_and_close_ms: forked - opened, fork_queue_ms: forkWaitMs,
       source_verification_ms: refreshed.verification_ms, conductor_ms: refreshed.conductor_ms,
       publication_within_conductor_ms: refreshed.wi_publication_ms ?? null, lease_generation: leaseGeneration });
     return {
@@ -1979,11 +1980,13 @@ async function v2JoinResultAsync(args = {}) {
     signal?.throwIfAborted();
     if (isAbortLikeAtlasError(err)) throw err;
     logAtlasError(`[atlas] async mount failed (workItemId=${args?.workItemId}):`, err);
+    if (err?.code === "ASYNC_GATE_TIMEOUT" && err.label === "atlas.forkBranch") err.atlasForkWaitSpent = true;
     if (isVerboseAtlasErrors()) throw err;
     return {
       attempted: true,
       skipped: "mount_failed",
       error: formatAtlasError(err),
+      atlasForkWaitSpent: err?.atlasForkWaitSpent === true,
       errorCode: err?.code || null,
       disableAtlas: true,
       config: ctx.config,

@@ -7,6 +7,8 @@
 // "scripts"|npm test` was 107 of one site's planner searches). This reads the
 // same facts from the manifests and test directories directly.
 
+import { testRunner } from "../../testing/classes/TestRunnerClient.js";
+import { resolveIndexedTestRoute } from "../../../shared/tools/functions/toolkit/unit-test-runner.js";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -81,6 +83,27 @@ function wrapperScripts(/** @type {string} */ root) {
     }
   }
   return wrappers.sort();
+}
+
+// Resolve only exact, indexed path mentions. This is checkout metadata for
+// planning, never a test selection or permission derived from free text.
+export async function mentionedTestRoutes(/** @type {string} */ root, /** @type {string} */ text) {
+  const mentions = new Set(text.split(/[\s`"'(),;:<>[\]{}]+/u)
+    .map(token => token.replace(/^\.\//u, "").replace(/[.!?]+$/u, ""))
+    .filter(file => file.length <= 240 && /^[\w@+.-]+(?:\/[\w@+.-]+)*\.\w+$/u.test(file)));
+  if (!root || !mentions.size) return [];
+  const deadline = Date.now() + 2500;
+  const capability = await testRunner.call("capability", root, { timeoutMs: 2000 }).catch(() => null);
+  if (!capability?.available || !Array.isArray(capability.files)) return [];
+  const files = new Set(capability.files);
+  const lines = [];
+  for (const file of [...mentions].filter(name => files.has(name)).slice(0, 8)) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    const route = await resolveIndexedTestRoute(root, file, capability, remaining);
+    if (route?.runner && /^[\w.-]+$/u.test(route.runner)) lines.push(`${file} (${route.runner})`);
+  }
+  return lines;
 }
 
 /**

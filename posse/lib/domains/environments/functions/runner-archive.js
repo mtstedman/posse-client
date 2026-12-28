@@ -41,14 +41,28 @@ export async function syncRunnerArchive({ projectDir, posseRoot, dryRun, timeout
   }
 }
 
+function resolvedInvocation(output, file) {
+  const { invocation, language, reason } = JSON.parse(output);
+  return invocation ? { ...invocation, language, path: file }
+    : { runner: null, path: file, reason: reason || "unit_test_path_unavailable" };
+}
+
+export async function resolveArchivedTestAsync(projectDir, file, timeoutMs) {
+  const binary = runnerArchiveBinary();
+  if (!binary) return null;
+  try {
+    const { stdout } = await invoke(binary, args("resolve", projectDir, undefined, [file]),
+      { windowsHide: true, timeout: timeoutMs, env: scipDependencyInstallEnv() });
+    return resolvedInvocation(stdout, file);
+  } catch { return null; }
+}
+
 export function resolveArchivedTest(projectDir, file, posseRoot) {
   const binary = runnerArchiveBinary(posseRoot);
   if (!binary) return null;
   try {
     const output = execFileSync(binary, args("resolve", projectDir, posseRoot, [file]),
       { windowsHide: true, timeout: 30_000, env: scipDependencyInstallEnv(), encoding: "utf8", stdio: "pipe" });
-    const { invocation, language, reason } = JSON.parse(output);
-    return invocation ? { ...invocation, language, path: file }
-      : { runner: null, path: file, reason: reason || "unit_test_path_unavailable" };
+    return resolvedInvocation(output, file);
   } catch { return null; }
 }

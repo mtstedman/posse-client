@@ -1,5 +1,5 @@
 import { testRunner } from "../../../../domains/testing/classes/TestRunnerClient.js";
-import { resolveArchivedTest } from "../../../../domains/environments/functions/runner-archive.js";
+import { resolveArchivedTest, resolveArchivedTestAsync } from "../../../../domains/environments/functions/runner-archive.js";
 import { DEFAULT_TIMEOUT_MS, OUTCOME_STATUS, TEST_WORKER_UNAVAILABLE_REASON } from "../../../../catalog/unit-test-runner.js";
 import fs from "fs";
 import path from "path";
@@ -66,6 +66,11 @@ function permittedPath(projectDir, requestedPath, capability = null, options = {
 export function resolveUnitTestInvocation(projectDir, requestedPath, capability = null, options = {}) {
   const file = permittedPath(projectDir, requestedPath, capability, options);
   return file ? resolveArchivedTest(path.resolve(projectDir), file, options.posseRoot) : null;
+}
+
+export async function resolveIndexedTestRoute(projectDir, requestedPath, capability, timeoutMs) {
+  const file = permittedPath(projectDir, requestedPath, capability);
+  return file ? resolveArchivedTestAsync(path.resolve(projectDir), file, timeoutMs) : null;
 }
 
 export function unitTestResult(outcome, fields = {}) {

@@ -23,7 +23,7 @@ export async function attachWorktreeAtlas(job, { projectDir, worktreePath, signa
     signal?.throwIfAborted();
     if (joined.disableAtlas || (joined.attempted && !joined.mounted)) {
       throw Object.assign(new Error(`ATLAS worktree join failed: ${joined.error || joined.skipped || joined.state || "view not mounted"}`), {
-        code: joined.errorCode || null,
+        code: joined.errorCode || null, atlasForkWaitSpent: joined.atlasForkWaitSpent === true,
       });
     }
     job._atlasLeaseGeneration = joined.leaseGeneration || null;
@@ -59,7 +59,9 @@ export function deferAtlasJoinAfterQueueBusy(worker, job, leaseToken, error) {
     const message = `${error.message}; waiting for ATLAS, retrying worktree setup before provider dispatch`;
     completeAttempt(attemptId, { status: "interrupted", error_text: message,
       notes: JSON.stringify({ atlas_join_queue_busy: true, error_code: error.code }) });
-    const readyAt = new Date(Date.now() + ATLAS_JOIN_REQUEUE_DELAY_MS).toISOString();
+    // A timed-out fork already spent this delay waiting for the writer.
+    const delay = error.atlasForkWaitSpent === true ? 0 : ATLAS_JOIN_REQUEUE_DELAY_MS;
+    const readyAt = new Date(Date.now() + delay).toISOString();
     if (!worker._releaseWithoutAttemptPenalty(job, leaseToken, "queued", { attemptId, readyAt })) return false;
     setJobError(job.id, message);
     logEvent({ work_item_id: job.work_item_id, job_id: job.id, attempt_id: attemptId,

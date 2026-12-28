@@ -484,7 +484,7 @@ export class FinalReviewRuntime {
       const lineagePaths = Array.isArray(lineage) ? lineage : Array.isArray(lineage?.paths) ? lineage.paths : [];
       changedPlan = changedTestPlan(job, payload, change, declaredPlan, {
         cwd: parent.cwd,
-        resolvePlan: this.resolveTestPlan,
+        attemptId: parent.attemptId, agentCallId: parent.agentCallId,
         lineagePaths: lineagePaths.filter((file) => !placeholders.has(file)),
       });
       signal.throwIfAborted();
@@ -497,6 +497,9 @@ export class FinalReviewRuntime {
       changedTestRun = sharedSelection ? testRun : changedPlan
         ? await this.runTestPlan(changedPlan, { cwd: parent.cwd, timeoutMs: stageTimeoutMs("the changed tests"), signal, onSlotWait })
         : null;
+      if (changedTestRun && changedPlan?.refreshed_test_paths) {
+        changedTestRun = { ...changedTestRun, refreshed_test_paths: changedPlan.refreshed_test_paths };
+      }
       signal.throwIfAborted();
       checks = await this.runChecks(parent.cwd, change, { signal, jobId: job.id, timeoutMs: stageTimeoutMs("the changed-file checks") });
       await assertCandidateUnchanged();
@@ -584,7 +587,7 @@ export class FinalReviewRuntime {
           && !isAdvisoryTestResult(changedTestRun, { projectDir: parent.cwd })
           && ["unavailable", "infrastructure_error", "invalid", "timed_out", "skipped"].includes(changedTestRun?.status)) {
           result = { ...result, outcome: FINAL_REVIEW_OUTCOMES.BLOCKED,
-            reason: `Changed tests did not establish complete coverage (${changedTestRun.reason || changedTestRun.status}); restore their verification prerequisites.` };
+            reason: `${changedPlan?.refreshed_test_paths ? "Review tests" : "Changed tests"} did not establish complete coverage (${changedTestRun.reason || changedTestRun.status}). Restore their verification prerequisites.` };
         }
         if (!reviewIdentity) {
           result = { outcome: FINAL_REVIEW_OUTCOMES.BLOCKED, findings: [], reason: "Cannot bind final review to the scoped workspace; verification is blocked." };

@@ -3,7 +3,7 @@ import { buildFollowUpEvidence } from "../../../planning/functions/follow-up-con
 import { subRepositoryPlannerNote } from "../../../planning/functions/repository-split.js";
 import { listProjectSubRepositories } from "../../../git/functions/sub-repositories.js";
 import { testRunner } from "../../../testing/classes/TestRunnerClient.js";
-import { repositoryTestInventory } from "../../../verification/functions/test-command-inventory.js";
+import { mentionedTestRoutes, repositoryTestInventory } from "../../../verification/functions/test-command-inventory.js";
 import { effectiveGatePolicy } from "../../../../catalog/approval-policies.js";
 import { getSetting } from "../../../settings/functions/repository-settings.js";
 import { emitDiagnostic } from "../../../../shared/telemetry/functions/diagnostic-logging.js";
@@ -180,12 +180,16 @@ export async function resolvePlannerReadRoot(projectDir, workItemId, jobWorktree
 
 // The checkout's declared test entry points, so choosing a test_command does
 // not start with searching the repository for them.
-function plannerTestInventoryLines(readRoot) {
+async function plannerTestInventoryLines(readRoot, workItem) {
   try {
     const manager = detectNodePackageManager(readRoot, { allowUnversioned: true }).manager;
     const lines = repositoryTestInventory(readRoot, { nodePackageManager: manager });
+    const routes = await mentionedTestRoutes(readRoot, [workItem.title, workItem.description].join("\n"));
+    if (routes.length) {
+      lines.push(`Guard resolved ${routes.join(", ")} without running them. Include required files in tests_to_run even when they have no explicit runner override.`);
+    }
     return lines.length > 0
-      ? ["- Declared in this checkout:", ...lines.map((line) => `  - ${line}`)]
+      ? ["- Test inventory for this checkout:", ...lines.map((line) => `  - ${line}`)]
       : ["- This checkout declares no test scripts, runner configs, test wrapper scripts or test files."];
   } catch {
     return [];
@@ -674,7 +678,7 @@ export class PlannerRole extends BaseRole {
         : "Repository generators are unavailable. Omit repo_command and identify any necessary operator step.",
       "One-time test intake for code tasks:",
       ...(knownRedTests.length ? [] : await testRunner.plannerBaseline(plannerReadRoot)),
-      ...plannerTestInventoryLines(plannerReadRoot),
+      ...await plannerTestInventoryLines(plannerReadRoot, workItem),
         "- Every code job must change explicit files. Attach verification to its implementation job. Writing or repairing a test is a code change.",
         "- The indexed runner checks added and modified test files at assessment and merge. Include focused regressions in writable scope.",
         "- Use tests_to_run for existing files DEV can run. List explicit non-test checks by verification_check_ids from the committed posse.verification.json.",

@@ -240,6 +240,13 @@ function renderDeferredChecks(testRun) {
   ].join("\n");
 }
 
+function renderReviewTests(run) {
+  if (!run) return null;
+  if (!run.refreshed_test_paths?.length) return renderTestRun(run, "CHANGED TEST FILES");
+  return [renderTestRun(run, "CHANGED FILES AND DEVELOPER TESTS"),
+    list("Unchanged tests selected for fresh verification", run.refreshed_test_paths)].join("\n");
+}
+
 function renderTestRun(testRun, label = "DECLARED TESTS") {
   if (!testRun || testRun.status === "skipped" && !testRun.command && !testRun.test_counts) return `${label}: none declared for this task.`;
   const deferred = renderDeferredChecks(testRun);
@@ -313,7 +320,7 @@ export function renderFinalReviewEvidence({ job, workItem, payload = {}, change,
     list("Declared scope", [...SCOPE_FIELDS.flatMap((field) => payload[field] || []), ...(payload.create_roots || []).map((root) => `${root}/**`)]),
     "",
     renderTestRun(testRun),
-    changedTestRun ? renderTestRun(changedTestRun, "CHANGED TEST FILES") : null,
+    renderReviewTests(changedTestRun),
     renderChangedFileChecks(checks),
     "",
     files.length === 0
@@ -380,7 +387,7 @@ export function renderFinalReviewRevision({ revision, testRun, delta, changedTes
     "The developer revised the change after your report.",
     completionReport ? `UPDATED DEVELOPER COMPLETION REPORT:\n${completionReport.summary}${completionReport.verification?.length ? `\nVerification:\n${completionReport.verification.map(item => `- ${item}`).join("\n")}` : ""}` : null,
     renderTestRun(testRun),
-    changedTestRun ? renderTestRun(changedTestRun, "CHANGED TEST FILES") : null,
+    renderReviewTests(changedTestRun),
     renderChangedFileChecks(checks),
     "",
     changed.length === 0
