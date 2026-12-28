@@ -84,20 +84,6 @@ function finalReviewError(code, message) {
   return Object.assign(new Error(message), { code });
 }
 
-function completionReportFromArgs(args) {
-  const report = args?.completion_report;
-  if (!report || typeof report !== "object" || Array.isArray(report)) return null;
-  const summary = String(report.summary || "").trim().slice(0, 4000);
-  if (!summary) return null;
-  const verification = (Array.isArray(report.verification) ? report.verification : [])
-    .map(item => String(item || "").trim().slice(0, 300)).filter(Boolean).slice(0, 8);
-  return { summary, verification };
-}
-
-function sameCompletionReport(a, b) {
-  return JSON.stringify(a || null) === JSON.stringify(b || null);
-}
-
 function deferred() {
   let resolve;
   const promise = new Promise((done) => { resolve = done; });
@@ -330,8 +316,6 @@ export class FinalReviewRuntime {
   async #developerReview(parent, args, signal, { refreshVerification = false, roundWall = null, timing = null } = {}) {
     const prior = finalReviewResultsForAttempt({ jobId: parent.jobId, attemptId: parent.attemptId });
     const semanticPrior = semanticFinalReviewResults(prior);
-    if (Object.hasOwn(args, "completion_report")) parent.completionReport = completionReportFromArgs(args);
-    const completionReport = parent.completionReport || null;
     let currentIdentity = null;
     try {
       const job = getJob(parent.jobId);
@@ -341,8 +325,7 @@ export class FinalReviewRuntime {
     if (parent.pendingReview) {
       const pending = parent.pendingReview;
       if ((pending.response.outcome === FINAL_REVIEW_OUTCOMES.PASS || pending.verificationBlocked)
-        && (!currentIdentity || currentIdentity !== pending.observation.detail.review_identity
-          || !sameCompletionReport(completionReport, pending.response.completion_report))) {
+        && (!currentIdentity || currentIdentity !== pending.observation.detail.review_identity)) {
         const reason = "The candidate changed before its passing review could be saved; review the current change again.";
         pending.observation.summary = reason;
         pending.response = { ...pending.response, outcome: FINAL_REVIEW_OUTCOMES.BLOCKED, reason };
@@ -353,8 +336,7 @@ export class FinalReviewRuntime {
       return this.#saveReview(parent, pending);
     }
     const unchanged = prior.at(-1);
-    if (!refreshVerification && unchanged?.review_mode === MODES.UNCHANGED && currentIdentity === unchanged.review_identity
-      && sameCompletionReport(completionReport, unchanged.completion_report)) {
+    if (!refreshVerification && unchanged?.review_mode === MODES.UNCHANGED && currentIdentity === unchanged.review_identity) {
       this.#release(parent);
       return { outcome: FINAL_REVIEW_OUTCOMES.FINDINGS, findings: unchanged.findings || [],
         reason: unchanged.reason, reviews_remaining: finalReviewReviewsRemaining(prior) };
@@ -453,8 +435,7 @@ export class FinalReviewRuntime {
         if (current !== reviewIdentity) throw finalReviewError("FINAL_REVIEW_CANDIDATE_CHANGED", "Scoped files changed during verification; review the current candidate again.");
       };
       const rejected = reviewIdentity ? semanticPrior.findLast((review) =>
-        review.outcome === FINAL_REVIEW_OUTCOMES.FINDINGS && review.review_identity === reviewIdentity
-        && sameCompletionReport(completionReport, review.completion_report)) : null;
+        review.outcome === FINAL_REVIEW_OUTCOMES.FINDINGS && review.review_identity === reviewIdentity) : null;
       if (rejected && !refreshVerification) return this.#returnUnchangedReview(parent, rejected, prior);
       const workItem = getWorkItem(job.work_item_id);
       // Broad registry suites run once per candidate tree (baseline and the
@@ -548,7 +529,7 @@ export class FinalReviewRuntime {
             status: FINAL_REVIEW_REVIEWER_STATUS.REVISED,
             revision: session.revision,
             review: [renderTestStrictness({ projectDir: parent.cwd }),
-              renderFinalReviewRevision({ revision: session.revision, testRun, delta, changedTestRun, checks, completionReport })].join("\n\n"),
+              renderFinalReviewRevision({ revision: session.revision, testRun, delta, changedTestRun, checks })].join("\n\n"),
           };
           const parked = session.parked;
           session.parked = null;
@@ -556,7 +537,7 @@ export class FinalReviewRuntime {
           else session.pendingRevision = revision;
         } else {
           const evidence = [renderTestStrictness({ projectDir: parent.cwd }),
-            renderFinalReviewEvidence({ job, workItem, payload, change, testRun, changedTestRun, checks, completionReport })].join("\n\n");
+            renderFinalReviewEvidence({ job, workItem, payload, change, testRun, changedTestRun, checks })].join("\n\n");
           const fresh = this.#startReviewer(parent, {
             instructions: finalReviewCoreInstructions(),
             evidence,
@@ -626,7 +607,6 @@ export class FinalReviewRuntime {
       changed_tests: testRunDiagnostics(changedTestRun),
       changed_file_checks: checks ? { status: checks.status, summary: checks.summary || null } : null,
       changed_files: Array.isArray(change?.files) ? change.files.map((file) => file.path) : [],
-      completion_report: completionReport,
       reviews_remaining: reviewsRemaining,
     };
     const observation = {
@@ -645,7 +625,6 @@ export class FinalReviewRuntime {
           identity: verificationIdentity, declared_plan: declaredPlan, declared_tests: testRun,
           changed_plan: changedPlan, changed_tests: changedTestRun, scoped_checks: checks,
         } : null,
-        completion_report: completionReport,
         summary: result.summary || null,
         finding_count: result.findings?.length || 0,
         repeated_finding_count: repeatedFindingCount(prior, result.findings),
@@ -723,7 +702,7 @@ export class FinalReviewRuntime {
       attempt_id: parent.attemptId, observation_type: FINAL_REVIEW_OBSERVATIONS.RESULT,
       summary: reason, detail: { ...result, agent_call_id: parent.agentCallId,
         review_identity: rejected.review_identity, reviewer_agent_call_id: rejected.reviewer_agent_call_id,
-        review_mode: MODES.UNCHANGED, completion_report: rejected.completion_report || null,
+        review_mode: MODES.UNCHANGED,
         previous_review_id: rejected.id } };
     this.#release(parent);
     return this.#saveReview(parent, { response: result, observation, failures: 0 });

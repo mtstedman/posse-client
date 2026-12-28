@@ -614,12 +614,11 @@ Remote roles: `assessor`, `dev`.
 | Parallel calls | No |
 | System-prefetch capable | No |
 
-Developer: call to close out the finished change; include completion_report when the task requests a delivery report. It runs the task's declared tests on the current workspace, then an independent reviewer checks the change against the task contract. An accepted pass saves completion and ends both agent sessions immediately, with no further tool turns. Findings return to the developer to fix before calling it again. Reviewer: report your verdict and findings with this tool; after findings it waits while the developer works and returns either the changes since your report or status done.
+Developer: call to close out the finished change. It runs the task's declared tests on the current workspace, then an independent reviewer checks the change against the task contract. An accepted pass saves completion and ends both agent sessions immediately, with no further tool turns. Findings return to the developer to fix before calling it again. Reviewer: report your verdict and findings with this tool; after findings it waits while the developer works and returns either the changes since your report or status done.
 
 | Parameter | Type | Requirement | Constraints | Description |
 |---|---|---|---|---|
 | `blocker` | `string` | Optional | min length 1; max length 1000 | Developer only. Report why work cannot continue. Verification blockers are checked against current files before recovery; other blockers save BLOCKED and end both sessions. Omit to request review of completed work. |
-| `completion_report` | `object` | Optional |  | Developer only. Delivery facts for the final reviewer, kept with the final-review record; report-only criteria belong here rather than in a source-file comment. |
 | `findings` | `array<object>` | Optional | max items 12 | Reviewer only. Every defect, most severe first. |
 | `verdict` | `string` | Optional | values "pass", "fail", "needs_review", "blocked" | Reviewer only. pass, fail with findings, needs_review when the contract itself cannot be judged, or blocked when the work cannot be completed or verified as specified: name the blocker in findings[].criterion and the operator decides at once. |
 

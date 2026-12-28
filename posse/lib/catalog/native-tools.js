@@ -2840,7 +2840,7 @@ export const TOOL_FINAL_REVIEW = {
   type: "function",
   name: "final_review",
   description:
-    "Developer: call to close out the finished change; include completion_report when the task requests a delivery report. It runs the task's declared tests " +
+    "Developer: call to close out the finished change. It runs the task's declared tests " +
     "on the current workspace, then an independent reviewer checks the change against the task contract. " +
     "An accepted pass saves completion and ends both agent sessions immediately, with no further tool turns. " +
     "Findings return to the developer to fix before calling it again. " +
@@ -2852,16 +2852,6 @@ export const TOOL_FINAL_REVIEW = {
       blocker: {
         type: "string", minLength: 1, maxLength: 1000,
         description: "Developer only. Report why work cannot continue. Verification blockers are checked against current files before recovery; other blockers save BLOCKED and end both sessions. Omit to request review of completed work.",
-      },
-      completion_report: {
-        type: "object",
-        description: "Developer only. Delivery facts for the final reviewer, kept with the final-review record; report-only criteria belong here rather than in a source-file comment.",
-        properties: {
-          summary: { type: "string", minLength: 1, maxLength: 4000 },
-          verification: { type: "array", maxItems: 8, items: { type: "string", minLength: 1, maxLength: 300 } },
-        },
-        required: ["summary"],
-        additionalProperties: false,
       },
       verdict: {
         type: "string",
@@ -2904,11 +2894,10 @@ export const TOOL_FINAL_REVIEW_ASSESSOR = {
 
 export const TOOL_FINAL_REVIEW_DEV = {
   ...TOOL_FINAL_REVIEW,
-  description: "Request review of the finished change, or report blocker when work cannot continue. Verification blockers run current checks and review first; other blockers save BLOCKED and end both sessions. Include completion_report when a delivery report is required. An accepted pass saves completion and ends both agent sessions immediately, with no further tool turns. Fix returned findings and call again. No separate agent_handoff is needed for PASS or BLOCKED.",
+  description: "Request review of the finished change, or report blocker when work cannot continue. Verification blockers run current checks and review first; other blockers save BLOCKED and end both sessions. An accepted pass saves completion and ends both agent sessions immediately, with no further tool turns. Fix returned findings and call again. No separate agent_handoff is needed for PASS or BLOCKED.",
   parameters: {
     type: "object",
     properties: {
-      completion_report: TOOL_FINAL_REVIEW.parameters.properties.completion_report,
       blocker: TOOL_FINAL_REVIEW.parameters.properties.blocker,
     },
     additionalProperties: false,

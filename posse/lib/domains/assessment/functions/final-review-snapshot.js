@@ -22,6 +22,7 @@ import {
   FINAL_REVIEW_TEST_OUTPUT_MAX_CHARS,
 } from "../../../catalog/final-review.js";
 import { renderChangedFileChecks } from "./final-review-checks.js";
+import { getDb } from "../../../shared/storage/functions/index.js";
 import { renderRepositoryCanonicalChecks, renderVerificationCheckRun } from "../../worker/functions/helpers/test-receipt-evidence.js";
 
 const SCOPE_FIELDS = Object.freeze(["files_to_modify", "files_to_create", "files_to_delete"]);
@@ -241,6 +242,26 @@ function renderDeferredChecks(testRun) {
   ].join("\n");
 }
 
+// Tests the developer asked the harness to run that did not run, from the tool
+// record. A later run of the same file replaces an earlier refusal.
+function renderUnrunDeveloperTests(job) {
+  if (!job?.id) return null;
+  let rows = [];
+  try {
+    rows = getDb().prepare("SELECT detail_json FROM job_observations WHERE job_id = ? AND observation_type = 'tool.run_unit_test' ORDER BY id").all(Number(job.id));
+  } catch { return null; }
+  const latest = new Map();
+  for (const row of rows) {
+    let result = null;
+    try { result = JSON.parse(row.detail_json || "{}").unit_test_result; } catch { /* unreadable record */ }
+    if (result?.path) latest.set(String(result.path), result);
+  }
+  const unrun = [...latest.values()].filter((result) => result.outcome === "unavailable").slice(0, 12);
+  if (!unrun.length) return null;
+  return ["TESTS THE DEVELOPER REQUESTED THAT DID NOT RUN (harness record; not task requirements):",
+    ...unrun.map((result) => `- ${result.path}: ${result.reason || "unavailable"}`)].join("\n");
+}
+
 function renderReviewTests(run) {
   if (!run) return null;
   if (!run.refreshed_test_paths?.length) return renderTestRun(run, "CHANGED TEST FILES");
@@ -296,7 +317,7 @@ function list(label, values) {
  * The reviewer's local evidence block: contract, test result, change. Appended
  * after the remotely composed reviewer prompt, never sent to the remote.
  */
-export function renderFinalReviewEvidence({ job, workItem, payload = {}, change, testRun, changedTestRun = null, checks = null, completionReport = null }) {
+export function renderFinalReviewEvidence({ job, workItem, payload = {}, change, testRun, changedTestRun = null, checks = null }) {
   const diff = String(change?.diff || "");
   const inline = diff.length <= FINAL_REVIEW_DIFF_INLINE_MAX_CHARS
     ? diff
@@ -323,7 +344,7 @@ export function renderFinalReviewEvidence({ job, workItem, payload = {}, change,
       ? `Task specification:\n${payload.root_task_spec || payload.original_task_spec || payload.task_spec || payload.instructions}` : null,
     payload.fix_instructions ? `Required repair (the original contract still applies):\n${payload.fix_instructions}` : null,
     list("Success criteria", payload.success_criteria),
-    completionReport ? `DEVELOPER COMPLETION REPORT (delivery statement; verify factual claims against the workspace):\n${completionReport.summary}${completionReport.verification?.length ? `\nVerification:\n${completionReport.verification.map(item => `- ${item}`).join("\n")}` : ""}` : null,
+    renderUnrunDeveloperTests(job),
     list("Declared scope", [...SCOPE_FIELDS.flatMap((field) => payload[field] || []), ...(payload.create_roots || []).map((root) => `${root}/**`)]),
     "",
     renderTestRun(testRun),
@@ -362,7 +383,7 @@ export function finalReviewCoreInstructions() {
     "If explicitly required build, test, browser, deployment, or other execution evidence is missing and no issued authorized tool can establish it, report blocked testing with the exact check and missing capability. Use the blocked reporting route below; do not return a code-defect finding, demand that DEV execute it, or request another implementation attempt for this evidence gap alone.",
     "Absent generated output before its generator has run is not proof of an implementation defect. A passing typecheck is not a build receipt. Judge actual source defects separately; do not require optional unissued checks or new verification artifacts that the task did not ask for.",
     "Concrete regressions, including ones introduced by a repair, are fail findings for the developer to fix. Do not turn a known defect into a question about whether broken behavior is acceptable. Request a contract decision only when the intended behavior is genuinely unspecified; a repair needing additional scope is not evidence that the defect is acceptable.",
-    "Treat a developer completion report in the snapshot as the delivery report. Check its factual claims; a report-only requirement does not require a source-file comment.",
+    "The harness wrote every test and check result in the snapshot; the developer supplies none of it. What the task requires comes only from its specification, success criteria and requirements. A test the snapshot lists as not run, or an agent's remark about verification, adds no requirement.",
   ].join("\n");
 }
 
@@ -385,14 +406,13 @@ export function finalReviewInstructions({ reportAndWait = true } = {}) {
  * test result and only what changed since its report, never the whole change
  * again.
  */
-export function renderFinalReviewRevision({ revision, testRun, delta, changedTestRun = null, checks = null, completionReport = null }) {
+export function renderFinalReviewRevision({ revision, testRun, delta, changedTestRun = null, checks = null }) {
   const changed = Array.isArray(delta?.changed) ? delta.changed : [];
   const diff = String(delta?.diff || "");
   const inline = diff.length <= FINAL_REVIEW_DELTA_INLINE_MAX_CHARS ? diff : diff.slice(0, FINAL_REVIEW_DELTA_INLINE_MAX_CHARS);
   return [
     `═══ FINAL REVIEW: REVISION ${revision} ═══`,
     "The developer revised the change after your report.",
-    completionReport ? `UPDATED DEVELOPER COMPLETION REPORT:\n${completionReport.summary}${completionReport.verification?.length ? `\nVerification:\n${completionReport.verification.map(item => `- ${item}`).join("\n")}` : ""}` : null,
     renderTestRun(testRun),
     renderReviewTests(changedTestRun),
     renderChangedFileChecks(checks),

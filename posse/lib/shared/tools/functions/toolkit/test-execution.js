@@ -24,7 +24,7 @@ export function createTestExecutionExecutors() {
         scipAvailable: options.scipAvailable !== false,
       });
       try {
-        const permission = jobTestPermission(options.jobId || getObservationContext()?.job_id, args?.path);
+        const permission = jobTestPermission(options.jobId || getObservationContext()?.job_id, args?.path, { cwd });
         if (permission?.allowed === false) return JSON.stringify(unitTestResult("unavailable", {
           reason: permission.code, path: args?.path, message: permission.reason,
         }));

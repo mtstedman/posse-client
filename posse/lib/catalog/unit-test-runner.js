@@ -21,8 +21,8 @@ export const UNIT_TEST_OUTCOMES = readonlySet(Object.keys(OUTCOME_STATUS));
 export const TEST_WORKER_UNAVAILABLE_REASON = "test_worker_unavailable";
 
 export const UNIT_TEST_SCOPE_REFUSALS = Object.freeze({
-  OUTSIDE_SCOPE: "test_outside_job_scope",
   PENDING_SIBLING_WRITE: "test_pending_sibling_write",
+  UNCOMMITTED_OUTSIDE_SCOPE: "test_uncommitted_outside_job_scope",
 });
 
 // Observation outcomes describe execution; the wire status above retains the
