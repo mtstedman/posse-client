@@ -553,6 +553,7 @@ export const SETTINGS_GROUPS = Object.freeze([
   ], "leave off outside debugging"),
   group("debug_telemetry", "debug", "Telemetry & Polling", [
     "posse_db_telemetry_tail_limit",
+    "posse_db_telemetry_keep_runs",
     "posse_display_max_events",
     "posse_display_event_rate_limit_per_sec",
     "snapshot_dedup",

@@ -11,6 +11,7 @@ export const SETTING_KEYS = Object.freeze({
   "LOG_SCRUB_SECRETS": "posse_log_scrub_secrets",
   "LOG_LEVEL": "posse_log_level",
   "DB_TELEMETRY_TAIL_LIMIT": "posse_db_telemetry_tail_limit",
+  "DB_TELEMETRY_KEEP_RUNS": "posse_db_telemetry_keep_runs",
   "RETENTION_DAYS": "posse_retention_days"
 },
 });

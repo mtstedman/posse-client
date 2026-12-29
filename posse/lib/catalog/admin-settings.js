@@ -326,6 +326,7 @@ export const ADMIN_SETTING_LABEL_OVERRIDES = Object.freeze({
   verification_wall_timeout_max_ms: "Verification timeout ceiling",
   // Debug · telemetry & polling
   posse_db_telemetry_tail_limit: "Database telemetry tail",
+  posse_db_telemetry_keep_runs: "Database telemetry runs",
   posse_display_max_events: "Live event history",
   posse_display_event_rate_limit_per_sec: "Live event rate limit",
   snapshot_dedup: "Deduplicate recovery snapshots",
@@ -545,6 +546,7 @@ export const ADMIN_SETTING_DESCRIPTION_OVERRIDES = Object.freeze({
   verification_wall_timeout_max_ms: "Ceiling, in milliseconds, on any repository's verification timeout.",
   // Debug · telemetry & polling
   posse_db_telemetry_tail_limit: "Recent telemetry rows kept in the database after they are copied to log files. 0 keeps everything.",
+  posse_db_telemetry_keep_runs: "Recent runs whose telemetry stays in the database as well as in log files. 0 keeps only the tail.",
   posse_display_max_events: "Recent events kept by the live terminal display.",
   posse_display_event_rate_limit_per_sec: "Events per second above which the terminal display skips updates to stay responsive.",
   snapshot_dedup: "Reuse an existing recovery snapshot when the uncommitted work is identical.",

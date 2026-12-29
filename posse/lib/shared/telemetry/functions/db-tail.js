@@ -6,6 +6,9 @@ import { recordMemorySample } from "./memory.js";
 import { appendRunTelemetry, getRunTelemetryId, getRunTelemetryStartedAt } from "./run-telemetry.js";
 
 export const DEFAULT_DB_TELEMETRY_TAIL_LIMIT = 20;
+export const DEFAULT_DB_TELEMETRY_KEEP_RUNS = 3;
+const RETAINED_ROW_CEILING = 50_000;
+const RETAINED_FLOOR_REFRESH_MS = 30_000;
 // Post-job finalizers (ATLAS auto-feedback) read job_observations from the
 // live table after the job turns terminal; a grace window keeps just-written
 // rows out of the prune so a concurrent writer cannot evict them first.
@@ -46,12 +49,9 @@ export function drainTelemetryExports(db, tableName, { limit = ARCHIVE_FETCH_CHU
     const { export_state: _state, export_claim_token: _token, export_claimed_at: _claimedAt, export_run_id: recordedRunId, ...record } = claimed;
     const runId = recordedRunId || (Date.parse(record.created_at || "") >= Date.parse(getRunTelemetryStartedAt())
       ? getRunTelemetryId() : null);
-    let payload = record;
-    if (tableName === "job_observations") {
-      let detail = null;
-      try { detail = JSON.parse(String(record.detail_json || "null")); } catch { /* retain raw detail_json */ }
-      payload = { ...record, detail };
-    }
+    // detail_json is the one copy of an observation's payload. Readers parse
+    // it; writing the parsed object beside it doubled every archive line.
+    const payload = record;
     // Rows without a run ID that predate this process are legacy data. The
     // migration marks them mirrored; manually imported legacy rows follow it.
     const ok = runId ? appendRunTelemetry(stream, { ...payload, export_id: `${tableName}:${id}` }, { runId }) : true;
@@ -79,13 +79,58 @@ export function getDbTelemetryTailLimit() {
   }
 }
 
-export function pruneTelemetryTableToTail(db, tableName, limit = getDbTelemetryTailLimit()) {
+export function getDbTelemetryKeepRuns() {
+  try {
+    const value = getIntSetting(SETTING_KEYS.DB_TELEMETRY_KEEP_RUNS, DEFAULT_DB_TELEMETRY_KEEP_RUNS);
+    return Number.isFinite(value) ? Math.max(0, value) : DEFAULT_DB_TELEMETRY_KEEP_RUNS;
+  } catch {
+    return DEFAULT_DB_TELEMETRY_KEEP_RUNS;
+  }
+}
+
+// Rows of the most recent runs stay queryable in SQLite, bounded by a row
+// ceiling so one long-lived run cannot grow the table without limit. The
+// floor is the lowest row id still retained; it is recomputed at most once
+// per interval because pruning runs after every telemetry write.
+const _retainedFloors = new WeakMap();
+function retainedRunFloor(db, tableName, keepRuns) {
+  if (!(keepRuns > 0)) return null;
+  const cached = _retainedFloors.get(db)?.get(tableName);
+  const nowMs = Date.now();
+  // A primary-key lookup: a new run changes which runs are retained at once.
+  const latestRun = db.prepare(`SELECT export_run_id AS run FROM ${tableName} ORDER BY id DESC LIMIT 1`).get()?.run ?? null;
+  if (cached && cached.keepRuns === keepRuns && cached.latestRun === latestRun
+    && nowMs - cached.at < RETAINED_FLOOR_REFRESH_MS) return cached.floor;
+  const oldest = db.prepare(`
+    SELECT MIN(first_id) AS floor FROM (
+      SELECT MIN(id) AS first_id FROM ${tableName}
+      WHERE export_run_id IS NOT NULL
+      GROUP BY export_run_id ORDER BY MAX(id) DESC LIMIT ?
+    )
+  `).get(keepRuns)?.floor;
+  const newest = db.prepare(`SELECT MAX(id) AS id FROM ${tableName}`).get()?.id;
+  const floor = oldest == null || newest == null ? null
+    : Math.max(Number(oldest), Number(newest) - RETAINED_ROW_CEILING + 1);
+  const perTable = _retainedFloors.get(db) ?? new Map();
+  perTable.set(tableName, { floor, keepRuns, latestRun, at: nowMs });
+  _retainedFloors.set(db, perTable);
+  return floor;
+}
+
+/**
+ * Called with only a table, the settings decide both bounds. A caller that
+ * names a tail limit gets exactly that tail unless it also names keepRuns.
+ */
+export function pruneTelemetryTableToTail(db, tableName, limit, keepRuns) {
   if (db.inTransaction) return 0; // Never mirror uncommitted rows.
   const safeTable = String(tableName || "");
   exportStream(safeTable);
   drainTelemetryExports(db, safeTable);
-  const safeLimit = Math.max(0, Number.parseInt(String(limit ?? 0), 10) || 0);
+  const runs = keepRuns ?? (limit === undefined ? getDbTelemetryKeepRuns() : 0);
+  const safeLimit = Math.max(0, Number.parseInt(String(limit ?? getDbTelemetryTailLimit()), 10) || 0);
   if (safeLimit === 0) return 0;
+  const floor = retainedRunFloor(db, safeTable, Math.max(0, Number.parseInt(String(runs ?? 0), 10) || 0));
+  const floorPredicate = floor == null ? "" : `AND id < ${Number(floor)}`;
   // job_observations feed the post-job ATLAS auto-feedback finalizer, which
   // reads the live table once the job turns terminal. Job-scoped rows are
   // exempt from the tail prune until their job is terminal AND a grace
@@ -112,6 +157,7 @@ export function pruneTelemetryTableToTail(db, tableName, limit = getDbTelemetryT
       LIMIT ?
     )
     AND export_state = 'mirrored'
+    ${floorPredicate}
     ${prunablePredicate}
     ORDER BY id ASC
   `).all(safeLimit, ...prunableParams);
@@ -133,7 +179,7 @@ export function pruneTelemetryTableToTail(db, tableName, limit = getDbTelemetryT
     const placeholders = ids.map(() => "?").join(",");
     changes += db.prepare(`
       DELETE FROM ${safeTable}
-      WHERE id IN (${placeholders}) AND export_state = 'mirrored' ${prunablePredicate}
+      WHERE id IN (${placeholders}) AND export_state = 'mirrored' ${floorPredicate} ${prunablePredicate}
     `).run(...ids, ...prunableParams).changes;
   }
   if (shouldSampleMemory) {

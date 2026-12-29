@@ -141,6 +141,7 @@ export const SETTING_DEFINITIONS = [
   { key: "default_lease_seconds", default: "120", numeric: { integer: true, min: 1 }, description: "Default job lease duration in seconds" },
   { key: "worker_lease_renew_max_transient_errors", default: "2", numeric: { integer: true, min: 0 }, description: "Transient lease-renewal errors tolerated before aborting a job" },
   { key: "posse_db_telemetry_tail_limit", default: "20", numeric: { integer: true, min: 0 }, description: "Recent event/observation telemetry rows kept in SQLite after file mirroring; 0 disables pruning" },
+  { key: "posse_db_telemetry_keep_runs", default: "3", numeric: { integer: true, min: 0 }, description: "Recent runs whose event/observation rows stay in SQLite past the tail, up to a fixed row ceiling; 0 keeps only the tail" },
   { key: "posse_retention_days", default: "90", numeric: { integer: true, min: 0 }, description: "Days to retain runtime DB telemetry rows; 0 disables scheduled retention" },
   { key: "lease_requeue_grace_sec", default: "60", numeric: { integer: true, min: 0 }, description: "Grace seconds after lease expiry before requeueing held jobs" },
   { key: "worker_provider_circuit_ttl_ms", default: "300000", numeric: { integer: true, min: 1000 }, description: "Milliseconds a worker keeps a provider circuit open after fast repeated failures" },
