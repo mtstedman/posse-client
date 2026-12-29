@@ -481,16 +481,6 @@ const AGENT_HANDOFF_PLANNER_REPORT_FIELDS = {
     items: { type: "string", minLength: 1, maxLength: 80 },
     description: "IDs of explicit non-test checks from the committed posse.verification.json for this task.",
   },
-  tests_to_run: {
-    type: "array",
-    maxItems: 24,
-    items: { type: "string", minLength: 1, maxLength: 500 },
-    description: "Focused repository-relative unit-test files to run during verification. The indexed runner checks added and modified tests.",
-  },
-  write_tests: {
-    type: "boolean",
-    description: "Default false. Set true only when DEV must add or update focused unit tests.",
-  },
 };
 
 function forbidAgentHandoffScopeFields(fields) {

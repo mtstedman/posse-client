@@ -231,10 +231,9 @@ export function normalizePlannerReportMetadata(report, label, profile) {
     try { out.repo_command = normalizeRepoCommand(report.repo_command); }
     catch (error) { fail("AGENT_HANDOFF_SCHEMA_INVALID", error.message); }
   }
-  if (report.tests_to_run != null) out.tests_to_run = stringArray(report.tests_to_run, `${label}.tests_to_run`, 24, 500, { exact: true });
-  if (report.write_tests != null) {
-    if (typeof report.write_tests !== "boolean") fail("AGENT_HANDOFF_SCHEMA_INVALID", `${label}.write_tests must be a boolean`);
-    out.write_tests = report.write_tests;
-  }
+  // The harness owns testing: it runs the tests a job adds or edits and the
+  // repository's registered checks, and the developer decides what to test.
+  // A plan's tests_to_run or write_tests is accepted and dropped, never
+  // bounced, so a planner on an older prompt still hands off.
   return out;
 }
