@@ -29,7 +29,7 @@ const COMPLETION_PROSE_FIELDS = Object.freeze([
 
 const ENTRY_LIST_FIELDS = Object.freeze(["depends_on"]);
 const REPORT_LIST_FIELDS = Object.freeze(["claims", "constraints", "success_criteria", "questions"]);
-const PLANNER_TASK_LIST_FIELDS = Object.freeze(["depends_on", "constraints", "success_criteria", "claims", "contract_refs"]);
+const PLANNER_TASK_LIST_FIELDS = Object.freeze(["depends_on", "constraints", "success_criteria", "claims", "contract_refs", "constraint_refs"]);
 const SCOPE_PATH_LIST_FIELDS = Object.freeze([
   "files_to_modify", "files_to_create", "files_to_delete", "create_roots", "key_files", "related_files",
 ]);

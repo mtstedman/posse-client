@@ -1063,6 +1063,7 @@ export function buildHandoffPacket(job, opts) {
       : [],
     related_files: relatedFiles,
     success_criteria: Array.isArray(sanitizedPayload.success_criteria) ? sanitizedPayload.success_criteria : sanitizedPayload.success_criteria ? [sanitizedPayload.success_criteria] : [],
+    shared_plan_context: typeof sanitizedPayload._shared_plan_context === "string" ? sanitizedPayload._shared_plan_context : null,
     test_command: sanitizedPayload.test_command || null,
     tests_to_run: Array.isArray(sanitizedPayload.tests_to_run) ? sanitizedPayload.tests_to_run : [],
     write_tests: sanitizedPayload.write_tests === true,

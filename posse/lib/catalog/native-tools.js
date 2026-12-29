@@ -1247,6 +1247,13 @@ const PLANNER_COMPACT_TASK_V3 = {
       description:
         "IDs from top-level shared_contracts. Use only for new cross-task symbols that cannot be discovered in existing repository code.",
     },
+    constraint_refs: {
+      type: "array",
+      uniqueItems: true,
+      items: { type: "integer", minimum: 1 },
+      description:
+        "1-based positions in top-level common_constraints that bind this task. A common constraint no task lists binds every dev task.",
+    },
     role: { type: "string", enum: [...PLANNER_ALLOWED_JOB_TYPES] },
     intent: { type: "string", minLength: 1, maxLength: 1000 },
     summary: {
@@ -1466,7 +1473,7 @@ function plannerSharedFields(claims) {
     common_constraints: {
       type: "array", minItems: 1,
       items: { type: "string", minLength: 1 },
-      description: "Binding constraints for every dev task. Write once. Grants no scope.",
+      description: "Constraints shared across dev tasks, each written once. A task names the ones that bind it by 1-based position in constraint_refs; one that no task names binds every dev task. Grants no scope.",
     },
     common_claims: {
       type: "array", minItems: 1, items: claims.items,

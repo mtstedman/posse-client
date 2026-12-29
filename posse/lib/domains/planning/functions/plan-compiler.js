@@ -2382,6 +2382,7 @@ function compileJobsFromPlan(worker, planJob, tasks, {
               task_spec: compiledTaskSpec,
               ...(t._plan_task_id ? { _plan_task_id: t._plan_task_id } : {}),
               ...(t._shared_contracts?.length ? { _shared_contracts: t._shared_contracts } : {}),
+              ...(t._shared_plan_context ? { _shared_plan_context: t._shared_plan_context } : {}),
               deepthink_budget: deepthinkBudget,
               deepthink,
               task_mode: taskMode,

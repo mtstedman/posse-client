@@ -1,3 +1,4 @@
+import { pruneBlockedFileRequirements } from "../../../runtime/functions/blocked-file-requirements.js";
 import { existingJobDependencyId } from "../../../planning/functions/existing-job-dependencies.js";
 import { AGENT_HANDOFF_PLANNER_REPORT_METADATA_KEYS, AGENT_HANDOFF_PROFILES, AGENT_HANDOFF_CLAIM_CITATION_FIELDS } from "../../../../catalog/handoff.js";
 import { researcherPacketToStructuredOutput } from "./researcher-output.js";
@@ -57,22 +58,88 @@ function evidenceRefs(report) {
   return lanes;
 }
 
-function plannerTaskSpec(handoff) {
+const claimLines = (report) => [...new Set(
+  (report?.claims || [])
+    .map((claim) => [claim?.[0], claim?.[1]?.prose].filter(Boolean).join(" — ").trim())
+    .filter(Boolean),
+)];
+const constraintLines = (report) => [...new Set(
+  (report?.constraints || []).map((constraint) => String(constraint || "").trim()).filter(Boolean),
+)];
+
+const GUIDELINE_LINE = /^\[guideline (\d+)\] ([\s\S]+)$/;
+const CONTRACT_LINE = /^\[shared contract ([a-z][a-z0-9-]*)\] ([\s\S]+)$/;
+const CONTRACT_OWNER = /^owner task: (.+)$/;
+const CONTRACT_SCOPE_NOTE = /^(?:\[shared contract [a-z][a-z0-9-]*\] |For all shared contracts: )Ownership coordinates the interface;/;
+// A line naming a policy-blocked file stays in the task's specification,
+// where it is pruned and recorded as a constrained requirement.
+const namesBlockedFile = (line) => pruneBlockedFileRequirements({ task_spec: line }).omissions.length > 0;
+
+/** Background every developer task of the plan was given alike. */
+function sharedPlanClaims(handoffs = []) {
+  const developers = handoffs.filter((handoff) => handoff?.target?.role === "dev");
+  if (developers.length < 2) return new Set();
+  return new Set(claimLines(developers[0].report)
+    .filter((line) => developers.every((handoff) => claimLines(handoff.report).includes(line)))
+    .filter((line) => !namesBlockedFile(line)));
+}
+
+/**
+ * The plan's shared layer as one developer task sees it: the background all
+ * tasks share, the common guidelines that bind this task and the interfaces it
+ * owns or uses, each listed once by its plan ID. The task's specification
+ * keeps only its own assignment, which is the list the job is held to.
+ */
+export function planContextLayer(handoff, sharedClaims = new Set()) {
+  const none = { lines: new Set(), text: "" };
+  if (handoff?.target?.role !== "dev") return none;
+  const lines = new Set();
+  const background = claimLines(handoff.report).filter((line) => sharedClaims.has(line));
+  const guidelines = [];
+  const contracts = new Map();
+  for (const line of constraintLines(handoff.report)) {
+    if (namesBlockedFile(line)) continue;
+    const guideline = GUIDELINE_LINE.exec(line);
+    if (guideline) {
+      guidelines.push(`[G${guideline[1]}] ${guideline[2]}`);
+      lines.add(line);
+      continue;
+    }
+    if (CONTRACT_SCOPE_NOTE.test(line)) { lines.add(line); continue; }
+    const contract = CONTRACT_LINE.exec(line);
+    if (!contract) continue;
+    const entry = contracts.get(contract[1]) || { owner: null, declarations: [] };
+    const owner = CONTRACT_OWNER.exec(contract[2]);
+    if (owner) entry.owner = owner[1];
+    else entry.declarations.push(contract[2]);
+    contracts.set(contract[1], entry);
+    lines.add(line);
+  }
+  for (const line of background) lines.add(line);
+  if (!lines.size) return none;
+  const interfaces = [...contracts].flatMap(([id, { owner, declarations }]) => [
+    `[${id}] ${owner === handoff.id ? "this job implements it" : `implemented by task ${owner}; this job uses it as declared`}`,
+    ...declarations.map((declaration) => `    ${declaration}`),
+  ]);
+  const text = [
+    "PLAN CONTEXT (shared across this plan's jobs and listed by plan ID; background and boundaries for the work. This job's assignment is its own task.)",
+    ...(background.length ? ["Background:", ...background.map((line) => `- ${line}`)] : []),
+    ...(guidelines.length ? ["Guidelines that bind this job:", ...guidelines] : []),
+    ...(interfaces.length ? ["Interfaces between jobs (an interface's names, paths, signatures and shapes are used exactly; it gives no right to edit another job's files):", ...interfaces] : []),
+  ].join("\n");
+  return { lines, text };
+}
+
+function plannerTaskSpec(handoff, layer = null) {
   const report = handoff.report || {};
   const sections = [];
   const summary = String(report.summary || handoff.intent || "").trim();
   if (summary) sections.push(summary);
-  const claims = [...new Set(
-    (report.claims || [])
-      .map((claim) => [claim?.[0], claim?.[1]?.prose].filter(Boolean).join(" — ").trim())
-      .filter(Boolean),
-  )];
+  const claims = claimLines(report).filter((line) => !layer?.lines.has(line));
   if (claims.length > 0) {
     sections.push(`Material context:\n${claims.map((claim) => `- ${claim}`).join("\n")}`);
   }
-  const constraints = [...new Set(
-    (report.constraints || []).map((constraint) => String(constraint || "").trim()).filter(Boolean),
-  )];
+  const constraints = constraintLines(report).filter((line) => !layer?.lines.has(line));
   if (constraints.length > 0) {
     sections.push(`Constraints:\n${constraints.map((constraint) => `- ${constraint}`).join("\n")}`);
   }
@@ -125,9 +192,11 @@ function renderCompletionCompatibilityOutput(packet) {
 
 export function plannerCompatibilityTasks(packet) {
   const indexes = new Map(packet.handoffs.map((handoff, index) => [handoff.id, index]));
+  const sharedClaims = sharedPlanClaims(packet.handoffs);
   return packet.handoffs.map((handoff) => {
     const existingDependencies = handoff.depends_on.map(existingJobDependencyId).filter(id => id != null);
-    const taskSpec = plannerTaskSpec(handoff);
+    const layer = planContextLayer(handoff, sharedClaims);
+    const taskSpec = plannerTaskSpec(handoff, layer);
     const refs = evidenceRefs(handoff.report);
     const metadata = Object.fromEntries(
       AGENT_HANDOFF_PLANNER_REPORT_METADATA_KEYS
@@ -141,6 +210,7 @@ export function plannerCompatibilityTasks(packet) {
     const task = {
         _plan_task_id: handoff.id,
         ...(sharedContracts.length ? { _shared_contracts: sharedContracts } : {}),
+        ...(layer.text ? { _shared_plan_context: layer.text } : {}),
         title: handoff.intent,
         task_spec: taskSpec,
         success_criteria: handoff.report.success_criteria.length ? handoff.report.success_criteria : [handoff.intent],

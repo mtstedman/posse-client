@@ -692,6 +692,9 @@ export function buildRemoteCompileRequest(packet, instructions, {
       // Researcher instructions already carry the work-item description. Do
       // not make the relay render the same question again as PROJECT SUMMARY.
       project_summary: role === "researcher" ? null : (packet?.project_context || null),
+      // Identical for every job of the plan, and rendered first, so sibling
+      // jobs share it as a cached prefix.
+      shared_plan_context: ["dev", "fix"].includes(role) ? (packet?.shared_plan_context || null) : null,
       atlas_summary: atlasSummary,
       step0_context: packet?.step0_context || null,
       memory_prefetch: memoryEnabled ? memoryPrefetchForRemote(packet) : null,

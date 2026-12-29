@@ -1163,6 +1163,7 @@ function _spawnRecoveryJobsForVerdict({
       fix_instructions: fixInstructions,
       ...(currentPayload._plan_task_id ? { _plan_task_id: currentPayload._plan_task_id } : {}),
       ...(currentPayload._shared_contracts?.length ? { _shared_contracts: currentPayload._shared_contracts } : {}),
+      ...(currentPayload._shared_plan_context ? { _shared_plan_context: currentPayload._shared_plan_context } : {}),
       assessor_feedback: verdict.reasons,
       original_task_spec: originalTaskSpec,
       ...(fixDevBrief ? { dev_brief: fixDevBrief } : {}),

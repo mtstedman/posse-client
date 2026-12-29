@@ -59,6 +59,7 @@ const PLANNER_COMPACT_TASK_KEYS = Object.freeze([
   "id",
   "depends_on",
   "contract_refs",
+  "constraint_refs",
   ...compatibilityAliasKeys("plannerTaskRole"),
   "intent",
   "summary",
@@ -2334,6 +2335,23 @@ export function normalizePlannerAgentHandoffArgs(args, { role = "" } = {}) {
   }
 
   const contractAdditions = sharedPlanContractAdditions(source.tasks, source.shared_contracts);
+  // A task names the common constraints that bind it by 1-based position. A
+  // position outside the list is dropped, never bounced; a constraint that no
+  // task names binds every dev task, so an unassigned rule is never lost.
+  const constraintRefs = source.tasks.map((raw, index) => {
+    const listed = plainObject(raw)?.constraint_refs;
+    const refs = new Set();
+    for (const entry of Array.isArray(listed) ? listed : listed == null ? [] : [listed]) {
+      const position = Number(String(entry).trim().replace(/^\[?(?:g|guideline)?\s*#?/i, "").replace(/\]$/, ""));
+      if (Number.isInteger(position) && position >= 1 && position <= (common?.length ?? 0)) refs.add(position - 1);
+      else recordHandoffSoftening(`agent_handoff.tasks[${index}].constraint_refs`, "unknown_constraint_ref_removed", { received: String(entry).slice(0, 40) });
+    }
+    return refs;
+  });
+  const namedConstraints = new Set(constraintRefs.flatMap((refs) => [...refs]));
+  const boundConstraints = (index) => (common ?? [])
+    .map((line, position) => ({ line: String(line).trim(), position }))
+    .filter(({ position }) => !namedConstraints.has(position) || constraintRefs[index].has(position));
   const compileTask = (raw, index, additions) => {
     const task = exactKeys(raw, PLANNER_COMPACT_TASK_KEYS, `agent_handoff.tasks[${index}]`);
     for (const key of ["summary", "scope", "success_criteria"]) {
@@ -2355,6 +2373,7 @@ export function normalizePlannerAgentHandoffArgs(args, { role = "" } = {}) {
       fail("AGENT_HANDOFF_SCHEMA_INVALID", `${label}.success_criteria must be a non-empty array`);
     }
     const dev = taskRole === "dev";
+    const bound = dev ? boundConstraints(index) : [];
     const claims = task.claims ?? [];
     if (!Array.isArray(claims)) fail("AGENT_HANDOFF_SCHEMA_INVALID", `${label}.claims must be an array`);
     // Every developer receives the same shared claims in the same order.
@@ -2363,7 +2382,11 @@ export function normalizePlannerAgentHandoffArgs(args, { role = "" } = {}) {
       summary: task.summary,
       claims: dev && sharedClaims ? [...sharedClaims, ...claims] : claims,
       scope: task.scope ?? {},
-      constraints: [...new Set([...(dev ? common ?? [] : []), ...(task.constraints ?? []), ...additions.constraints])],
+      constraints: [...new Set([
+        ...bound.map(({ line, position }) => `[guideline ${position + 1}] ${line}`),
+        ...(task.constraints ?? []).filter((line) => !bound.some((entry) => entry.line === String(line ?? "").trim())),
+        ...additions.constraints,
+      ])],
       success_criteria: [...task.success_criteria, ...additions.successCriteria],
     };
     for (const key of AGENT_HANDOFF_PLANNER_REPORT_METADATA_KEYS) {
