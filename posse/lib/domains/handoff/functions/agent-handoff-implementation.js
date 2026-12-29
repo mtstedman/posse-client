@@ -2334,7 +2334,7 @@ export function normalizePlannerAgentHandoffArgs(args, { role = "" } = {}) {
   }
 
   const contractAdditions = sharedPlanContractAdditions(source.tasks, source.shared_contracts);
-  const handoffs = source.tasks.map((raw, index) => {
+  const compileTask = (raw, index, additions) => {
     const task = exactKeys(raw, PLANNER_COMPACT_TASK_KEYS, `agent_handoff.tasks[${index}]`);
     for (const key of ["summary", "scope", "success_criteria"]) {
       if (task[key] == null) {
@@ -2348,7 +2348,6 @@ export function normalizePlannerAgentHandoffArgs(args, { role = "" } = {}) {
     }
     const taskRole = boundedString(taskRoleInput, `${label}.role`, 40);
     const targetKind = ["dev", "artificer"].includes(taskRole) ? "agent" : "system";
-    const additions = contractAdditions.get(index) || { constraints: [], successCriteria: [] };
     if (task.constraints != null && !Array.isArray(task.constraints)) {
       fail("AGENT_HANDOFF_SCHEMA_INVALID", `${label}.constraints must be an array`);
     }
@@ -2377,35 +2376,58 @@ export function normalizePlannerAgentHandoffArgs(args, { role = "" } = {}) {
       intent: task.intent ?? String(task.summary || "").trim().split(/\r?\n/)[0].slice(0, 200),
       report,
     };
-  });
+  };
+  const noAdditions = { constraints: [], successCriteria: [] };
+  const handoffs = source.tasks.map((raw, index) => compileTask(raw, index, contractAdditions.get(index) || noAdditions));
   if ((common || sharedClaims) && !handoffs.some(entry => entry.target.role === "dev")) {
     fail("AGENT_HANDOFF_SCHEMA_INVALID", "Common dev requirements require a dev task");
   }
-  // Producer dependencies are semantic edges, never file-order guesses. Reject
-  // a conflicting plan before any jobs or ownership reservations materialize.
-  const byId = new Map(handoffs.map((entry) => [entry.id, entry]));
-  for (const entry of handoffs) {
-    const pending = entry.depends_on.map((id) => [entry.id, id]);
-    const visited = new Set();
-    while (pending.length) {
-      const chain = pending.pop();
-      const id = chain.at(-1);
-      if (id === entry.id) {
-        // Name every edge of the cycle and where it came from: the planner
-        // wrote depends_on, a shared contract adds its owner. A message that
-        // names one task leaves the planner to guess which edge to drop.
-        const edges = chain.slice(0, -1).map((from, step) => {
-          const to = chain[step + 1];
-          const index = handoffs.findIndex((candidate) => candidate.id === from);
-          const written = (source.tasks[index]?.depends_on ?? []).includes(to);
-          return `${from} waits for ${to} (${written ? "its depends_on" : `it references a shared contract ${to} owns`})`;
-        });
-        fail("AGENT_HANDOFF_SEMANTIC_INVALID", `Task dependencies create a cycle for task ${entry.id}: ${edges.join("; ")}. Remove one of these edges: drop a depends_on entry, or move the contract to the task that runs first.`);
+  // Producer dependencies are semantic edges, never file-order guesses. A
+  // cycle made only of depends_on entries is rejected before any jobs or
+  // ownership reservations materialize. A cycle that includes an edge a
+  // shared contract generated is resolved instead: the written depends_on
+  // states the order the planner chose, so the consumer keeps the contract's
+  // declarations as constraints and stops waiting for its owner.
+  const findCycle = () => {
+    const byId = new Map(handoffs.map((entry) => [entry.id, entry]));
+    for (const entry of handoffs) {
+      const pending = entry.depends_on.map((id) => [entry.id, id]);
+      const visited = new Set();
+      while (pending.length) {
+        const chain = pending.pop();
+        const id = chain.at(-1);
+        if (id === entry.id) {
+          return chain.slice(0, -1).map((from, step) => {
+            const to = chain[step + 1];
+            const index = handoffs.findIndex((candidate) => candidate.id === from);
+            const written = (source.tasks[index]?.depends_on ?? []).includes(to);
+            return { from, to, index, written };
+          });
+        }
+        if (visited.has(id)) continue;
+        visited.add(id);
+        pending.push(...(byId.get(id)?.depends_on || []).map((next) => [...chain, next]));
       }
-      if (visited.has(id)) continue;
-      visited.add(id);
-      pending.push(...(byId.get(id)?.depends_on || []).map((next) => [...chain, next]));
     }
+    return null;
+  };
+  const detachedOwners = new Map();
+  for (let cycle = findCycle(); cycle; cycle = findCycle()) {
+    const generated = cycle.find((edge) => !edge.written);
+    if (!generated) {
+      // Name every edge of the cycle: a message that names one task leaves
+      // the planner to guess which edge to drop.
+      const edges = cycle.map(({ from, to }) => `${from} waits for ${to} (its depends_on)`);
+      fail("AGENT_HANDOFF_SEMANTIC_INVALID", `Task dependencies create a cycle for task ${cycle[0].from}: ${edges.join("; ")}. Remove one of these depends_on entries.`);
+    }
+    const owners = detachedOwners.get(generated.index) ?? new Set();
+    owners.add(generated.to);
+    detachedOwners.set(generated.index, owners);
+    recordHandoffSoftening(`agent_handoff.tasks[${generated.index}].contract_refs`, "shared_contract_owner_wait_dropped", {
+      task: generated.from, owner: generated.to,
+    });
+    handoffs[generated.index] = compileTask(source.tasks[generated.index], generated.index,
+      contractAdditions.get(generated.index).withoutOwners(owners));
   }
   return {
     protocol: AGENT_HANDOFF_PROTOCOL,

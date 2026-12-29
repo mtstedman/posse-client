@@ -13,6 +13,26 @@ const {
 } = AGENT_HANDOFF_SHARED_PLAN_CONTRACT_POLICY;
 const NON_DEV_ROLE_RULE = "shared_contract_non_dev_role";
 const DEGRADED_RULE = "shared_contract_degraded_to_constraints";
+const FLATTENED_RULE = "shared_contract_declarations_flattened";
+
+// A planner sometimes groups declarations by file or kind, or sends one
+// string. Each leaf is still one exact declaration: keep its text and carry
+// the grouping keys as its prefix rather than rejecting the whole plan.
+function flattenDeclarations(value, prefix = "") {
+  if (typeof value === "string") return value.trim() ? [prefix ? `${prefix}: ${value.trim()}` : value] : [];
+  if (Array.isArray(value)) {
+    // A keyed list of plain strings is one declaration about that key, so a
+    // grouped contract stays within the declaration count it was written to.
+    if (prefix && value.length && value.every((entry) => typeof entry === "string" && entry.trim())) {
+      return [`${prefix}: ${value.map((entry) => entry.trim()).join("; ")}`];
+    }
+    return value.flatMap((entry) => flattenDeclarations(entry, prefix));
+  }
+  if (value && typeof value === "object") {
+    return Object.entries(value).flatMap(([key, entry]) => flattenDeclarations(entry, prefix ? `${prefix} ${key}` : key));
+  }
+  return [];
+}
 
 function fail(code, message) {
   const error = new Error(message);
@@ -118,7 +138,16 @@ export function sharedPlanContractAdditions(tasks, rawContracts) {
     if (!taskIds.has(ownerTaskId)) {
       fail("AGENT_HANDOFF_SEMANTIC_INVALID", `${label}.owner_task_id references unknown task ${ownerTaskId}`);
     }
-    const declarations = stringList(contract.declarations, `${label}.declarations`, {
+    let declared = contract.declarations;
+    if (typeof declared === "string" || (declared && typeof declared === "object"
+      && (!Array.isArray(declared) || declared.some((entry) => typeof entry !== "string")))) {
+      const flattened = flattenDeclarations(declared);
+      if (flattened.length) {
+        recordHandoffSoftening(`${label}.declarations`, FLATTENED_RULE, { contract: id, declarations: flattened.length });
+        declared = flattened;
+      }
+    }
+    const declarations = stringList(declared, `${label}.declarations`, {
       maxItems: MAX_DECLARATIONS,
       // Declarations contain exact signatures and data shapes, not summary prose.
       // The complete packet is bounded separately; never cut a field in half.
@@ -184,15 +213,21 @@ export function sharedPlanContractAdditions(tasks, rawContracts) {
     }
   }
 
-  return new Map(taskInfo.map((task, index) => {
+  // `withoutOwners` re-renders one task with the named owners detached: their
+  // declarations stay as plain constraints, while the owner line, criterion
+  // and generated dependency go. The planner compiler uses it to resolve a
+  // cycle between a contract owner and an explicit depends_on.
+  const render = (task, detached) => {
     const selected = task.refs.map((ref) => contracts.get(ref));
-    const kept = selected.filter((contract) => !degraded.has(contract.id));
+    const plain = (contract) => degraded.has(contract.id)
+      || (contract.ownerTaskId !== task.id && detached.has(contract.ownerTaskId));
+    const kept = selected.filter((contract) => !plain(contract));
     // One scope warning suffices even when the task consumes many interfaces.
     // Keep each machine-readable owner line, declaration and criterion intact.
     const warning = "Ownership coordinates the interface; it does not expand file scope. Implement declarations only in this task's declared write scope. Declarations in sibling-owned files are read-only context for this task.";
-    return [index, {
+    return {
       dependsOn: kept.filter((contract) => contract.ownerTaskId !== task.id).map((contract) => contract.ownerTaskId),
-      constraints: selected.flatMap((contract) => (degraded.has(contract.id)
+      constraints: selected.flatMap((contract) => (plain(contract)
         ? contract.declarations
         : [
           `[shared contract ${contract.id}] owner task: ${contract.ownerTaskId}`,
@@ -204,6 +239,10 @@ export function sharedPlanContractAdditions(tasks, rawContracts) {
       successCriteria: kept.map(
         (contract) => `[shared contract ${contract.id}] All declared names, paths, signatures, and data shapes are used exactly.`,
       ),
-    }];
-  }));
+    };
+  };
+  return new Map(taskInfo.map((task, index) => [index, {
+    ...render(task, new Set()),
+    withoutOwners: (owners) => render(task, new Set(owners)),
+  }]));
 }
