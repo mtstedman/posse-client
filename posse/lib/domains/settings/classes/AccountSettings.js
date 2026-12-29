@@ -1,4 +1,4 @@
-import { migrateLegacyGatePolicies } from "../../../shared/storage/functions/legacy-gate-identities.js";
+import { migrateLegacyGatePolicies, releaseStaleGroupedGatePolicies } from "../../../shared/storage/functions/legacy-gate-identities.js";
 import { isMainThread } from "node:worker_threads";
 import { settingsChangeNotifier } from "./SettingsChangeNotifier.js";
 import fs from "fs";
@@ -141,6 +141,7 @@ export class AccountSettings {
     `);
     try {
       migrateLegacyGatePolicies(this._db);
+      releaseStaleGroupedGatePolicies(this._db);
       this._seedDefaults();
       this._openPath = targetPath;
       this.invalidate();

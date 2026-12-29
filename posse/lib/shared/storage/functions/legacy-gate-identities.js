@@ -1,4 +1,5 @@
 import { canonicalHumanGatePayload, humanInputChoicesForPayload, HUMAN_GATE_ACTIONS } from "../../../catalog/human-input.js";
+import { APPROVAL_POLICY_GROUP_VALUE, FLOW_GROUPS, approvalPolicyKey, flowGroupForGate } from "../../../catalog/approval-policies.js";
 
 // Read old persisted formats exactly once at the storage boundary. These are
 // not runtime aliases and must never be used by gate producers or resolvers.
@@ -128,6 +129,39 @@ export function migrateLegacyGatePolicies(db) {
         else db.prepare("INSERT INTO account_settings (setting_key, setting_value) VALUES (?, ?)").run(target, selected);
         changed = true;
       }
+    }
+    return changed;
+  })();
+}
+
+/**
+ * Before flow groups existed every gate's saved policy defaulted to `ask`,
+ * and those rows survive. A grouped gate's own row outranks its group, so a
+ * leftover `ask` silently cancels the group setting the operator chose later
+ * (Clarifying questions: Best judgement stayed Ask). Such a row, older than
+ * its group's saved setting, is the old default and not a decision: it goes
+ * back to following the group. An `ask` saved after the group setting is the
+ * operator's override and stays, as does every other value.
+ */
+export function releaseStaleGroupedGatePolicies(db) {
+  return db.transaction(() => {
+    let changed = false;
+    const saved = (key) => db.prepare("SELECT setting_value, updated_at FROM account_settings WHERE setting_key=?").get(key);
+    for (const gate of Object.keys(HUMAN_GATE_ACTIONS)) {
+      const groupId = flowGroupForGate(gate);
+      if (!groupId) continue;
+      const own = saved(approvalPolicyKey(gate));
+      const group = saved(FLOW_GROUPS[groupId].key);
+      if (!own || own.setting_value !== "ask" || !group || !(String(own.updated_at) < String(group.updated_at))) continue;
+      db.exec(`CREATE TABLE IF NOT EXISTS gate_policy_migration_audit (
+        id INTEGER PRIMARY KEY, repo_path TEXT, canonical_key TEXT NOT NULL,
+        previous_values_json TEXT NOT NULL, selected_value TEXT NOT NULL,
+        migrated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+      )`);
+      db.prepare("INSERT INTO gate_policy_migration_audit (repo_path, canonical_key, previous_values_json, selected_value) VALUES (?, ?, ?, ?)")
+        .run(null, approvalPolicyKey(gate), JSON.stringify([{ setting_key: approvalPolicyKey(gate), ...own, kind: gate }]), APPROVAL_POLICY_GROUP_VALUE);
+      db.prepare("DELETE FROM account_settings WHERE setting_key=?").run(approvalPolicyKey(gate));
+      changed = true;
     }
     return changed;
   })();
