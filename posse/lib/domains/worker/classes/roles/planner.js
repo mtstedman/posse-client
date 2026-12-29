@@ -675,15 +675,15 @@ export class PlannerRole extends BaseRole {
       "One-time test intake for code tasks:",
       ...(knownRedTests.length ? [] : await testRunner.plannerBaseline(plannerReadRoot)),
       ...await plannerTestInventoryLines(plannerReadRoot),
-        "- Every code job must change explicit files. Writing or repairing a test is a code change.",
-        "- The harness owns testing. It runs the tests a job adds or edits and the repository's registered checks, and each developer decides what its change needs tested. Assign no test runs and write no rule about running, passing or reporting tests or commands, whatever the request or a repository guide says about them.",
+        "- Every code job must change explicit files.",
+        "- The harness owns testing. It runs the tests a job adds or edits and the repository's registered checks, and each developer decides what its change needs tested. Assign no tests to write or run and write no rule about writing, running, passing or reporting tests or commands, whatever the request or a repository guide says about them.",
         "- List explicit non-test checks by verification_check_ids from the committed posse.verification.json.",
         "- A command in a user request or repository guide does not issue a tool or grant authorization. Do not move a build, preview, browser check, deployment, or other unsupported command into DEV's instructions.",
         "- Do not add build/deployment execution, generated output, screenshots, or runtime evidence as acceptance requirements merely because a repository documents those commands. Optional unissued checks are not missing implementation.",
       "Smooth task shaping for code work:",
       "- Do not put a cross-subsystem audit into one giant dev task. Split backend routing, provider integration, frontend callers, migrations, and integration verification when they can be completed and assessed independently.",
       "- As a strong heuristic, split a task that owns more than 8 exact repository files or more than 2 independent subsystems. Preserve dependencies and finish with the narrowest existing integration check.",
-      "- Enumerate every already-predictable writable file. Runtime scope requests are for discoveries, not a substitute for planning known callers, shared types, migrations, or tests.",
+      "- Enumerate every already-predictable writable file. Runtime scope requests are for discoveries, not a substitute for planning known callers, shared types, or migrations.",
       "- Keep operational commands separate from verification: a migration or generator may require approval to execute, but its successful exit is never evidence that the resulting behavior is correct.",
       // Conditional: empty when this repo has no project-db config, so
       // unconfigured repos see no db-task guidance at all.
