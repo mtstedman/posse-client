@@ -1,5 +1,5 @@
 import { shortJobTitle } from "../../../../shared/policies/functions/role-utils.js";
-import { DEAD_LETTER_RECOVERY_PROVIDERS } from "../../../../catalog/provider.js";
+import { DEAD_LETTER_RECOVERY_PROVIDERS, PROVIDER_RUN_DEAD_ERROR_CODE } from "../../../../catalog/provider.js";
 // lib/domains/worker/functions/helpers/dead-letter.js
 //
 // Retry/dead-letter flow and fast-failure provider diagnostics extracted from
@@ -15,12 +15,12 @@ import { buildPromptExcerpt, getErrorDetails, isDeterministicPolicyConflict, isP
 import { refreshAndExtractInsights } from "./insights.js";
 import { spawnResearchAfterPreflight } from "./pipeline-continuation.js";
 import { RetryPolicy } from "../../../../shared/policies/classes/RetryPolicy.js";
-import { isProviderReady, isProviderSelectable, tierModelName } from "../../../providers/functions/provider.js";
+import { getProviderRunFailure, providerRecoveryForRun, isProviderReady, isProviderSelectable, tierModelName } from "../../../providers/functions/provider.js";
 import { escalateModelTier } from "../../../providers/functions/shared/turns.js";
 import { providerRoleForJobType } from "../../../providers/functions/roles.js";
 import { EVENT_TYPES, EVENT_ACTORS } from "../../../../catalog/event.js";
 import { isTransientCommitInfraFailure } from "./commit-infra.js";
-import { isBridgeGateResolverAvailable } from "../../../queue/functions/runtime-status.js";
+import { recoveryIsUnattended } from "./recovery-attendance.js";
 import { isRetryableTerminalHandoffError } from "../../../handoff/functions/agent-handoff.js";
 
 const MAX_STALL_EXHAUSTED_RECOVERY_RETRIES = 1;
@@ -63,23 +63,22 @@ function attemptFailureRepeatKey(attempt, storedKeys) {
   return typeof stored === "string" && stored ? stored : getErrorDetails(attempt?.error_text || "").repeatKey;
 }
 
-function deadLetterRecoveryProviders(job = null) {
+function deadLetterRecoveryProviders(job, recovery) {
   // A failure before the first provider attempt cannot be repaired by changing
   // providers. Do not offer a choice whose only effect is to obscure the same
   // setup/worktree failure behind a different label.
-  if (job && getAttempts(job.id).length === 0) return [];
+  if (!recovery && job && getAttempts(job.id).length === 0) return [];
   return DEAD_LETTER_RECOVERY_PROVIDERS
-    .filter((provider) => isProviderSelectable(provider) && isProviderReady(provider).ready);
+    .filter((provider) => provider === recovery?.provider || (isProviderSelectable(provider) && isProviderReady(provider).ready));
 }
 
-function deadLetterRecoveryChoices(job = null) {
-  const providerChoices = deadLetterRecoveryProviders(job).map((provider) => `retry:${provider}`);
-  return ["retry", ...providerChoices, "skip", "fail"];
-}
-
-function deadLetterProviderPrompt(job = null) {
-  const providers = deadLetterRecoveryProviders(job);
-  return providers.length > 0 ? `\n- Retry with a different provider (${providers.join("/")})` : "";
+function deadLetterRecoveryOptions(job) {
+  const recovery = providerRecoveryForRun(job?._executionProvider || job?.provider);
+  const providerChoices = deadLetterRecoveryProviders(job, recovery).map((provider) => `retry:${provider}`);
+  return {
+    choices: [...(recovery && providerChoices.includes(`retry:${recovery.provider}`) ? [] : ["retry"]), ...providerChoices, "skip", "fail"],
+    ...(recovery ? { provider_reinstatement: recovery } : {}),
+  };
 }
 
 function deadLetterRecoverySuppression(job, failureRepeatKey = null) {
@@ -153,17 +152,6 @@ function stallRecoveryRetryCount(job) {
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
 }
 
-function recoveryIsUnattended(worker) {
-  if (process.env.POSSE_AB_HARNESS || process.env.POSSE_AB_CELL || process.env.POSSE_AB_ARM) return true;
-  // A no-TUI run launched by the bridge is still attended while a remote
-  // client can still reach it: an idle phone behind an authenticated relay
-  // returns to answer later. Preserve the recovery gate so that the phone/web
-  // client can answer it; headless recovery applies the same reachability.
-  if (isBridgeGateResolverAvailable()) return false;
-  if (worker?.nonInteractive) return true;
-  return !(worker?.display && typeof worker.display.askQuestions === "function");
-}
-
 function unattendedRecoveryReason(worker) {
   if (worker?.nonInteractive) return "non-interactive run";
   if (process.env.POSSE_AB_HARNESS || process.env.POSSE_AB_CELL || process.env.POSSE_AB_ARM) return "harness run";
@@ -175,7 +163,7 @@ function emitUnattendedRecoverySkipped(worker, job, label, details = {}) {
   const attemptHistory = details.attempt_history || buildAttemptSummary(job.id);
   const choices = Array.isArray(details.choices) && details.choices.length > 0
     ? details.choices
-    : deadLetterRecoveryChoices(job);
+    : deadLetterRecoveryOptions(job).choices;
   const providerHint = details.provider_hint ?? buildFastFailureProviderHint(job, getAttempts(job.id));
   worker?.emit?.(
     job.id,
@@ -247,16 +235,17 @@ const PROVIDER_CLI_VERSION_COMMANDS = Object.freeze({
 
 function buildIncompatibleProviderHint(job, latestError) {
   const provider = currentProviderSettingSummary(job);
-  const executionProvider = String(job?.provider || provider.effective || "").toLowerCase();
+  const executionProvider = String(job?._executionProvider || job?.provider || provider.effective || "").toLowerCase();
   const firstLine = String(latestError || "").split(/\r?\n/)[0] || "";
   const reason = firstLine.replace(PROVIDER_INCOMPATIBLE_RE, "").replace(/^[\s:\u2014-]+/, "").trim();
   const cliCheck = PROVIDER_CLI_VERSION_COMMANDS[executionProvider];
   return [
-    "Every attempt ended within seconds with the native adapter's contract failure: the provider's event stream or tool inventory did not match what Posse issued. This is a client/provider mismatch, not a task failure, and retrying the same setup repeats it.",
+    "Posse detected a client/provider mismatch while checking the event stream or available tools.",
+    ...(getProviderRunFailure(executionProvider) ? [`${executionProvider} is disabled for this run until you explicitly reinstate it.`] : []),
     reason
       ? `Adapter reason: ${reason}`
       : "The adapter recorded no reason; the attempt's failure diagnostics artifact (its Stderr section) is the next place to look.",
-    `Current setting: ${provider.key}=${provider.effective} (effective source: ${provider.source}); this job ran on ${executionProvider || "its default provider"}.`,
+    `This job ran on ${executionProvider || "its default provider"}.`,
     cliCheck
       ? `Compare the provider CLI (${cliCheck}) with the installed posse-remote (posse native-binaries) and update whichever is stale, then retry.`
       : "Check that the installed posse-remote (posse native-binaries) is current, then retry.",
@@ -387,10 +376,10 @@ export function spawnDeadLetterRecoveryForDependents(worker, job, freshJob = nul
       original_job_id: job.id,
       review_type: "dead_letter_recovery",
       question_kind: "dead_letter_recovery",
-      choices: deadLetterRecoveryChoices(job),
+      ...deadLetterRecoveryOptions(job),
       failure_repeat_key: failureRepeatKey || null,
       questions: [
-        `Job #${job.id} "${job.title}" ${reasonText}.\n\n--- ATTEMPT HISTORY ---\n${attemptHistory}\n\n${dependents.length} downstream job(s) depend on this. What should we do?\n- Provide specific instructions for a retry${deadLetterProviderPrompt(job)}\n- Skip this job and unblock dependents\n- Simplify the task scope${resolvedProviderHint ? `\n\n--- PROVIDER DIAGNOSTICS ---\n${resolvedProviderHint}` : ""}`,
+        `Job #${job.id} "${job.title}" ${reasonText}.\n\n--- ATTEMPT HISTORY ---\n${attemptHistory}\n\n${dependents.length} downstream job(s) depend on this. Choose how to continue.${resolvedProviderHint ? `\n\n--- PROVIDER DIAGNOSTICS ---\n${resolvedProviderHint}` : ""}`,
       ],
       context: context || `This job has been dead-lettered after ${attemptCount} attempts. Its ${dependents.length} downstream dependent(s) are temporarily gated on this recovery job. A retry answer will spawn a replacement job and rewire dependents to that retry; only an explicit skip/unblock answer lets dependents proceed without a retry.`,
     }),
@@ -584,7 +573,9 @@ export function retryOrFail(worker, job, leaseToken, errorOrMsg, {
   const errRepeatKey = failureRepeatKey(errorOrMsg, errorDetails, recordedErrorText);
   const turnBudgetExhausted = isTurnBudgetExhaustedError(errorDetails);
   const deterministicPolicyConflict = isDeterministicPolicyConflict(errorDetails);
+  const incompatibleProvider = errorDetails.classification === "incompatible_provider_version";
   const permanentProviderConfigError = isPermanentProviderConfigError(errorDetails) || deterministicPolicyConflict;
+  const providerErrorReason = incompatibleProvider ? "provider adapter incompatibility" : "permanent provider configuration/model error";
   const transientCommitInfraFailure = isTransientCommitInfraFailure(errorOrMsg);
   const terminalProtocolFailure = isRetryableTerminalHandoffError(errorOrMsg);
   // Provider errors reach this path only after the penalty-free transient
@@ -635,7 +626,7 @@ export function retryOrFail(worker, job, leaseToken, errorOrMsg, {
   if (deterministicPolicyConflict) {
     worker.emit(job.id, `${C.red}[worker] WI#${job.work_item_id} job #${job.id}: deterministic policy conflict — retrying cannot change the outcome, dead-lettering for operator recovery${C.reset}`);
   } else if (permanentProviderConfigError) {
-    worker.emit(job.id, `${C.red}[worker] WI#${job.work_item_id} job #${job.id}: permanent provider configuration/model error — dead-lettering without retry${C.reset}`);
+    worker.emit(job.id, `${C.red}[worker] WI#${job.work_item_id} job #${job.id}: ${providerErrorReason} — dead-lettering without retry${C.reset}`);
   } else if (!turnBudgetExhausted && generationAttemptCount >= 2) {
     failedAttempts = generationAttempts.filter((attempt) => attempt.status === "failed");
     if (failedAttempts.length >= 2) {
@@ -724,7 +715,7 @@ export function retryOrFail(worker, job, leaseToken, errorOrMsg, {
         ? "provider capacity exhausted"
         : (deterministicPolicyConflict
         ? "deterministic policy conflict"
-        : (permanentProviderConfigError ? "permanent provider configuration/model error" : (sameErrorRepeat ? "same error repeated" : `exceeded max attempts (${freshJob.attempt_count}/${freshJob.max_attempts})`)))));
+        : (permanentProviderConfigError ? providerErrorReason : (sameErrorRepeat ? "same error repeated" : `exceeded max attempts (${freshJob.attempt_count}/${freshJob.max_attempts})`)))));
     log.error("worker", `Dead letter: ${job.job_type} #${job.id}`, { jobId: job.id, wiId: job.work_item_id, type: job.job_type, attempts: freshJob.attempt_count, error: errSummary, reason });
     jobLog("DEAD_LETTER", { wi: job.work_item_id, job: job.id, detail: `${job.job_type} "${shortJobTitle(job).slice(0, 50)}" — ${reason}: ${errSummary}` });
     recordObservation({
@@ -778,11 +769,15 @@ export function retryOrFail(worker, job, leaseToken, errorOrMsg, {
       return;
     }
 
-    const providerHint = permanentProviderConfigError
-      ? buildPermanentProviderConfigHint(job, errorDetails)
-      : (providerSandboxMisread
-        ? buildSandboxMisreadProviderHint(job, freshJob)
-        : buildFastFailureProviderHint(job, getAttempts(job.id)));
+    const providerHint = errorOrMsg?.code === PROVIDER_RUN_DEAD_ERROR_CODE
+      ? `${errSummary}. Choose a provider to try again. Choosing the disabled provider reinstates it for this run.`
+      : incompatibleProvider
+      ? buildIncompatibleProviderHint(job, recordedErrorText || errorDetails.fullText)
+      : permanentProviderConfigError
+        ? buildPermanentProviderConfigHint(job, errorDetails)
+        : providerSandboxMisread
+          ? buildSandboxMisreadProviderHint(job, freshJob)
+          : buildFastFailureProviderHint(job, getAttempts(job.id));
     const recovery = spawnDeadLetterRecoveryForDependents(worker, job, freshJob, {
       providerHint,
       suppressHumanRecovery: suppressOperatorRecovery,
@@ -815,10 +810,10 @@ export function retryOrFail(worker, job, leaseToken, errorOrMsg, {
             original_job_id: job.id,
             review_type: "dead_letter_recovery",
             question_kind: "dead_letter_recovery",
-            choices: deadLetterRecoveryChoices(job),
+            ...deadLetterRecoveryOptions(job),
             failure_repeat_key: errRepeatKey,
             questions: [
-              `${jobLabel} #${job.id} "${job.title}" failed all attempts and was dead-lettered.\n\n--- ATTEMPT HISTORY ---\n${attemptHistory}\n\nWithout recovery the work item fails. Should we retry with different parameters${deadLetterProviderPrompt(job).replace(/^\n- /, ", ")}, simplify the scope, replan, or fix config/access first?${providerHint ? `\n\n--- PROVIDER DIAGNOSTICS ---\n${providerHint}` : ""}`,
+              `${jobLabel} #${job.id} "${job.title}" failed all attempts and was dead-lettered.\n\n--- ATTEMPT HISTORY ---\n${attemptHistory}\n\nWithout recovery the work item fails. Retrying repeats this job without replanning. Choose how to continue.${providerHint ? `\n\n--- PROVIDER DIAGNOSTICS ---\n${providerHint}` : ""}`,
             ],
             context: `This ${jobLabel.toLowerCase()} has no downstream dependents, so the work item fails without operator guidance. The attempt history shows what went wrong on each try.`,
           }),
@@ -845,10 +840,10 @@ export function retryOrFail(worker, job, leaseToken, errorOrMsg, {
             original_job_id: job.id,
             review_type: "dead_letter_recovery",
             question_kind: "dead_letter_recovery",
-            choices: deadLetterRecoveryChoices(job),
+            ...deadLetterRecoveryOptions(job),
             failure_repeat_key: errRepeatKey,
             questions: [
-              `${pipelineHeadLabel} #${job.id} "${job.title}" failed all attempts and was dead-lettered.\n\n--- ATTEMPT HISTORY ---\n${attemptHistory}\n\nThis is the pipeline head — nothing else can proceed until this is resolved.\nShould we retry with different parameters${deadLetterProviderPrompt(job).replace(/^\n- /, ", ")}, simplify the scope, replan, or fix config/access first?${providerHint ? `\n\n--- PROVIDER DIAGNOSTICS ---\n${providerHint}` : ""}`,
+              `${pipelineHeadLabel} #${job.id} "${job.title}" failed all attempts and was dead-lettered.\n\n--- ATTEMPT HISTORY ---\n${attemptHistory}\n\nThis is the pipeline head — nothing else can proceed until this is resolved.\nRetrying repeats this job without replanning. Choose how to continue.${providerHint ? `\n\n--- PROVIDER DIAGNOSTICS ---\n${providerHint}` : ""}`,
             ],
             context: `This ${isOneshotLeaf ? "one-shot dev" : "research"} job is the pipeline head for the work item. No downstream jobs exist yet. The attempt history shows what went wrong on each try.`,
           }),
@@ -896,12 +891,12 @@ export function retryOrFail(worker, job, leaseToken, errorOrMsg, {
             payload_json: JSON.stringify({
               original_job_id: job.id,
               questions: [
-                `Job #${job.id} "${job.title}" was dead-lettered after repeated stall kills.\n\n--- ATTEMPT HISTORY ---\n${attemptHistory}\n\nHow should we proceed?\n- Retry with a larger stall timeout\n- Retry with a different provider\n- Narrow/simplify scope\n- Skip this job`,
+                `Job #${job.id} "${job.title}" was dead-lettered after repeated stall kills.\n\n--- ATTEMPT HISTORY ---\n${attemptHistory}\n\nChoose how to continue.`,
               ],
               context: `This job repeatedly stalled and exhausted the stall retry budget. It has no downstream dependents, so explicit operator guidance is needed before retrying.`,
               review_type: "stall_exhausted_recovery",
               question_kind: "stall_exhausted_recovery",
-              choices: deadLetterRecoveryChoices(job),
+              ...deadLetterRecoveryOptions(job),
               failure_repeat_key: errRepeatKey,
             }),
           });

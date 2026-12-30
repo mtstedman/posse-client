@@ -1,3 +1,4 @@
+import { reinstateProviderForRun } from "../../../providers/functions/provider.js";
 import { getAccountSetting } from "../../../settings/functions/account-settings.js";
 import { BLOCKED_RECOVERY_GATE_KINDS } from "../../../../catalog/human-input.js";
 import { refreshHumanGateContract } from "../../../queue/functions/human-gates.js";
@@ -1075,6 +1076,13 @@ export async function runHumanInputJob(worker, job, {
       }
     }
 
+    const reinstate = (provider) => {
+      const recovery = payload.provider_reinstatement;
+      if (provider && provider === recovery?.provider && reinstateProviderForRun(provider, recovery.failure_id)) {
+        worker.emit(job.id, `[human] Reinstated ${provider} for this run`);
+      }
+    };
+
     if (payload.original_job_id && BLOCKED_RECOVERY_GATE_KINDS.includes(payload.review_type)) {
       const origJob = getJob(payload.original_job_id);
       const answers = extractHumanAnswers(output);
@@ -1136,6 +1144,7 @@ export async function runHumanInputJob(worker, job, {
             : BLOCKED_RECOVERY_RETRY_SCOPES.IMPLEMENTATION,
         };
         if (retryingAssessment) {
+          reinstate(payload.provider_reinstatement?.provider);
           // Restore the runner/provider and reassess the preserved candidate.
           // An operator-authorized retry needs one fresh assessment slot, but
           // must not replay the implementation or consume its attempt budget.
@@ -1299,6 +1308,7 @@ export async function runHumanInputJob(worker, job, {
             }
           },
         });
+        reinstate(decision.provider);
         const dependents = getDependents(retryJob.id);
         // The retry carries the work from here; its dependents were rewired
         // above. Left in dead letter, the original reads as a failed job on

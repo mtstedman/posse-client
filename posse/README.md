@@ -1350,6 +1350,15 @@ baseline from the base commit on first use. A source-only change can invalidate
 a cached result without adding a test to that job. Eligible results live in
 `.posse/db/tests.db` under the main checkout, shared with its linked worktrees.
 Assessment uses a detached checkout to keep cleanup away from sibling edits.
+An authorized planner runs `run_unit_test` in the same kind of disposable
+checkout, pinned to the commit it is reading. A dirty planner checkout returns
+`worktree_not_clean_before_test` because testing HEAD would omit those edits.
+Guard resolves the runner after setup links compatible dependencies. It can
+reuse a saved pass or assertion failure when the inputs and environment match.
+The run monitor labels saved results `test_source=index` and fresh executions
+`test_source=run`. Assertion failures remain failed verdicts and appear as
+warnings. Runner errors and timeouts keep their error diagnostics.
+
 The planner can name non-test checks with `verification_check_ids`. Its old
 `test_command` field cannot schedule a suite. Explicitly pinned task A/B
 commands and operator-approved operations have their own authorization paths.
@@ -1767,12 +1776,16 @@ are rejected explicitly rather than silently widened.
 
 ### Native provider and admin JSON
 
-Account-wide quota, authentication, unavailable-provider, and incompatible-CLI
-failures mark the provider dead for the rest of the run. All workers skip it
-and use an eligible alternative; a pause expiring or a concurrent call succeeding
-does not revive it. Starting a new run clears this state, while existing timed
-quota pauses still apply. Model-specific limits and transient server failures
-retain their normal recovery behavior.
+In an attended run, a provider authentication, availability or CLI compatibility
+failure disables the provider and opens recovery on the first failed job.
+Choose **Reinstate Claude and retry** (or the corresponding provider) to clear
+that failure and try again. Choosing another provider only reroutes the job.
+A blocked assessment can retry verification of the saved candidate without
+replaying development. A delayed answer cannot clear a newer failure.
+
+Unattended calls retain automatic fallback. Starting a new run clears disabled
+providers. Account quota pauses still apply, including after reinstatement.
+Transient server errors and model-specific limits use normal retry handling.
 
 `posse usage --json` emits one bounded `posse.provider_usage.v1` document on
 stdout. Use `--refresh` for a normal provider refresh and `--force-refresh` for

@@ -1,3 +1,4 @@
+import { PROVIDER_RUN_DEAD_ERROR_CODE, UNUSABLE_PROVIDER_FAILURE_CLASSES } from "../../../catalog/provider.js";
 import { testCoverageSummary } from "../../verification/functions/test-coverage-summary.js";
 import { isVerificationBlocker } from "../functions/final-review-blocker.js";
 import { finalReviewVerificationIdentity } from "../functions/final-review-verification.js";
@@ -362,7 +363,9 @@ export class FinalReviewRuntime {
       return {
         outcome: FINAL_REVIEW_OUTCOMES.BLOCKED,
         findings: [],
-        reason: `The final review could not run ${FINAL_REVIEW_MAX_INFRASTRUCTURE_ROUNDS} times in this attempt; hand off when the change is complete, and the assessment will verify it.`,
+        reason: prior.at(-1)?.provider_unavailable_for_run
+          ? prior.at(-1).reason
+          : `The final review could not run ${FINAL_REVIEW_MAX_INFRASTRUCTURE_ROUNDS} times in this attempt; hand off when the change is complete, and the assessment will verify it.`,
         reviews_remaining: finalReviewReviewsRemaining(prior),
       };
     }
@@ -587,6 +590,7 @@ export class FinalReviewRuntime {
       result = {
         outcome: FINAL_REVIEW_OUTCOMES.BLOCKED,
         findings: [],
+        ...(error?.code === PROVIDER_RUN_DEAD_ERROR_CODE || UNUSABLE_PROVIDER_FAILURE_CLASSES.includes(error?.classification) ? { provider_unavailable_for_run: true } : {}),
         reason: `The final review could not run (${String(error?.message || error).slice(0, 300)})`,
       };
     }
@@ -629,6 +633,7 @@ export class FinalReviewRuntime {
         finding_count: result.findings?.length || 0,
         repeated_finding_count: repeatedFindingCount(prior, result.findings),
         findings: result.findings || [],
+        ...(result.provider_unavailable_for_run ? { provider_unavailable_for_run: true } : {}),
         ...(result.reviewer_blocked ? { reviewer_blocked: true } : {}),
         repair: result.repair || null,
         declared_tests: response.declared_tests,

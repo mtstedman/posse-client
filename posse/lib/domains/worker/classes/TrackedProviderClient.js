@@ -1,3 +1,5 @@
+import { recoveryIsUnattended } from "../functions/helpers/recovery-attendance.js";
+import { UNUSABLE_PROVIDER_FAILURE_CLASSES } from "../../../catalog/provider.js";
 import { SAME_FILE_LIMITS } from "../../../catalog/planning.js";
 import { PROVIDER_TURN_OVERAGE_OBSERVATION_TYPE } from "../../../catalog/observation.js";
 import { AGENT_COORDINATION_MODE_VALUES } from "../../../catalog/setting-policy.js";
@@ -688,7 +690,7 @@ export class TrackedProviderClient {
     // An error stamped by a nested call names the provider that hit the quota.
     const providerName = providerErrorSource(err) || callProviderName;
     if (this.deps.markProviderDeadForRun(providerName, err)) {
-      this.emitStatus(jobId, `${C.yellow}[provider] ${providerName} marked dead for the rest of this run${C.reset}`);
+      this.emitStatus(jobId, `${C.yellow}[provider] ${providerName} disabled for this run${C.reset}`);
     }
     let quota = null;
     try {
@@ -2980,6 +2982,10 @@ export class TrackedProviderClient {
         let quotaFailure = this.isProviderError(activeErr)
           ? this._noteProviderFailure(providerName, activeErr, job_id)
           : null;
+        // In an attended job, let the operator decide whether to restore a
+        // newly disabled provider or switch. Keep normal timed quota handling.
+        if (job_id && !quotaFailure && UNUSABLE_PROVIDER_FAILURE_CLASSES.includes(this.deps.getProviderRunFailure(providerName)?.reason)
+          && !recoveryIsUnattended(this.worker)) throw activeErr;
         let fallbackName = this._selectFallbackCandidate({
           configuredPool: quotaFailure || this.deps.getProviderRunFailure(providerName) ? capacityPool() : configuredPool,
           currentProvider: providerName,

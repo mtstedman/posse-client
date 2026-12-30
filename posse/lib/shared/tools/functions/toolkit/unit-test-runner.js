@@ -36,7 +36,7 @@ export function discoverUnitTestCapability({ projectDir, scipAvailable = true, d
 /**
  * Node authorizes the requested path. Only posse-guard chooses a runner.
  */
-function permittedPath(projectDir, requestedPath, capability = null, options = {}) {
+export function permittedUnitTestPath(projectDir, requestedPath, capability = null, options = {}) {
   const root = path.resolve(String(projectDir || ""));
   const raw = String(requestedPath || "").trim().replace(/\\/g, "/");
   if (!raw || raw.includes("\0") || path.posix.isAbsolute(raw) || /^[A-Za-z]:\//.test(raw)) return null;
@@ -60,12 +60,12 @@ function permittedPath(projectDir, requestedPath, capability = null, options = {
 }
 
 export function resolveUnitTestInvocation(projectDir, requestedPath, capability = null, options = {}) {
-  const file = permittedPath(projectDir, requestedPath, capability, options);
+  const file = permittedUnitTestPath(projectDir, requestedPath, capability, options);
   return file ? resolveArchivedTest(path.resolve(projectDir), file, options.posseRoot) : null;
 }
 
 export async function resolveIndexedTestRoute(projectDir, requestedPath, capability, timeoutMs) {
-  const file = permittedPath(projectDir, requestedPath, capability);
+  const file = permittedUnitTestPath(projectDir, requestedPath, capability);
   return file ? resolveArchivedTestAsync(path.resolve(projectDir), file, timeoutMs) : null;
 }
 
@@ -83,7 +83,7 @@ export async function runUnitTestFile({ projectDir, path: requestedPath, capabil
   abortSignal?.throwIfAborted();
   if (!capability) await testRunner.warm(projectDir);
   const discovered = capability || discoverUnitTestCapability({ projectDir, scipAvailable });
-  const file = permittedPath(projectDir, requestedPath, discovered, { declaredScope, scipAvailable });
+  const file = permittedUnitTestPath(projectDir, requestedPath, discovered, { declaredScope, scipAvailable });
   if (!file) {
     const reason = discovered.reason === TEST_WORKER_UNAVAILABLE_REASON ? discovered.reason : "unit_test_path_unavailable";
     return unitTestResult("unavailable", { reason, path: String(requestedPath || "") });

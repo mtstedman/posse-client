@@ -2554,9 +2554,16 @@ if (writeEnabled) {
 if (allowBash && execBash) {
   mcpToolRegistry.attach("bash", (args) => execBash(args || {}, workspaceCwd, effectiveScopePredicates));
 }
+function runSessionUnitTest(args) {
+  return execRunUnitTest(args || {}, workspaceCwd, effectiveScopePredicates, declaredJobScope, {
+    role: roleName, unitTestCapability, scipAvailable: atlasAvailable,
+    agentCallId: mcpAgentCallId, jobId: mcpJobId, signal: activeSessionToolCall?.controller.signal,
+  });
+}
+
 if (ownerHotGateway || hasVerifiedToolContract() || roleName === "dev" || roleName === "assessor" || roleName === "planner") {
   mcpToolRegistry.attach("run_scoped_checks", (args) => execRunScopedChecks(args || {}, workspaceCwd, effectiveScopePredicates, declaredJobScope));
-  mcpToolRegistry.attach("run_unit_test", (args) => execRunUnitTest(args || {}, workspaceCwd, effectiveScopePredicates, declaredJobScope, { unitTestCapability, scipAvailable: atlasAvailable, agentCallId: mcpAgentCallId, jobId: mcpJobId, signal: activeSessionToolCall?.controller.signal }));
+  mcpToolRegistry.attach("run_unit_test", runSessionUnitTest);
 }
 if (allowImageHelpers) {
   mcpToolRegistry.attach("read_image_metadata", (args) => execReadImageMetadata(args || {}, workspaceCwd, effectiveScopePredicates));
@@ -2792,7 +2799,7 @@ mcpToolRegistry.attach("get_brief", (args) => execGetBrief(args || {}, workspace
   }
   if (ownerHotGateway || hasVerifiedToolContract() || roleName === "dev" || roleName === "assessor" || roleName === "planner") {
     mcpToolRegistry.attach("run_scoped_checks", (args) => execRunScopedChecks(args || {}, workspaceCwd, effectiveScopePredicates, declaredJobScope));
-    mcpToolRegistry.attach("run_unit_test", (args) => execRunUnitTest(args || {}, workspaceCwd, effectiveScopePredicates, declaredJobScope, { unitTestCapability, scipAvailable: atlasAvailable, agentCallId: mcpAgentCallId, jobId: mcpJobId, signal: activeSessionToolCall?.controller.signal }));
+    mcpToolRegistry.attach("run_unit_test", runSessionUnitTest);
   }
   if (allowImageHelpers) {
     mcpToolRegistry.attach("read_image_metadata", (args) => execReadImageMetadata(args || {}, workspaceCwd, effectiveScopePredicates));
@@ -3276,7 +3283,7 @@ async function completeNativeToolCall({
     tool: toolName,
     resultText: text,
   });
-  const resultDiagnostic = scopedCheckResult?.error || unitTestResult?.error || capString(text, 300);
+  const resultDiagnostic = unitTestResult ? unitTestResult.error : scopedCheckResult?.error || capString(text, 300);
   const resultSummary = scopedCheckResult?.summary || unitTestResult?.summary || null;
   finishToolInvocation(toolInvocation, {
     tool: toolName,

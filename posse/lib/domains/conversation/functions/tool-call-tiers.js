@@ -286,7 +286,8 @@ export function toolCallFacts(row) {
       : null,
     verdict: facts.verdict,
     generic_target: scrubbedText(facts.generic_target, BOUNDS.CALL_TARGET_CHARS),
-    error: scrubbedText(detail.rejection_reason || detail.error, BOUNDS.CALL_ERROR_CHARS),
+    error: type === "tool.run_unit_test" && detail.unit_test_result?.outcome === "product_failed"
+      ? null : scrubbedText(detail.rejection_reason || detail.error, BOUNDS.CALL_ERROR_CHARS),
   };
 }
 

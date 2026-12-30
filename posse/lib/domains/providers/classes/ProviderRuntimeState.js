@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 export class ProviderRuntimeState {
   constructor({ now = () => Date.now() } = {}) {
     this.now = now;
@@ -13,12 +15,18 @@ export class ProviderRuntimeState {
   markDeadForRun(providerName, reason) {
     const key = this._providerKey(providerName);
     if (this.deadProviders.has(key)) return false;
-    this.deadProviders.set(key, Object.freeze({ reason, markedAt: this.now() }));
+    this.deadProviders.set(key, Object.freeze({ reason, markedAt: this.now(), id: randomUUID() }));
     return true;
   }
 
   getRunFailure(providerName) {
     return this.deadProviders.get(this._providerKey(providerName)) || null;
+  }
+
+  reinstate(providerName, failureId) {
+    const key = this._providerKey(providerName);
+    if (!failureId || this.deadProviders.get(key)?.id !== failureId) return false;
+    return this.deadProviders.delete(key);
   }
 
   resetRunFailures() {

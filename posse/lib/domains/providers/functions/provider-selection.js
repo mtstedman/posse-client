@@ -695,13 +695,27 @@ export function getProviderRunFailure(providerName) {
   return providerRuntimeState.getRunFailure(canonicalProviderName(providerName));
 }
 
+// A delayed answer must never clear a later failure or a different provider.
+// Account settings, credential checks and timed quota pauses still apply.
+export function reinstateProviderForRun(providerName, failureId) {
+  return providerRuntimeState.reinstate(canonicalProviderName(providerName), failureId);
+}
+
+export function providerRecoveryForRun(providerName) {
+  if (!providerName) return null;
+  const provider = canonicalProviderName(providerName);
+  const failure = getProviderRunFailure(provider);
+  return failure && UNUSABLE_PROVIDER_FAILURE_CLASSES.includes(failure.reason)
+    ? { provider, failure_id: failure.id } : null;
+}
+
 export function resetProviderRunFailures() {
   providerRuntimeState.resetRunFailures();
 }
 
 export function assertProviderAvailableForRun(providerName) {
   const dead = getProviderRunFailure(providerName);
-  if (dead) throw Object.assign(new Error(`${providerName} is dead for the rest of this run (${dead.reason})`), {
+  if (dead) throw Object.assign(new Error(`${providerName} is disabled for this run (${dead.reason})`), {
     code: PROVIDER_RUN_DEAD_ERROR_CODE, classification: "provider_unavailable", provider: providerName,
   });
 }

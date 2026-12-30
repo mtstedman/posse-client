@@ -1,14 +1,34 @@
+import { gitCurrentHashAsync, gitHasChangesAsync } from "../../../../domains/git/functions/utils.js";
+import { withBaselineCheckout } from "../../../../domains/verification/functions/baseline-checkout.js";
 import { jobTestPermission } from "../../../../domains/queue/functions/job-test-scope.js";
 import { getObservationContext } from "../../../../domains/observability/functions/observations.js";
 import { TestFailureGuidance } from "../../classes/TestFailureGuidance.js";
 import { runScopedChecks } from "./scoped-runners.js";
-import { discoverUnitTestCapability, runUnitTestFile, unitTestResult } from "./unit-test-runner.js";
+import { discoverUnitTestCapability, permittedUnitTestPath, runUnitTestFile, unitTestResult } from "./unit-test-runner.js";
 import { testRunner } from "../../../../domains/testing/classes/TestRunnerClient.js";
 import { resolveVerificationPolicy } from "../../../../domains/settings/functions/verification-policy.js";
 import { NO_REGISTERED_TEST_CASES_MESSAGE, noRegisteredTestCasesRan } from "../../../../domains/verification/functions/test-registration.js";
 
 function jsonResult(label, action) {
   try { return JSON.stringify(action(), null, 2); } catch (err) { return `Error: ${label} failed - ${err?.message || String(err)}`; }
+}
+
+// A planner can be reading a detached worktree without ignored dependencies.
+// Prepare the same snapshot as assessment before Guard resolves the runner
+// and checks its index. Test side effects belong in the disposable checkout.
+async function runPlannerTest(request) {
+  const { projectDir: cwd, path, capability, signal } = request;
+  signal?.throwIfAborted();
+  const file = permittedUnitTestPath(cwd, path, capability, request);
+  if (!file) return unitTestResult("unavailable", { path, reason: "unit_test_path_unavailable" });
+  const commit = await gitCurrentHashAsync(cwd, { signal });
+  if (await gitHasChangesAsync(cwd, { signal })) {
+    return unitTestResult("unavailable", { path: file, reason: "worktree_not_clean_before_test",
+      message: "The planner checkout has uncommitted changes. Testing HEAD would omit them." });
+  }
+  return withBaselineCheckout({ cwd, commit,
+    run: projectDir => runUnitTestFile({ ...request, projectDir, path: file }),
+  });
 }
 
 export function createTestExecutionExecutors() {
@@ -30,7 +50,8 @@ export function createTestExecutionExecutors() {
           reason: permission.code, path: args?.path, message: permission.reason,
         }));
         const policy = resolveVerificationPolicy({ projectDir: cwd });
-        const result = await runUnitTestFile({ projectDir: cwd, path: args?.path, capability, declaredScope, scipAvailable: options.scipAvailable !== false,
+        const run = options.role === "planner" ? runPlannerTest : runUnitTestFile;
+        const result = await run({ projectDir: cwd, path: args?.path, capability, declaredScope, scipAvailable: options.scipAvailable !== false,
           timeoutMs: policy.wall_timeout_ms, idleTimeoutMs: policy.idle_timeout_ms,
           // The gateway aborts this when the calling session is released.
           signal: options.signal });

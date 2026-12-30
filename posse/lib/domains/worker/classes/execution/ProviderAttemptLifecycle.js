@@ -1,4 +1,6 @@
 import fs from "fs";
+import { recoveryIsUnattended } from "../../functions/helpers/recovery-attendance.js";
+import { PROVIDER_RUN_DEAD_ERROR_CODE } from "../../../../catalog/provider.js";
 import { jobProviderPool } from "../../../providers/functions/job-provider-pool.js";
 import {
   completeAttempt,
@@ -10,6 +12,7 @@ import {
 import {
   getProvider,
   isProviderReady,
+  providerRecoveryForRun,
   tierModelName,
 } from "../../../providers/functions/provider.js";
 import {
@@ -102,6 +105,16 @@ export class ProviderAttemptLifecycle {
         job.model_name = null;
         updateJobProvider(job.id, executionProvider, null);
       } else {
+        if (providerRecoveryForRun(executionProvider) && !recoveryIsUnattended(worker)) {
+          // Only this run disabled the provider. Keep the scheduler alive so
+          // an operator can restore it or choose a different provider.
+          job._executionProvider = executionProvider;
+          const error = Object.assign(new Error(`${executionProvider} is disabled for this run (${providerReadiness.reason})`), {
+            code: PROVIDER_RUN_DEAD_ERROR_CODE, provider: executionProvider, classification: "provider_unavailable",
+          });
+          worker._retryOrFail(job, leaseToken, error);
+          return { ok: false };
+        }
         const errMsg = `Provider environment check failed for ${executionProvider}: ${providerReadiness.reason || "provider not ready"}. Work remains queued; repair the provider and run posse go.`;
         // Readiness is an environment condition, not a model attempt. This
         // guard also covers a provider disappearing after startup or new work

@@ -102,10 +102,20 @@ function researchSignal(type, detail) {
   return { ...fields, message: "Research evidence omitted from expansion" };
 }
 
+function testDetails(test) {
+  return {
+    path: monitorText(test.path, 200),
+    ...(["index", "run"].includes(test.source) ? { test_source: test.source } : {}),
+    ...(test.source === "index" && test.recorded_by ? { recorded_by: monitorText(test.recorded_by, 32) } : {}),
+  };
+}
+
 export function projectMonitorEntry(stream, row, cursor = null) {
   const type = String(row.event_type || row.observation_type || row.kind || row.src || stream);
   const detail = monitorDetail(row);
-  const error = detail.error ?? row.error;
+  const testOutcome = stream === "observations" && type === "tool.run_unit_test" ? detail.unit_test_result?.outcome : null;
+  const testFailed = testOutcome === "product_failed";
+  const error = testFailed ? null : detail.error ?? row.error;
   const status = detail.status ?? row.status;
   const outcome = detail.outcome ?? row.outcome;
   if (stream === "observations" && [SUB_AGENT_OBSERVATION_TYPES.RESEARCH_EXPAND,
@@ -179,23 +189,24 @@ export function projectMonitorEntry(stream, row, cursor = null) {
         } else if (!failed && test.outcome === "passed" && failures.includes(key)) {
           failures.splice(failures.indexOf(key), 1);
           return { time: row.created_at || row.t || null, source: stream, type, level: "info", ...scope,
-            outcome: "passed", message: "Test passed after retry", path: monitorText(test.path, 200) };
+            outcome: "passed", message: "Test passed after retry", ...testDetails(test) };
         }
       }
     }
     if (!type.startsWith("tool.") || type.endsWith(".started") || detail.phase === "begin" || !failed) return null;
     // Tool summaries can embed command bodies. Keep the operation identity and
     // outcome; only the explicitly bounded error fields below are projected.
-    message = `${monitorText(detail.catalog_name || detail.tool_name || type, 100)} ${monitorText(outcome || status, 40) || "failed"}`;
+    message = testFailed ? "Test failed" : `${monitorText(detail.catalog_name || detail.tool_name || type, 100)} ${monitorText(outcome || status, 40) || "failed"}`;
     if (detail.recovered_from_provider_rollout === true) message = `Recovered historical failure: ${message}`;
   } else if (!["boot.start", "scheduler.shutdown"].includes(type) && !trouble.test(type) && !error && !failed) return null;
   if (isReadNotFoundProbe(row)) level = "info";
+  else if (level !== "fatal" && (testFailed || (testOutcome === "unavailable" && !error))) level = "warn";
   else if (level !== "fatal" && (failure.test(type) || failed || error)) level = "error";
   else if (level === "info" && trouble.test(type)) level = "warn";
   // Deliberately project scalar decisions, never prompts, tool bodies, context or stacks.
   const decisions = stream === "events" && type === EVENT_TYPES.JOB_ASSESSED ? reviewCoverage(detail) : {};
   if (level === "info" && coverageWarning(decisions)) level = "warn";
-  if (type === "tool.run_unit_test" && detail.unit_test_result?.path) decisions.path = monitorText(detail.unit_test_result.path, 200);
+  if (type === "tool.run_unit_test" && detail.unit_test_result?.path) Object.assign(decisions, testDetails(detail.unit_test_result));
   for (const key of ["question_id", "interaction_id", "parent_id", "choice_id", "outcome", "safe_reason", "action", "verdict", "status", "reason", "rejection_reason", "role", "provider", "model", "model_name", "phase", "label", "binary", "code", "remote_code", "tool_name", "provider_call_id", "recovery_reason"]) {
     if (key === "phase" && type === EVENT_TYPES.AGENT_ACTIVITY && detail.kind === "model") continue;
     const value = monitorText(detail[key] ?? row[key], 160);

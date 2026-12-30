@@ -795,7 +795,7 @@ export class DisplayMonitorRenderer {
 
   _formatToolDetailRows(row, width) {
     const meta = monitorToolMeta(row);
-    if (meta.outcome !== "failed" && meta.outcome !== "rejected") return [];
+    if (row.test_failed || (meta.outcome !== "failed" && meta.outcome !== "rejected")) return [];
     const safeWidth = Math.max(18, width | 0);
     const rejected = meta.outcome === "rejected";
     const detail = _sanitizeDisplayLine(rejected

@@ -1,3 +1,4 @@
+import { PROVIDER_LABELS } from "./provider.js";
 // Shared validation of structured question vocabulary and conditional choices.
 import { WORK_ITEM_QUESTION_CHOICE_IDS } from "./tools/interaction.js";
 import { MERGE_FAILURE_RECOVERY_REVIEW_TYPE, mergeFailureRecoveryChoices } from "./human-input.js";
@@ -72,6 +73,29 @@ export function validQuestionChoiceEntries(kind, entries) {
 // must not become valid merely by dropping unknown entries. Keep label data.
 export function gateQuestionChoiceEntries(kind, payload) {
   const entries = payload?.choices;
+  const restore = payload?.provider_reinstatement;
+  if (kind === "blocked_recovery" && restore?.provider && Array.isArray(entries)) {
+    return entries.map(entry => entry === "retry"
+      ? { choice_id: entry, label: `Reinstate ${PROVIDER_LABELS[restore.provider] || restore.provider} and retry assessment`,
+          consequence: "Resume verification of the saved work. Provider checks and quota pauses still apply." }
+      : entry);
+  }
+  if (["dead_letter_recovery", "stall_exhausted_recovery"].includes(kind) && Array.isArray(entries)) {
+    // A plain retry keeps the job's routing policy. Only retry:<provider>
+    // requests a specific provider. Preserve the saved order and action IDs.
+    return entries.map(entry => {
+      if (entry === "retry") return { choice_id: entry, label: "Retry using job routing",
+        consequence: "Use the job's provider settings and normal fallback rules." };
+      if (typeof entry === "string" && entry.startsWith("retry:")) {
+        if (restore?.provider && entry === `retry:${restore.provider}`) {
+          return { choice_id: entry, label: `Reinstate ${PROVIDER_LABELS[restore.provider] || restore.provider} and retry`,
+            consequence: "Enable this provider for this run and retry the job. Provider checks and quota pauses still apply." };
+        }
+        return { choice_id: entry, consequence: "Request this provider for the replacement job." };
+      }
+      return entry;
+    });
+  }
   if (kind !== MERGE_FAILURE_RECOVERY_REVIEW_TYPE) return entries;
   if (Array.isArray(entries) && entries.length && !validQuestionChoiceEntries(kind, entries)) return entries;
   const eligible = mergeFailureRecoveryChoices({

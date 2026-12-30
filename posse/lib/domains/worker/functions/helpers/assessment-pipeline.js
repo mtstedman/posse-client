@@ -1,3 +1,4 @@
+import { PROVIDER_RUN_DEAD_ERROR_CODE } from "../../../../catalog/provider.js";
 import { buildFollowUpEvidence } from "../../../planning/functions/follow-up-context.js";
 import { INHERITED_REQUIREMENT_DETAIL, renderRequirementContracts, withoutRepeatedRequirementContracts } from "../../../planning/functions/requirement-contract.js";
 import { requirementRenderOptions } from "../../../planning/functions/requirement-inheritance.js";
@@ -33,7 +34,8 @@ import { recordObservation } from "../../../observability/functions/observations
 import { recordAppendedPromptAccounting } from "../../../observability/functions/prompt-appended-accounting.js";
 import { isArtifactMode, buildManifest, validateManifestAgainstContract } from "../../../artifacts/functions/index.js";
 import { harnessAssessorEffort, harnessAssessorProvider } from "./assessment-shared.js";
-import { getProviderBackoff, tierModelName } from "../../../providers/functions/provider.js";
+import { providerErrorSource } from "../../../providers/functions/shared/api-resilience.js";
+import { getProviderBackoff, providerRecoveryForRun, tierModelName } from "../../../providers/functions/provider.js";
 import { attachAssessmentDiffContextAsync, buildHandoffPacket, composePromptRemoteAware, handoff, renderAtlasHandoffSections } from "../../../handoff/functions/index.js";
 import { isRetryableTerminalHandoffError } from "../../../handoff/functions/agent-handoff.js";
 import { assessmentReviewCorrection } from "./assessment-review-correction.js";
@@ -199,10 +201,13 @@ export function routeAssessmentInfrastructureFailure(worker, job, leaseToken, er
   const fresh = getJob(job.id) || job;
   const count = Number(fresh.assessment_attempt_count || 0);
   const max = Math.max(1, Number(fresh.assessment_max_attempts || 3));
-  const gateImmediately = error?.assessmentGateImmediately === true;
+  const recovery = providerRecoveryForRun(providerErrorSource(error) || error?.provider);
+  const deadProvider = error?.code === PROVIDER_RUN_DEAD_ERROR_CODE || !!recovery;
+  const gateImmediately = deadProvider || error?.assessmentGateImmediately === true;
   if (count >= max || gateImmediately) {
     const terminalProtocolFailure = isRetryableTerminalHandoffError(error);
-    const diagnostic = `Assessment infrastructure exhausted after ${count}/${max} attempts: ${message}`;
+    const summary = deadProvider ? "Assessment provider unavailable for this run" : "Assessment infrastructure exhausted";
+    const diagnostic = `${summary} after ${count}/${max} attempts: ${message}`;
     // Exhausted verification leaves a candidate the operator may explicitly
     // accept. Never cancel its dependents merely because evidence is missing.
     const settled = runImmediateTransaction(getDb(), () => {
@@ -233,7 +238,12 @@ export function routeAssessmentInfrastructureFailure(worker, job, leaseToken, er
           question_kind: "blocked_recovery",
           choices: WORK_ITEM_QUESTION_CHOICE_IDS.blocked_recovery,
           verification_failure_class: failureClass,
-          questions: [question || `Assessment for job #${job.id} could not finish. Restore the runner or provider, then choose retry; or choose replan, explicit_waiver, or fail.`],
+          ...(recovery ? { provider_reinstatement: recovery } : {}),
+          questions: [question || (recovery
+            ? `Assessment for job #${job.id} stopped because ${recovery.provider} is disabled. Retry reinstates it for this run and reassesses the saved work.`
+            : deadProvider
+            ? `Assessment for job #${job.id} has no available provider for this run. Restore the provider and start a new run before retrying, or choose replan, explicit_waiver, or fail.`
+            : `Assessment for job #${job.id} could not finish. Restore the runner or provider, then choose retry; or choose replan, explicit_waiver, or fail.`)],
           context: [diagnostic, error?.rerun_command ? `Command: ${error.rerun_command}` : null]
             .filter(Boolean).join("\n").slice(0, 2000),
         }),
@@ -246,7 +256,7 @@ export function routeAssessmentInfrastructureFailure(worker, job, leaseToken, er
       job_id: job.id,
       event_type: EVENT_TYPES.JOB_ASSESSMENT_INFRASTRUCTURE_EXHAUSTED,
       actor_type: EVENT_ACTORS.WORKER,
-      message: `Assessment infrastructure exhausted after ${count}/${max} attempts; preserved the job for operator recovery`,
+      message: `${summary} after ${count}/${max} attempts; preserved the job for operator recovery`,
       event_json: JSON.stringify({
         attempts: count,
         max_attempts: max,
@@ -257,7 +267,7 @@ export function routeAssessmentInfrastructureFailure(worker, job, leaseToken, er
         failure_class: failureClass,
       }),
     });
-    worker.emit(job.id, `${C.yellow}[assessor] Assessment infrastructure exhausted; job preserved for recovery${C.reset}`);
+    worker.emit(job.id, `${C.yellow}[assessor] ${summary}; job preserved for recovery${C.reset}`);
     return {
       gated: true,
       infrastructureFailure: true,
@@ -2993,7 +3003,7 @@ export async function runPostExecutionAssessment(worker, {
               : (turnBudgetExhausted
                 ? "Assessment turn budget exhausted"
                 : "Provider error during assessment")));
-        worker.emit(job.id, `${C.yellow}[assessor] ${retryLabel} - requeuing: ${assessErr.message?.split("\n")[0]?.slice(0, 120)}${C.reset}`);
+        worker.emit(job.id, `${C.yellow}[assessor] ${retryLabel}: ${assessErr.message?.split("\n")[0]?.slice(0, 120)}${C.reset}`);
         completeAttempt(attempt.id, {
           // This row is the implementation attempt. The implementation and
           // commit completed even though its attached assessment did not.

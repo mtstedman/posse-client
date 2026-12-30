@@ -224,6 +224,8 @@ export function finalReviewInfrastructureRounds(results = []) {
 }
 
 export function finalReviewInfrastructureRetriesLeft(results = []) {
+  const latest = results.at(-1);
+  if (latest?.review_mode === FINAL_REVIEW_REVIEW_MODES.INFRASTRUCTURE && latest.provider_unavailable_for_run) return 0;
   return Math.max(0, FINAL_REVIEW_MAX_INFRASTRUCTURE_ROUNDS - finalReviewInfrastructureRounds(results));
 }
 

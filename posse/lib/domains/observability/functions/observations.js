@@ -218,6 +218,7 @@ function _collapseToolInvocationRows(rows) {
         // (null) means the row never recorded an outcome (legacy/replay row).
         _ok: typeof detail?.ok === "boolean" ? detail.ok : null,
         _outcome: outcome,
+        _testFailed: type === "tool.run_unit_test" && detail?.unit_test_result?.outcome === "product_failed",
         _error: typeof detail?.error === "string" ? detail.error : null,
         _rejectionReason: typeof detail?.rejection_reason === "string"
           ? detail.rejection_reason
@@ -258,7 +259,8 @@ function enrichToolInvocationRows(db, rows, { includeUnscoped = true } = {}) {
       duration_ms: row._durationMs ?? null,
       ok: typeof row._ok === "boolean" ? row._ok : null,
       outcome: row._outcome ?? null,
-      error: row._error ?? null,
+      ...(row._testFailed ? { test_failed: true } : {}),
+      error: row._testFailed ? null : row._error ?? null,
       rejection_reason: row._rejectionReason ?? null,
     });
   }

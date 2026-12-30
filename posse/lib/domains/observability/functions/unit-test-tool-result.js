@@ -63,10 +63,15 @@ export function unitTestToolResultObservation({ tool, resultText = "" } = {}) {
     : null;
   const label = `${payload.outcome}${payload.reason ? ` (${payload.reason})` : ""}${exitCode != null ? `, exit ${exitCode}` : ""}`;
   return {
-    summary: `Unit Test: ${OUTCOME_LOG_LABEL[payload.outcome]} (${testPath})`,
-    error: payload.outcome === "passed" ? null : label,
+    summary: `Unit Test: ${OUTCOME_LOG_LABEL[payload.outcome]} (${testPath})${payload.source === "index" ? " [cached]" : ""}`,
+    // A completed assertion failure is a test verdict. Keep its evidence
+    // below without turning it into a tool execution diagnostic.
+    error: ["passed", "product_failed"].includes(payload.outcome) ? null : label,
     detail: {
       path: testPath,
+      ...(["index", "run"].includes(payload.source) ? { source: payload.source } : {}),
+      ...(payload.source === "index" && typeof payload.recorded_by === "string" && /^[a-z_]{1,32}$/.test(payload.recorded_by)
+        ? { recorded_by: payload.recorded_by } : {}),
       language: payload.language ? String(payload.language).slice(0, 40) : null,
       runner: payload.runner ? String(payload.runner).slice(0, 40) : null,
       outcome: payload.outcome,
