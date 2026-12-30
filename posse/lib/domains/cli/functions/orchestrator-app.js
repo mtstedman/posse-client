@@ -6,6 +6,7 @@ import { sessionJoinRequest } from "../../pairing/functions/join-folder.js";
 import { applyPairingGitEnvironment } from "../../pairing/functions/git-environment.js";
 import { collectSessionView, formatSessionViewLines } from "../../pairing/functions/session-view.js";
 import { installCliWarningFilter } from "./warnings.js";
+import { flushCliOutput } from "./local-output.js";
 import { GIT_MUTATE_ROUTE, GIT_READ_ROUTE } from "../../../catalog/binary.js";
 import { INTAKE_RESPONSE_SHAPE_CHOICES } from "../../../catalog/intake.js";
 
@@ -2667,6 +2668,8 @@ export function runOrchestratorCli() {
       closeObservationLog();
       closePromptLog();
       closeDb();
+      // A slow pipe can still have pending writes after the next event-loop turn.
+      try { await flushCliOutput(); } catch { /* CliCrashRecorder handles stream errors and detached readers. */ }
       // Non-unref'd resources — a backgrounded ATLAS boot-warm worker thread
       // whose MessagePort pins the event loop, daemon threads, lingering
       // sockets — can outlive teardown and leave a zombie process. For
