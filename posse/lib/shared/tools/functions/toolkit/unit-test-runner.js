@@ -50,15 +50,11 @@ function permittedPath(projectDir, requestedPath, capability = null, options = {
   let real;
   try {
     if (!fs.statSync(absolute).isFile()) return null;
-    // An explicit grant names this file, never a symlink target (even in-tree).
-    if (explicitlyScoped) {
-      for (let cursor = absolute; cursor !== root; cursor = path.dirname(cursor)) {
-        if (fs.lstatSync(cursor).isSymbolicLink()) return null;
-      }
-    }
     real = fs.realpathSync(absolute);
   } catch { return null; }
+  // A file grant covers only its canonical path, including discovered tests.
   const relativeReal = path.relative(fs.realpathSync(root), real);
+  if (relativeReal !== path.normalize(normalized)) return null;
   if (!relativeReal || relativeReal === ".." || relativeReal.startsWith(`..${path.sep}`) || path.isAbsolute(relativeReal)) return null;
   return normalized;
 }

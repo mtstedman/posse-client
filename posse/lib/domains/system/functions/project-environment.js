@@ -8,7 +8,8 @@ import { listIgnoredRepoPaths } from "../../git/functions/ignored-paths.js";
 import { guardToolWriteLock } from "../../queue/functions/write-lock-guard.js";
 import { getJob, listJobsByWorkItem } from "../../queue/functions/index.js";
 import { parseJobPayload } from "../../queue/functions/payload.js";
-import { jobTestPaths, unfinishedTestOwners } from "../../queue/functions/job-test-scope.js";
+import { jobTestPaths } from "../../queue/functions/job-test-scope.js";
+import { siblingWriteLocks } from "../../queue/functions/file-locks.js";
 import { DEV_ROLE_JOB_TYPES } from "../../../catalog/job.js";
 import { commandSpawnSpec, findCommandOnPath } from "../../../shared/platform/functions/command-launch.js";
 import { withDependencyInstallLock } from "../../../shared/concurrency/functions/dependency-install-lock.js";
@@ -28,7 +29,7 @@ import { prepareServerDatabase, serverDatabaseQuestion, executeServerDatabase } 
 function siblingTestExamples(cwd, directory, jobId) {
   const job = jobId && getJob(jobId);
   if (!job?.work_item_id || !DEV_ROLE_JOB_TYPES.has(job.job_type)) return [];
-  const pending = unfinishedTestOwners(job, parseJobPayload(job));
+  const pending = siblingWriteLocks(job, parseJobPayload(job));
   const examples = new Set();
   for (const sibling of listJobsByWorkItem(job.work_item_id, "succeeded").reverse()) {
     if (!DEV_ROLE_JOB_TYPES.has(sibling.job_type) || sibling.id === job.id) continue;

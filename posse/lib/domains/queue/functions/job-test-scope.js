@@ -1,8 +1,6 @@
 import { TERMINAL_JOB_STATUSES, DEV_ROLE_JOB_TYPES } from "../../../catalog/job.js";
 import { UNIT_TEST_SCOPE_REFUSALS } from "../../../catalog/unit-test-runner.js";
-import { gitExecAsync } from "../../git/functions/utils.js";
-import fs from "node:fs";
-import path from "node:path";
+import { hasActiveJobLease, jobHoldsWriteLockForPath, siblingWriteLocks } from "./file-locks.js";
 import { normPath } from "../../../shared/scope/functions/path.js";
 import { projectLockScope, projectPathFromRepository, repositoryPathPrefix } from "../../../shared/scope/functions/repository-scope.js";
 import { getDb } from "../../../shared/storage/functions/index.js";
@@ -19,7 +17,9 @@ export function jobTestPaths(payload = {}) {
     ...paths(payload.files_to_create).filter(isTestCollateralPath)])];
 }
 
-export function unfinishedTestOwners(job, payload = {}) {
+// A new scope grant cannot silently take over another task's assignment.
+// This is only for scope requests. It never determines who can run a test.
+export function plannedTestOwners(job, payload = {}) {
   if (!job?.work_item_id) return new Map();
   const root = Number(payload.root_job_id || payload.original_job_id || job.id);
   const owners = new Map();
@@ -54,7 +54,7 @@ export function unfinishedTestOwners(job, payload = {}) {
 export function developerTestSelection(job, payload) {
   const deferred = [];
   if (!Array.isArray(payload.tests_to_run) || !payload.tests_to_run.length) return { selection: payload, deferred };
-  const owners = unfinishedTestOwners(job, payload);
+  const owners = siblingWriteLocks(job, payload);
   const tests = payload.tests_to_run.filter((file) => {
     const owner = owners.get(paths([file])[0]);
     if (!owner) return true;
@@ -78,78 +78,32 @@ export function hasUnfinishedSiblingDevJobs(job, payload = {}) {
     });
 }
 
-function testFileIdentity(target) {
-  if (fs.realpathSync(target) !== target) return null;
-  const stat = fs.statSync(target, { bigint: true });
-  return stat.isFile() ? [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":") : null;
-}
-
-// Await the native Git gate and route authorization. A sync probe can fail
-// before Git runs, which tells us nothing about the file. Return null when
-// verification itself is unavailable and never authorize on that result.
-async function isCleanTest(cwd, file, signal) {
-  if (!cwd || !file || path.isAbsolute(file) || file === ".." || file.startsWith("../")) return false;
-  let target, before;
-  try {
-    target = path.resolve(fs.realpathSync(cwd), file);
-    before = testFileIdentity(target);
-    if (!before) return false;
-  } catch { return false; }
-  try {
-    const options = { timeoutMs: 5000, signal };
-    // --revs-only omits missing objects without turning an untracked
-    // file into a Git error. Both HEAD and the index must resolve.
-    const objects = await gitExecAsync(["rev-parse", "--revs-only", "HEAD:./" + file, ":./" + file], cwd, options);
-    const [head, staged, extra] = objects.trim().split(/\r?\n/);
-    if (!head || !staged) return false;
-    const oid = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
-    if (!oid.test(head) || !oid.test(staged) || extra !== undefined) return null;
-    if (head !== staged) return false;
-    // Hash the content even for assume-unchanged and skip-worktree files.
-    const actual = await gitExecAsync(["hash-object", "--path=" + file, "--", file], cwd, options);
-    if (!oid.test(actual)) return null;
-    return actual === head && testFileIdentity(target) === before;
-  } catch {
-    signal?.throwIfAborted();
-    return null;
-  }
-}
-
-// Whether the job itself may write the file: its listed files, which include
-// approved scope additions, and anything under its create roots.
-function inOwnScope(payload, file) {
-  if ([...paths(payload.tests_to_run), ...paths(payload.files_to_modify), ...paths(payload.files_to_create)].includes(file)) return true;
-  return createRoots(payload).some(root => underRoot(file, root));
-}
-
-// A developer may run any committed test in the repository, and any test in
-// its own selection or writable scope, committed or not. Refused: a test an unfinished sibling
-// job owns, and a test outside the job's own scope that has uncommitted edits
-// in the shared worktree, since another job may be halfway through writing it.
-export async function jobTestPermission(jobId, requestedPath, { cwd = null, signal } = {}) {
-  if (!jobId) return null;
+// Discovery identifies runnable tests. Only a live assignment grants access.
+// A read-only selection never gives the job permission to edit the test.
+export function jobTestPermission(jobId, requestedPath) {
+  if (jobId == null) return null;
   const job = getDb().prepare("SELECT * FROM jobs WHERE id = ?").get(Number(jobId));
-  if (!job || !DEV_ROLE_JOB_TYPES.has(job.job_type)) return null;
+  if (job && !DEV_ROLE_JOB_TYPES.has(job.job_type)) return null;
+  if (!hasActiveJobLease(job)) return {
+    allowed: false, code: UNIT_TEST_SCOPE_REFUSALS.INACTIVE_JOB,
+    reason: "Running a test requires an active job lease.",
+  };
   const payload = JSON.parse(job.payload_json || "{}");
   const file = paths([requestedPath])[0];
-  const pending = owner => ({
-    allowed: false, code: UNIT_TEST_SCOPE_REFUSALS.PENDING_SIBLING_WRITE,
-    reason: `Test is still being written by job #${owner}.`,
-  });
-  const owner = unfinishedTestOwners(job, payload).get(file);
-  if (owner) return pending(owner);
-  if (file && inOwnScope(payload, file)) return { allowed: true };
-  const clean = await isCleanTest(cwd, file, signal);
-  // A sibling can reserve the path while the Git reads are in flight.
-  const newOwner = unfinishedTestOwners(job, payload).get(file);
-  if (newOwner) return pending(newOwner);
-  if (clean === null) return {
-    allowed: false, code: UNIT_TEST_SCOPE_REFUSALS.VERIFICATION_UNAVAILABLE,
-    reason: "Git verification was unavailable. Retry once the workspace is ready.",
+  const writable = file && (paths(payload.files_to_modify).includes(file) || paths(payload.files_to_create).includes(file)
+    || createRoots(payload).some(root => underRoot(file, root)));
+  if (!file || (!writable && !paths(payload.tests_to_run).includes(file))) return {
+    allowed: false, code: UNIT_TEST_SCOPE_REFUSALS.OUTSIDE_SCOPE,
+    reason: "This test is outside the job's test selection and writable scope.",
   };
-  if (!clean) return {
-    allowed: false, code: UNIT_TEST_SCOPE_REFUSALS.UNCOMMITTED_OUTSIDE_SCOPE,
-    reason: "Could not verify this test outside the job's scope as clean and committed.",
+  const owner = siblingWriteLocks(job, payload).get(file);
+  if (owner) return {
+    allowed: false, code: UNIT_TEST_SCOPE_REFUSALS.PENDING_SIBLING_WRITE,
+    reason: `Test is locked by job #${owner}.`,
+  };
+  if (!jobHoldsWriteLockForPath(job.id, file)) return {
+    allowed: false, code: UNIT_TEST_SCOPE_REFUSALS.MISSING_LOCK,
+    reason: "The job no longer holds the required lock for this test.",
   };
   return { allowed: true };
 }

@@ -9,13 +9,12 @@ import {
   UNMERGED_WORK_ITEM_MERGE_STATES_SQL,
 } from "../../../catalog/work-item.js";
 import { Scope } from "../../../shared/scope/classes/Scope.js";
-import { DEADLOCK_TERMINAL_STATUSES, MUTATING_JOB_TYPES, QUEUE_LOCKING_JOB_TYPES, EXECUTING_JOB_STATUSES_SQL } from "../../../catalog/job.js";
+import { DEV_ROLE_JOB_TYPES, DEADLOCK_TERMINAL_STATUSES, MUTATING_JOB_TYPES, QUEUE_LOCKING_JOB_TYPES, EXECUTING_JOB_STATUSES_SQL } from "../../../catalog/job.js";
 import { AUTHORIZATION_GATE_KINDS } from "../../../catalog/human-input.js";
 import { isUnderRoot, rootsOverlap, normPath } from "../../../shared/scope/functions/path.js";
 import { parseJobPayload } from "./payload.js";
 import { projectLockScope, projectPathFromRepository, repositoryPathPrefix } from "../../../shared/scope/functions/repository-scope.js";
 import {
-  ACTIVE_LEASE_STATUSES,
   LEASE_HOLDING_STATUSES,
   LOCK_HOLDING_JOB_STATUSES,
   now,
@@ -49,10 +48,8 @@ const COMPLETE_WI_LOCK_HOLDING_MERGE_STATES = new Set(COMPLETE_WI_LOCK_HOLDING_M
 const COMPLETE_WI_LOCK_HOLDING_MERGE_STATES_SQL = `(${UNMERGED_WORK_ITEM_MERGE_STATES_SQL})`;
 const ACTIVE_INNER_LOCK_STATUSES_LIST = LOCK_HOLDING_JOB_STATUSES.filter((status) => !PARKED_JOB_STATUSES.includes(status));
 const ACTIVE_INNER_LOCK_STATUSES = new Set(ACTIVE_INNER_LOCK_STATUSES_LIST);
-const ACTIVE_ASSESSMENT_BARRIER_STATUSES = new Set(ACTIVE_LEASE_STATUSES);
 const PARKED_JOB_STATUS_SET = new Set(PARKED_JOB_STATUSES);
 const ACTIVE_INNER_LOCK_STATUSES_SQL = ACTIVE_INNER_LOCK_STATUSES_LIST.map(() => "?").join(",");
-const QUEUED_REPAIR_LOCK_JOB_TYPES = new Set(["fix", "promote"]);
 const OPERATOR_PARKING_GATE_KINDS = new Set([
   "dead_letter_recovery",
   "fix_chain_exhausted",
@@ -853,6 +850,27 @@ export function describeWorkItemMergeParking(parking) {
   }
 }
 
+export function hasActiveJobLease(job) {
+  return !!job?.lease_token && ACTIVE_INNER_LOCK_STATUSES.has(job.status)
+    && !!job.lease_expires_at && job.lease_expires_at >= graceCutoff();
+}
+
+export function jobContributesQueueLock(job) {
+  return hasReviewedReservation(job)
+    || (jobNeedsWriteLocks(job) && ACTIVE_INNER_LOCK_STATUSES.has(job.status));
+}
+
+// Protect selected tests for the life of this job in the shared worktree.
+// This neither expands edit permissions nor reserves paths through merge.
+export function jobLeaseScope(job, scope) {
+  if (!DEV_ROLE_JOB_TYPES.has(job.job_type) || jobNeedsAssessmentBarrier(job)) return scope;
+  const payload = parseJobPayload(job);
+  if (!Array.isArray(payload.tests_to_run) || !payload.tests_to_run.length) return scope;
+  const files = payload.tests_to_run.filter(file => typeof file === "string" && file.trim()).map(normPath);
+  const tests = projectLockScope(payload, { files }).files;
+  return { ...scope, files: [...new Set([...scope.files, ...tests])] };
+}
+
 function activeJobLocks(db, {
   workItemId = null,
   usePathTouchScope = false,
@@ -866,27 +884,25 @@ function activeJobLocks(db, {
       ${scopedToWorkItem ? "AND work_item_id = ?" : ""}
   `).all(...QUEUE_LOCKING_JOB_TYPES_LIST, ...(scopedToWorkItem ? [wiId] : []));
 
-  const isActiveInnerLockJob = (job) => {
-    if (hasReviewedReservation(job)) return true;
-    if (!jobNeedsWriteLocks(job)) return false;
-    // An assess-only retry owns the WI barrier from lease acquisition through
-    // assessment. Parked states do not execute and must not freeze the WI.
-    if (jobNeedsAssessmentBarrier(job)) return ACTIVE_ASSESSMENT_BARRIER_STATUSES.has(job.status);
-    if (ACTIVE_INNER_LOCK_STATUSES.has(job.status)) return true;
-    if (job.status === "queued") {
-      return QUEUED_REPAIR_LOCK_JOB_TYPES.has(job.job_type)
-        || Number(job.attempt_count || 0) > 0;
-    }
-    return false;
-  };
-
+  // A tool can acquire additional paths after admission. Keep those real
+  // locks alongside the active scope even if the payload has not caught up.
+  const held = usePathTouchScope ? null : db.prepare(`
+    SELECT path, lock_kind FROM job_file_locks WHERE job_id = ? AND released_at IS NULL
+  `);
   const rows = [];
   for (const job of jobs) {
-    if (!isActiveInnerLockJob(job)) continue;
+    if (!jobContributesQueueLock(job)) continue;
     const scope = usePathTouchScope
       ? getJobPathTouchScope(job)
-      : getJobWriteScope(job);
+      : jobLeaseScope(job, getJobWriteScope(job));
     scope.files = [...new Set([...scope.files, ...reviewedTransfers(job).flatMap((entry) => entry.files.map((file) => normPath(file.path)))])];
+    if (held && ACTIVE_INNER_LOCK_STATUSES.has(job.status) && !scope.roots.includes("*")) {
+      const files = new Set(scope.files);
+      const roots = new Set(scope.roots);
+      for (const lock of held.all(job.id)) (lock.lock_kind === "root" ? roots : files).add(lock.path);
+      scope.files = [...files];
+      scope.roots = [...roots];
+    }
     if (!hasWriteScope(scope)) continue;
     for (const lock of scopeToLockRows(scope)) {
       rows.push({
@@ -1124,17 +1140,9 @@ function findOrdinaryWriteLockConflict(job, scope = getJobWriteScope(job), snaps
     && lock.reviewed_reservation);
   const reservationConflict = locksConflict(scope, reservations, { allowJobId: job.id });
   if (reservationConflict) return { type: "job", ...reservationConflict };
-  const allowJobIds = new Set([
-    ...ancestorJobIdsForJob(job, db),
-    ...(ignoreHardDependencyPredecessors ? unmetHardDependencyPredecessorJobIdsForJob(job, db) : []),
-    ...queuedCohortJobIdsForJob(job, db),
-    ...queuedDependentJobIdsForJob(job, db),
-    ...queuedYoungerJobIdsForJob(job, db),
-  ]);
-  const jobConflict = locksConflict(scope, sameWorkItemJobLocks, {
+  const jobConflict = locksConflict(jobLeaseScope(job, scope), sameWorkItemJobLocks, {
     allowJobId: job.id,
-    allowJobIds,
-    allowWorkItemId: job.work_item_id,
+    allowJobIds: ignoreHardDependencyPredecessors ? unmetHardDependencyPredecessorJobIdsForJob(job, db) : null,
   });
   if (jobConflict) return { type: "job", ...jobConflict };
   return null;
@@ -1214,20 +1222,6 @@ export function acquireAssessmentBarrier(jobId, leaseToken, { preserveStatus = f
   return result;
 }
 
-export function ancestorJobIdsForJob(job, db = getDb()) {
-  const ids = new Set();
-  const getParent = db.prepare(`SELECT id, parent_job_id FROM jobs WHERE id = ?`);
-  let parentId = job?.parent_job_id;
-  while (parentId != null) {
-    const numericId = Number(parentId);
-    if (!Number.isFinite(numericId) || ids.has(numericId)) break;
-    ids.add(numericId);
-    const parent = getParent.get(numericId);
-    parentId = parent?.parent_job_id;
-  }
-  return ids;
-}
-
 // A predecessor already prevents dispatch through the hard dependency. Its
 // file lock must not manufacture an additional lane wait for the successor.
 export function unmetHardDependencyPredecessorJobIdsForJob(job, db = getDb()) {
@@ -1245,72 +1239,6 @@ export function unmetHardDependencyPredecessorJobIdsForJob(job, db = getDb()) {
     JOIN jobs j ON j.id = p.id
     WHERE j.status != 'succeeded'
   `).all(job.id);
-  return new Set(rows.map((row) => Number(row.id)));
-}
-
-// When an assessor failure spawns multiple fix jobs from the same parent dev
-// job, all targeting the same file, those siblings would otherwise phantom-lock
-// each other in `activeJobLocks` and deadlock the entire cohort. Their queued
-// phantom locks should not block a sibling from leasing — they're a cohort
-// designed to execute sequentially (chained via hard deps). Once a sibling
-// actually leases, it transitions to leased/running and its synthesized lock
-// reverts to a normal lock that *does* block (this allowance only skips
-// queued-status siblings).
-export function queuedCohortJobIdsForJob(job, db = getDb()) {
-  if (!job?.parent_job_id) return new Set();
-  const rows = db.prepare(`
-    SELECT id FROM jobs
-    WHERE parent_job_id = ?
-      AND id != ?
-      AND status = 'queued'
-      AND job_type IN (${QUEUE_LOCKING_JOB_TYPES_SQL})
-  `).all(job.parent_job_id, job.id, ...QUEUE_LOCKING_JOB_TYPES_LIST);
-  return new Set(rows.map((row) => Number(row.id)));
-}
-
-// A queued job that hard-depends on `job`, directly or through other queued
-// jobs, cannot run before it. Its phantom (queued-status) lock therefore
-// must not block `job`: a retry promote spawned by dead-letter recovery had
-// its former dependents rewired onto it, and those dependents' queued locks
-// on the shared destination root then held the retry off the lane forever.
-export function queuedDependentJobIdsForJob(job, db = getDb()) {
-  const ids = new Set();
-  if (!job?.id) return ids;
-  const dependents = db.prepare(`
-    SELECT jd.job_id
-    FROM job_dependencies jd
-    JOIN jobs j ON j.id = jd.job_id
-    WHERE jd.depends_on_job_id = ?
-      AND j.status = 'queued'
-  `);
-  const frontier = [Number(job.id)];
-  while (frontier.length > 0) {
-    const current = frontier.pop();
-    for (const row of dependents.all(current)) {
-      const id = Number(row.job_id);
-      if (!Number.isFinite(id) || ids.has(id) || id === Number(job.id)) continue;
-      ids.add(id);
-      frontier.push(id);
-    }
-  }
-  return ids;
-}
-
-// The older of two queued jobs of one work item leases first (K1): a queued
-// lock holder never holds an older queued job of its work item off a lane.
-// Without this, a queued fix whose scope reached a requeued sibling's file,
-// or two queued fixes of different parents sharing a path, each counted the
-// other as the active holder and neither ever leased. Only queued holders are
-// skipped; a younger job that leased holds a real lock.
-export function queuedYoungerJobIdsForJob(job, db = getDb()) {
-  if (!job?.id || job.status !== "queued" || job.work_item_id == null) return new Set();
-  const rows = db.prepare(`
-    SELECT id FROM jobs
-    WHERE work_item_id = ?
-      AND id > ?
-      AND status = 'queued'
-      AND job_type IN (${QUEUE_LOCKING_JOB_TYPES_SQL})
-  `).all(Number(job.work_item_id), Number(job.id), ...QUEUE_LOCKING_JOB_TYPES_LIST);
   return new Set(rows.map((row) => Number(row.id)));
 }
 
@@ -1368,14 +1296,31 @@ function jobHoldsProjectWriteLock(id, target) {
     SELECT path, lock_kind FROM job_file_locks
     WHERE job_id = ? AND released_at IS NULL
   `).all(id);
-  return rows.some((row) => {
-    const lockPath = normalizeLockPath(row.path);
-    if (!lockPath) return false;
-    if (lockPath === "*") return true;
-    if (row.lock_kind === "file") return lockPath === target;
-    if (row.lock_kind === "root") return target === lockPath || isUnderRoot(target, [lockPath]);
-    return false;
-  });
+  return rows.some(row => lockCoversPath(row, target));
+}
+
+function lockCoversPath(row, target) {
+  const lockPath = normalizeLockPath(row.path);
+  if (!target || !lockPath) return false;
+  return row.lock_kind === "root" ? isUnderRoot(target, [lockPath]) : lockPath === target;
+}
+
+// Use the same project coordinates and lock coverage as tool-time writes.
+// Planned assignments and the job's ancestry do not imply a live writer.
+export function siblingWriteLocks(job, payload = {}) {
+  if (!job?.work_item_id) return new Map();
+  const prefix = repositoryPathPrefix(payload);
+  const locks = getDb().prepare(`
+    SELECT l.job_id, l.path, l.lock_kind
+    FROM job_file_locks l JOIN jobs j ON j.id = l.job_id
+    WHERE l.work_item_id = ? AND l.job_id != ? AND l.released_at IS NULL
+      AND j.status IN (${ACTIVE_INNER_LOCK_STATUSES_SQL})
+  `).all(job.work_item_id, Number(job.id), ...ACTIVE_INNER_LOCK_STATUSES_LIST);
+  const get = file => {
+    const target = projectLockPath(prefix, normPath(file));
+    return locks.find(row => lockCoversPath(row, target))?.job_id;
+  };
+  return { get, has: file => get(file) !== undefined };
 }
 
 // Paths in a work item's shared worktree that belong to another live job of
@@ -1412,14 +1357,7 @@ export function siblingOwnedWorktreePaths(jobId, paths = []) {
       owned.add(input);
       continue;
     }
-    const covered = locks.some((row) => {
-      const lockPath = normalizeLockPath(row.path);
-      if (!lockPath) return false;
-      if (lockPath === "*") return true;
-      if (row.lock_kind === "file") return lockPath === target;
-      if (row.lock_kind === "root") return target === lockPath || isUnderRoot(target, [lockPath]);
-      return false;
-    });
+    const covered = locks.some(row => lockCoversPath(row, target));
     if (covered) owned.add(input);
   }
   return owned;
@@ -1506,10 +1444,11 @@ export function verifyOrAcquireJobWriteLockForPath(jobId, filePath, { source = "
   if (!normalizeLockPath(filePath)) return { ok: true, skipped: "unlockable_path" };
   const db = getDb();
   const job = db.prepare(`SELECT * FROM jobs WHERE id = ?`).get(Number(jobId));
-  if (!job) return { ok: true, skipped: "no_job" };
+  if (!job) return { ok: false, inactive: true };
   const target = projectLockPath(repositoryPathPrefix(parseJobPayload(job)), filePath);
   if (!target) return { ok: true, skipped: "unlockable_path" };
   if (!jobNeedsWriteLocks(job)) return { ok: true, skipped: "job_not_locking" };
+  if (!hasActiveJobLease(job)) return { ok: false, inactive: true };
   // Peer claims are an advisory warning only. Run this before the local-lock
   // fast path so a job that correctly owns its local lock still learns that a
   // different clone may be editing the same file. The authoritative local
@@ -1522,6 +1461,8 @@ export function verifyOrAcquireJobWriteLockForPath(jobId, filePath, { source = "
   // refused paths that another work item or job actually holds.
   const toolTimeConflict = () => findWriteLockConflict(job, scope, null, { workItemOrder: false });
   return runImmediateTransaction(db, () => {
+    const fresh = db.prepare("SELECT status, lease_token, lease_expires_at FROM jobs WHERE id = ?").get(job.id);
+    if (!hasActiveJobLease(fresh) || fresh.lease_token !== job.lease_token) return { ok: false, inactive: true };
     if (jobHoldsProjectWriteLock(job.id, target)) return { ok: true, held: true };
     let conflict = toolTimeConflict();
     if (conflict) {
@@ -1778,9 +1719,10 @@ export function acquireLeaseWithWriteLocks(job, ownerId, scopeOrLeaseDurationSec
 
     clearFileLaneWaitsForJob(fresh.id, "lane_acquired");
 
-    if (needsWriteLocks && hasScope) {
+    const leaseScope = needsWriteLocks && hasScope ? jobLeaseScope(fresh, scope) : null;
+    if (leaseScope) {
       if (!assessmentBarrier) insertMissingWiLocks(db, fresh, scope, ts, "scheduler_handoff", leaseToken);
-      insertJobLocks(db, fresh, scope, ts);
+      insertJobLocks(db, fresh, leaseScope, ts);
     }
 
     logEvent({
@@ -1792,15 +1734,15 @@ export function acquireLeaseWithWriteLocks(job, ownerId, scopeOrLeaseDurationSec
       message: `Leased until ${expiresAt}`,
       ...(job._scheduling ? { event_json: JSON.stringify({ scheduling: job._scheduling }) } : {}),
     });
-    if (needsWriteLocks && hasScope) {
+    if (leaseScope) {
       logEvent({
         work_item_id: fresh.work_item_id,
         job_id: fresh.id,
         event_type: EVENT_TYPES.JOB_WRITE_LOCKS_ACQUIRED,
         actor_type: EVENT_ACTORS.SCHEDULER,
         actor_id: ownerId,
-        message: `Acquired ${scope.files.length} file and ${scope.roots.length} root write lock(s)`,
-        event_json: JSON.stringify({ files: scope.files, roots: scope.roots }),
+        message: `Acquired ${leaseScope.files.length} file and ${scope.roots.length} root lock(s)`,
+        event_json: JSON.stringify({ files: leaseScope.files, roots: scope.roots }),
       });
     }
 

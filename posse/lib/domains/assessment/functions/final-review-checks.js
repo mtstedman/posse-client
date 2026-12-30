@@ -1,6 +1,7 @@
 import { IMPLICIT_TYPECHECK_DEFERRED } from "../../../catalog/verification.js";
 import { getDb } from "../../../shared/storage/functions/index.js";
-import { jobTestPaths, unfinishedTestOwners } from "../../queue/functions/job-test-scope.js";
+import { jobTestPaths } from "../../queue/functions/job-test-scope.js";
+import { siblingWriteLocks } from "../../queue/functions/file-locks.js";
 // Deterministic evidence final_review gathers beyond the planner's declared
 // tests: the changed-file lint/typecheck the assessment harness runs after
 // handoff, and the unit test files the change itself adds or edits. Both run
@@ -103,7 +104,7 @@ export function changedTestPlan(job, payload, change, declaredPlan, {
   const capability = discoverUnitTestCapability({ projectDir: cwd });
   if (!capability.available) return null;
   const discovered = new Set(capability.files);
-  const foreignOwners = unfinishedTestOwners(job, payload);
+  const foreignOwners = siblingWriteLocks(job, payload);
   const changed = new Set([...existingChangedFiles(cwd, change), ...lineage]);
   const executed = developerTestPaths(job, payload, attemptId, agentCallId);
   const candidates = [...new Set([...changed, ...executed])]

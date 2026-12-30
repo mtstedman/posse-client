@@ -50,11 +50,8 @@ function schedulerLocksConflict(lock, candidate) {
   return false;
 }
 
-export function findFileConflict(jobScope, heldLocks = [], { allowJobIds = null } = {}) {
+export function findFileConflict(jobScope, heldLocks = []) {
   const candidates = scopeToSchedulerLocks(jobScope);
-  const allowedJobIds = new Set([
-    ...(allowJobIds ? [...allowJobIds] : []),
-  ].map((id) => Number(id)));
   for (const lock of heldLocks || []) {
     const sameWorkItem = jobScope?.workItemId != null
       && lock?.work_item_id != null
@@ -67,9 +64,6 @@ export function findFileConflict(jobScope, heldLocks = [], { allowJobIds = null 
         && lock?.job_id != null
         && Number(candidate.job_id) === Number(lock.job_id)
       ) {
-        return false;
-      }
-      if (lock?.job_id != null && allowedJobIds.has(Number(lock.job_id))) {
         return false;
       }
       return schedulerLocksConflict(lock, candidate);

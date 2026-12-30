@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { JOB_TESTS_DEFERRED_TO_INTEGRATION } from "../../../../catalog/verification.js";
-import { hasUnfinishedSiblingDevJobs, jobTestPaths, unfinishedTestOwners } from "../../../queue/functions/job-test-scope.js";
+import { hasUnfinishedSiblingDevJobs, jobTestPaths } from "../../../queue/functions/job-test-scope.js";
+import { siblingWriteLocks } from "../../../queue/functions/file-locks.js";
 import { discoverUnitTestCapability } from "../../../../shared/tools/functions/toolkit/unit-test-runner.js";
 import { packageManagerScriptForwardedArgs } from "../../../verification/functions/planner-test-command.js";
 import { nodeRunnerCommand } from "../../../verification/functions/node-runner-command.js";
@@ -64,7 +65,7 @@ export function scopeJobTestPlan(plan, { job, payload = {}, cwd, declaredPaths =
   if (!plan || !cwd || !DEV_ROLE_JOB_TYPES.has(job?.job_type)
     || plan.source === "operator_approved_operation") return plan;
   if (plan.validation_error && plan.validation_error !== JOB_TESTS_DEFERRED_TO_INTEGRATION) return plan;
-  const owners = unfinishedTestOwners(job, payload);
+  const owners = siblingWriteLocks(job, payload);
   const exact = [...new Set([...(plan.unit_test_paths || []), ...(plan.covered_unit_test_paths || []), ...declaredPaths])];
   const checks = plan.execution_checks || [plan];
   for (const check of checks) for (const file of [...(check.unit_test_paths || []), ...(check.covered_unit_test_paths || [])]) {

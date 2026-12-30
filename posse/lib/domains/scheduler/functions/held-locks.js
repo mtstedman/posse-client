@@ -1,4 +1,5 @@
 import { WORKTREE_JOB_TYPES } from "../../../catalog/job.js";
+import { jobLeaseScope } from "../../queue/functions/file-locks.js";
 import { listActiveFileLocks } from "../../queue/functions/index.js";
 import { QUEUE_LOCKING_JOB_TYPES } from "../../../catalog/job.js";
 import { HeldQueueLockIndex } from "../classes/HeldQueueLockIndex.js";
@@ -55,7 +56,7 @@ export function collectHeldQueueLocks(activeWorkers = new Map()) {
     const job = entry?.job;
     if (!job || !QUEUE_LOCKING_JOB_TYPES.has(job.job_type)) continue;
     if (WORKTREE_TYPES.has(job.job_type)) activeWorktreeWIs.add(job.work_item_id);
-    const scope = parseFileScope(job);
+    const scope = jobLeaseScope(job, parseFileScope(job));
     const rows = (scope.files.length === 0 && scope.createRoots.length === 0)
       ? [{
         path: "*",

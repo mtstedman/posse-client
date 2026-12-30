@@ -9,9 +9,7 @@
 // polling can never succeed within an attempt — and even if the lock freed,
 // this worktree's base would be stale by exactly the change that mattered.
 //
-// The advisory local lock check remains fail-open on internal errors. Session
-// scope is an authorization boundary, however, so an active member fails
-// closed when its durable scope cannot be read or matched.
+// A job must be able to verify both its session scope and its local lock.
 
 import fs from "fs";
 import path from "path";
@@ -114,13 +112,17 @@ export function guardToolWriteLock(toolName, displayPath, cwd) {
     if (!rel) return null;
     const result = verifyOrAcquireJobWriteLockForPath(ambient.job_id, rel, { source: "tool_guard" });
     if (result?.ok !== false) return null;
+    if (result.inactive) return `Error: ${toolName} blocked - writing ${displayPath} requires an active job lease.`;
     const holder = holderLabel(result.conflict);
+    if (result.conflict?.type === "job") {
+      return `Error: ${toolName} blocked - ${displayPath} is write-locked by ${holder} until its lease releases. Report the blocker without retrying.`;
+    }
     return `Error: ${toolName} blocked - ${displayPath} is write-locked by ${holder}. `
       + `Another work item currently owns this path; the lock is only released when its branch merges. `
       + `Do not retry or poll for the lock. Finish what you can within your remaining scope, `
       + `then report status BLOCKED naming the lock holder (${holder}) as the reason.`;
   } catch (err) {
-    log.warn("write-lock-guard", `guard failed open for ${toolName} ${displayPath}: ${err?.message || err}`);
-    return null;
+    log.warn("write-lock-guard", `guard failed closed for ${toolName} ${displayPath}: ${err?.message || err}`);
+    return `Error: ${toolName} blocked - file lock could not be verified.`;
   }
 }

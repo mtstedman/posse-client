@@ -1,5 +1,5 @@
 import { testRunner } from "../../../testing/classes/TestRunnerClient.js";
-import { unfinishedTestOwners } from "../../../queue/functions/job-test-scope.js";
+import { siblingWriteLocks } from "../../../queue/functions/file-locks.js";
 import { scopeJobTestPlan } from "./job-test-plan.js";
 // Deterministic test execution owned by the worker, outside model context.
 //
@@ -912,7 +912,7 @@ export async function lineageChangedTestPaths({
   const native = await testRunner.call("changed", cwd, { base, head });
   if (!native) throw new Error("posse-guard could not determine changed files. Check the worker and test:methods heartbeat.");
   const inScope = declaredScopeIncludes(payload);
-  const foreign = unfinishedTestOwners(job, payload);
+  const foreign = siblingWriteLocks(job, payload);
   const allowed = file => inScope(file) && !foreign.has(file);
   const runnable = file => allowed(file) && !exclude.includes(file);
   const modified = native.modified.filter(runnable);

@@ -19,7 +19,7 @@ import { releaseUnusedCompletedWorkItemLocks } from "../functions/unused-planned
 import crypto from "crypto";
 import { spawn } from "child_process";
 import { isBudgetPaused } from "../../queue/functions/admission-budget.js";
-import { ancestorJobIdsForJob, queuedCohortJobIdsForJob, queuedDependentJobIdsForJob, getLeaseManager, cancelDeadlockedJobsAtomic, listJobs, listJobsMinimal, listWorkItems, hasJobs, countJobsByStatus, cleanupStaleFileLocks, clearFileLaneWaitsForJob, listJobsByWorkItem, logEvent, updateJobStatus, updateJobPayload, refreshWorkItemStatus, getJob, getHumanGate, claimHeadlessHumanGateTimeout, getDependents, getWorkItem, expireStaleSessionLeases, findPeerClaimConflict, reconcileHumanGates, reconcileWorkItemDispositionGates, resurfaceParkedHumanGates, supersedeHumanGate, describeWorkItemMergeParking, loadWorkItemOrder, setCompleteWorkItemAutoMergePolicy, workItemMergeParking, workItemOperatorParking, getQueueWakeGeneration, getSchedulerLockInfo, jobNeedsAssessmentBarrier, jobNeedsWriteLocks, environmentSetupParking, grantEnvironmentSetupResume, onQueueStateChanged, reconcileFileLaneWaits, recordFileLaneWait, recordPeerClaimDeferral, parseJobPayload, runImmediateTransaction, RUNTIME_STATUS_KEYS, clearRuntimeStatus, clearPeerClaimDeferralsForJob, isBridgeGateResolverAvailable, isPostCompletionGateJob, isPostMergeDbTaskJob, isPostMergeHeldDbJob, isPushOfferJob, readRuntimeStatus, requeueOwnedJobsForForcedExit, writeRuntimeStatus, waitForQueueStateChangeAfter } from "../../queue/functions/index.js";
+import { getLeaseManager, cancelDeadlockedJobsAtomic, listJobs, listJobsMinimal, listWorkItems, hasJobs, countJobsByStatus, cleanupStaleFileLocks, clearFileLaneWaitsForJob, listJobsByWorkItem, logEvent, updateJobStatus, updateJobPayload, refreshWorkItemStatus, getJob, getHumanGate, claimHeadlessHumanGateTimeout, getDependents, getWorkItem, expireStaleSessionLeases, findPeerClaimConflict, reconcileHumanGates, reconcileWorkItemDispositionGates, resurfaceParkedHumanGates, supersedeHumanGate, describeWorkItemMergeParking, loadWorkItemOrder, setCompleteWorkItemAutoMergePolicy, workItemMergeParking, workItemOperatorParking, getQueueWakeGeneration, getSchedulerLockInfo, jobNeedsAssessmentBarrier, jobNeedsWriteLocks, environmentSetupParking, grantEnvironmentSetupResume, onQueueStateChanged, reconcileFileLaneWaits, recordFileLaneWait, recordPeerClaimDeferral, parseJobPayload, runImmediateTransaction, RUNTIME_STATUS_KEYS, clearRuntimeStatus, clearPeerClaimDeferralsForJob, isBridgeGateResolverAvailable, isPostCompletionGateJob, isPostMergeDbTaskJob, isPostMergeHeldDbJob, isPushOfferJob, readRuntimeStatus, requeueOwnedJobsForForcedExit, writeRuntimeStatus, waitForQueueStateChangeAfter } from "../../queue/functions/index.js";
 import { WORK_ITEM_ORDER_WAIT_REASON } from "../../queue/functions/work-item-order.js";
 import { recordWaitTransitions } from "../functions/queue-wait-snapshot.js";
 import { getDb } from "../../../shared/storage/functions/index.js";
@@ -66,7 +66,7 @@ import { readWaitingLanePreparationConcurrency, reconcileWaitingLaneJobCompletio
 import { SchedulerLockLease } from "./SchedulerLockLease.js";
 import { RunnableCandidateScan } from "./RunnableCandidateScan.js";
 import { reconcileReviewedHandoffsOnBoot } from "../../worker/functions/helpers/reviewed-handoff-recovery.js";
-import { reviewedAdmissionForJob, getJobWriteScope, queuedYoungerJobIdsForJob } from "../../queue/functions/file-locks.js";
+import { reviewedAdmissionForJob, getJobWriteScope, jobLeaseScope } from "../../queue/functions/file-locks.js";
 import { reviewedAdmissionRequested, usesReviewedAdmission } from "../../queue/functions/reviewed-handoff-admission.js";
 import { SchedulerDispatchPlanner } from "./SchedulerDispatchPlanner.js";
 import { SchedulerLockController } from "./SchedulerLockController.js";
@@ -2259,22 +2259,11 @@ export class Scheduler {
               // Cross-WI conflict check: file scope overlap. Write paths are
               // cached in queueLockIndex and updated by queue-state wakeups.
               const jobScope = queueLockIndex.scopeForJob(job);
+              const leaseScope = jobLeaseScope(job, jobScope);
               const reviewedScope = reviewedAdmissionRequested(job) ? getJobWriteScope(job) : null;
               const reviewedAdmission = usesReviewedAdmission(job, reviewedScope)
                 ? reviewedAdmissionForJob(job, reviewedScope, { order: workItemOrder }) : null;
               const proposedDonors = reviewedAdmission?.conflict ? [] : reviewedAdmission?.transfers || [];
-              // Allow ancestors + queued cohort siblings (same parent_job_id) so
-              // sibling fix jobs spawned from one assessment don't phantom-lock
-              // each other into deadlock. Cohort siblings serialize via hard
-              // deps; the allowance only covers queued-status siblings.
-              const allowJobIds = new Set([
-                ...ancestorJobIdsForJob(job),
-                ...queuedCohortJobIdsForJob(job),
-                // Queued jobs that wait on this one cannot hold it off a lane.
-                ...queuedDependentJobIdsForJob(job),
-                // Nor can younger queued jobs of its work item (K1).
-                ...queuedYoungerJobIdsForJob(job),
-              ]);
               if (jobScope.files.length > 0 || jobScope.createRoots.length > 0) {
                 // findFileConflict returns only the FIRST conflicting lock, so a
                 // job whose scope collides with two different holders needs a
@@ -2301,7 +2290,8 @@ export class Scheduler {
                       && !proposedDonors.some((transfer) =>
                       lock.lock_tier === "work_item" && lock.work_item_id === transfer.source_work_item_id
                       && transfer.files.some((file) => normPath(file.path) === lock.path)));
-                  const conflict = findFileConflict(jobScope, candidateHeldLocks, { allowJobIds });
+                  const conflict = findFileConflict(jobScope, candidateHeldLocks)
+                    || (leaseScope !== jobScope && findFileConflict(leaseScope, candidateHeldLocks.filter(lock => lock.lock_tier === "job")));
                   if (!conflict) break;
                   const conflictType = conflict.lock?.lock_tier === "work_item" ? "work_item" : "job";
                   if (conflictType === "work_item"
@@ -2336,7 +2326,7 @@ export class Scheduler {
                   createRoots: ["*"],
                   workItemId: job.work_item_id,
                   jobId: job.id,
-                }, heldLocks, { allowJobIds });
+                }, heldLocks);
                 if (unknownScopeConflict) {
                   rememberBlockedLock({
                     job_id: job.id,

@@ -1,4 +1,4 @@
-import { unfinishedTestOwners } from "./job-test-scope.js";
+import { plannedTestOwners } from "./job-test-scope.js";
 import fs from "node:fs";
 import nodePath from "node:path";
 import { effectiveGatePolicy } from "../../../catalog/approval-policies.js";
@@ -344,7 +344,7 @@ export function createScopeExpansionOperations({
       // exact path through the normal grant/ownership path; an expansion policy
       // must not ask again for work the job explicitly requires.
       const testPath = isTestCollateralPath(normalizedPath);
-      const foreignOwner = testPath ? unfinishedTestOwners(current, payload).get(normalizedPath) : null;
+      const foreignOwner = testPath ? plannedTestOwners(current, payload).get(normalizedPath) : null;
       if (foreignOwner) return { ok: false, approved: false, paused: false, code: "scope_write_lock_blocked",
         message: `Test belongs to unfinished job #${foreignOwner}. Continue only your own work; do not retry this path until its owner finishes.` };
       const existingTest = normalizedAccess !== "create" || !workspaceCwd

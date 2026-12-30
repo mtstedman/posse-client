@@ -2705,7 +2705,7 @@ export const TOOL_RUN_UNIT_TEST = {
   type: "function",
   name: "run_unit_test",
   description:
-    "Run one unit-test file using Posse's fixed adapter for its language. The path must resolve to a discovered file under a test* directory; commands, arguments, working directories, and environment variables are not accepted. Returns a normalized pass/fail result.",
+    "Run one unit-test file using Posse's fixed adapter for its language. Developers may run tests selected for their job or covered by its writable scope. Use a discovered file under a test* directory. Commands, arguments, working directories, and environment variables are unavailable. Returns a normalized pass/fail result.",
   parameters: {
     type: "object",
     properties: {

@@ -1,5 +1,4 @@
 import {
-  ACTIVE_LEASE_STATUSES,
   LOCK_HOLDING_JOB_STATUSES,
   QUEUE_LOCKING_JOB_TYPES,
   TERMINAL_JOB_STATUSES,
@@ -12,13 +11,12 @@ import {
   listActiveFileLocks,
 } from "../../queue/functions/index.js";
 import { parseFileScope, scopeToSchedulerLocks } from "../functions/file-scope.js";
+import { jobContributesQueueLock, jobLeaseScope } from "../../queue/functions/file-locks.js";
 import { hasReviewedReservation } from "../../queue/functions/reviewed-handoff-records.js";
 
 const WORKTREE_TYPES = WORKTREE_JOB_TYPES;
 const ROOT_LOCKING_JOB_TYPES = WORKTREE_JOB_TYPES;
-const QUEUED_REPAIR_LOCK_JOB_TYPES = new Set(["fix", "promote"]);
 const TERMINAL_JOB_STATUSES_SET = new Set(TERMINAL_JOB_STATUSES);
-const ACTIVE_ASSESSMENT_BARRIER_STATUSES = new Set(ACTIVE_LEASE_STATUSES);
 const LOCK_HOLDING_STATUSES = new Set(LOCK_HOLDING_JOB_STATUSES);
 
 // Aggregate queue mutations (orphan sweep, expired-lease sweep, deadlock
@@ -35,25 +33,11 @@ const FULL_REFRESH_WAKE_REASONS = new Set([
   "work_item_locks_restored:existing_order_claim",
 ]);
 
-function jobContributesQueueLock(job = {}) {
-  if (!job || !jobNeedsWriteLocks(job)) return false;
-  if (hasReviewedReservation(job)) return true;
-  if (jobNeedsAssessmentBarrier(job)) {
-    return ACTIVE_ASSESSMENT_BARRIER_STATUSES.has(job.status);
-  }
-  if (LOCK_HOLDING_STATUSES.has(job.status)) return true;
-  if (job.status === "queued") {
-    return QUEUED_REPAIR_LOCK_JOB_TYPES.has(job.job_type)
-      || Number(job.attempt_count || 0) > 0;
-  }
-  return false;
-}
-
 function lockRowsForJob(job = {}) {
   if (!jobContributesQueueLock(job)) return [];
   const scope = jobNeedsAssessmentBarrier(job)
     ? { files: [], createRoots: ["*"], workItemId: job.work_item_id, jobId: job.id }
-    : (job._schedulerWriteScope || parseFileScope(job));
+    : jobLeaseScope(job, job._schedulerWriteScope || parseFileScope(job));
   const rows = (scope.files.length === 0 && scope.createRoots.length === 0)
     ? [{
       path: "*",
@@ -146,13 +130,6 @@ export class HeldQueueLockIndex {
     const activeLocks = this._loadActiveLocks();
     for (const lock of activeLocks.work_items || []) this.addWorkItemLock(normalizeDbLock({ ...lock, lock_tier: "work_item" }));
     for (const lock of activeLocks.jobs || []) this.addJobLock(normalizeDbLock({ ...lock, lock_tier: "job" }));
-    // Repair-eligible queued jobs (fix / promote, or a dev with attempt_count>0)
-    // hold no DB lock rows - their locks were released on requeue - but they
-    // must still appear in the index so concurrent scans serialize against
-    // their intended scope.
-    for (const job of jobs) {
-      if (job?.status === "queued" && jobContributesQueueLock(job)) this.addJob(job);
-    }
   }
 
   addJobLock(lock) {
@@ -267,11 +244,11 @@ export class HeldQueueLockIndex {
     this.removeJob(jobId);
     const job = readJob(jobId);
     this.cacheJob(job);
-    if (jobContributesQueueLock(job)) {
+    if (job && jobContributesQueueLock(job)) {
       this.addJob(job);
       // Re-add work-item lock rows when the job is in a status that actually
       // holds DB-side WI locks. Without this, an out-of-band transition into
-      // a leased / running / parked status leaves the index missing the WI
+      // a leased or running status leaves the index missing the WI
       // tier until the next full refresh.
       if (LOCK_HOLDING_STATUSES.has(job?.status)) {
         this.removeWorkItemLocksForSourceJob(jobId);
