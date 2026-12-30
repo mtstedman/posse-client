@@ -6,6 +6,7 @@ import { listSubRepositoriesAsync } from "../../git/functions/sub-repositories.j
 import { POINTER_SUB_REPOSITORY_KINDS } from "../../../catalog/sub-repository.js";
 import { DIRTY_INPUT_FINGERPRINT_LIMITS, VERIFICATION_ENVIRONMENT_FILES } from "../../../catalog/verification.js";
 import { sha256 } from "../../../shared/format/functions/sha256.js";
+import { primaryCheckoutFor } from "./prerequisite-adapters.js";
 
 export async function currentCommit(cwd) {
   try {
@@ -106,17 +107,21 @@ export async function dirtyWorktreeFingerprint(cwd, commitHash, porcelainStatus)
 // oversized or non-regular inputs cannot prove equality for receipt reuse.
 export function environmentFilesFingerprint(cwd) {
   if (!cwd) return null;
-  const hash = createHash("sha256").update("environment-files-v2");
-  for (const name of VERIFICATION_ENVIRONMENT_FILES) {
+  const hash = createHash("sha256").update("environment-files-v3");
+  // Guard shares this operator configuration across the project's linked checkouts.
+  const primary = primaryCheckoutFor(cwd) || cwd;
+  const files = VERIFICATION_ENVIRONMENT_FILES.map(name => [name, path.join(cwd, name)]);
+  files.push([".posse/test-env.json", path.join(primary, ".posse", "test-env.json")]);
+  for (const [name, file] of files) {
     hash.update(`\0${name}\0`);
     try {
-      const stat = fs.lstatSync(path.join(cwd, name));
+      const stat = fs.lstatSync(file);
       if (!stat.isFile() || stat.size > DIRTY_INPUT_FINGERPRINT_LIMITS.max_bytes) {
         return null;
       }
       // Typed, fixed-length content digests cannot collide with the missing
       // marker or inject the separator for the next environment filename.
-      hash.update(`file:${createHash("sha256").update(fs.readFileSync(path.join(cwd, name))).digest("hex")}`);
+      hash.update(`file:${createHash("sha256").update(fs.readFileSync(file)).digest("hex")}`);
     } catch (error) {
       if (error?.code !== "ENOENT") return null;
       hash.update("missing");

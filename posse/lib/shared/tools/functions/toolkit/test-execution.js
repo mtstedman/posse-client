@@ -4,6 +4,7 @@ import { TestFailureGuidance } from "../../classes/TestFailureGuidance.js";
 import { runScopedChecks } from "./scoped-runners.js";
 import { discoverUnitTestCapability, runUnitTestFile, unitTestResult } from "./unit-test-runner.js";
 import { testRunner } from "../../../../domains/testing/classes/TestRunnerClient.js";
+import { resolveVerificationPolicy } from "../../../../domains/settings/functions/verification-policy.js";
 import { NO_REGISTERED_TEST_CASES_MESSAGE, noRegisteredTestCasesRan } from "../../../../domains/verification/functions/test-registration.js";
 
 function jsonResult(label, action) {
@@ -28,7 +29,9 @@ export function createTestExecutionExecutors() {
         if (permission?.allowed === false) return JSON.stringify(unitTestResult("unavailable", {
           reason: permission.code, path: args?.path, message: permission.reason,
         }));
+        const policy = resolveVerificationPolicy({ projectDir: cwd });
         const result = await runUnitTestFile({ projectDir: cwd, path: args?.path, capability, declaredScope, scipAvailable: options.scipAvailable !== false,
+          timeoutMs: policy.wall_timeout_ms, idleTimeoutMs: policy.idle_timeout_ms,
           // The gateway aborts this when the calling session is released.
           signal: options.signal });
         const guidance = failureGuidance.forResult(result, options.agentCallId);

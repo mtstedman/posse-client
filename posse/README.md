@@ -2172,6 +2172,26 @@ as infrastructure diagnostics; assertion failures remain product failures.
 Commands rejected during planning for missing prerequisites are revalidated at
 handoff and restored when they become available and still satisfy command policy.
 
+For database-backed tests, create a private, ignored `.posse/test-env.json`
+in the primary project checkout. Guard passes these settings to file-based
+tests across linked worktrees, including baseline and assessment runs.
+Only `TEST_DB_DSN`, `TEST_DB_USER` and `TEST_DB_PASSWORD` are accepted as
+single-line strings. Use a disposable test database. Repository tests can
+read and print any values you supply. Keep application credentials separate.
+
+```json
+{
+  "TEST_DB_DSN": "pgsql:host=/run/postgresql;dbname=example_test",
+  "TEST_DB_USER": "example_test",
+  "TEST_DB_PASSWORD": ""
+}
+```
+
+The file is optional, must be a regular file of at most 16 KiB and cannot
+be a symlink. Guard does not load application `.env` files. Changing this
+configuration invalidates saved test results and verification receipts.
+Agent `run_unit_test` calls honor the repository verification time limits.
+
 Scoped lint checks load changed `babel.config.*` and `.babelrc*` configuration
 files with the owning package's installed Babel loader in the test environment.
 This catches unresolved presets/plugins before tests exist. The probe runs in a
