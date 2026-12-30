@@ -30,6 +30,13 @@ function lowered(value) {
   return String(value ?? "").toLowerCase();
 }
 
+export function displayReusedSourceRange(range) {
+  return {
+    [SOURCE_WINDOW_DISPLAY_FIELDS.LINES]: [range.startLine, range.endLine],
+    ...(Array.isArray(range.evidence_refs) ? { evidence_refs: range.evidence_refs } : {}),
+  };
+}
+
 // Fields that describe the transport rather than the source. `exact_field`
 // names a `content` field the display has already lifted into a block, `chars`
 // has no reader, the line-format constant is explained nowhere the model can
@@ -55,10 +62,7 @@ function trimTransportFields(header) {
     header.evidence_ref = evidenceRef;
   }
   if (Array.isArray(header.reusedRanges)) {
-    header[SOURCE_WINDOW_DISPLAY_FIELDS.REUSED] = header.reusedRanges.map((range) => ({
-      [SOURCE_WINDOW_DISPLAY_FIELDS.LINES]: [range.startLine, range.endLine],
-      ...(Array.isArray(range.evidence_refs) ? { evidence_refs: range.evidence_refs } : {}),
-    }));
+    header[SOURCE_WINDOW_DISPLAY_FIELDS.REUSED] = header.reusedRanges.map(displayReusedSourceRange);
     delete header.reusedRanges;
   }
   for (const field of ["identifiersFound", "identifiersReturned", "identifiersOmitted", "identifiersMissing"]) {

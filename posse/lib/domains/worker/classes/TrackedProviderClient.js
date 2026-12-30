@@ -1783,8 +1783,6 @@ export class TrackedProviderClient {
             abortSignal: abortSignal ? AbortSignal.any([abortSignal, reviewAbortSignal]) : reviewAbortSignal,
             instructions,
             evidence,
-            atlasConfig: opts.atlasConfig || null,
-            disableAtlas: opts.disableAtlas === true,
           }),
         });
       }

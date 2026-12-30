@@ -7,9 +7,9 @@ import { emptyMaterializedPathsForJob } from "../../handoff/functions/helpers/fi
 import { isAdvisoryTestResult } from "../../worker/functions/helpers/verification-outcome.js";
 import { renderTestStrictness } from "../../settings/functions/test-strictness.js";
 import { testRunDiagnostics } from "../../worker/functions/helpers/test-failure-evidence.js";
-import { finalReviewContractIdentity, finalReviewIdentity } from "../functions/final-review-authority.js";
+import { finalReviewIdentity, reviewerSessionContract, reviewerScopeAdditions } from "../functions/final-review-authority.js";
 import { finalReviewFindingCorrection } from "../functions/final-review-boundaries.js";
-import { completeFinalReview } from "../functions/final-review-completion.js";
+import { completeFinalReview, completeReleasedReviewer } from "../functions/final-review-completion.js";
 import { finalReviewLogSummary } from "../functions/final-review-log-summary.js";
 // FinalReviewRuntime — both sides of final_review.
 //
@@ -76,7 +76,7 @@ import {
   semanticFinalReviewResults,
 } from "../functions/final-review-result.js";
 
-const REVIEWER_DONE_INSTRUCTION = "The developer has finished with this review. End now with your terminal handoff carrying your latest verdict.";
+const REVIEWER_DONE_INSTRUCTION = "Review closed. Stop now. Do not call another tool.";
 const REVIEWER_WAITING_INSTRUCTION = "The developer is still working. Call final_review again to wait for the revision.";
 const MODES = FINAL_REVIEW_REVIEW_MODES;
 
@@ -257,7 +257,6 @@ export class FinalReviewRuntime {
               } });
             parent.completed = true;
             parent.pendingReview = null;
-            parent.reviewer?.controller.abort();
             this.#release(parent);
             return response;
           }
@@ -415,7 +414,7 @@ export class FinalReviewRuntime {
       if (!job) throw finalReviewError("FINAL_REVIEW_CONTEXT_MISSING", `Job #${parent.jobId} no longer exists`);
       const payload = parseJobPayload(job);
       prunedTests = payload._pruned_tests;
-      const contractIdentity = finalReviewContractIdentity(parent.cwd, payload);
+      const contract = reviewerSessionContract(parent.cwd, payload);
       // A changed runner transcript is not an implementation revision. Compare
       // the full scoped bytes and task contract before spending another check
       // or reviewer call, including when the first submission had no diff.
@@ -499,9 +498,8 @@ export class FinalReviewRuntime {
         result = { outcome: FINAL_REVIEW_OUTCOMES.FINDINGS, findings: deterministicFindings };
       } else {
         let session = parent.reviewer;
-        if (session && session.contractIdentity !== contractIdentity) {
-          // A delta assumes the old contract. Scope approvals and changed
-          // requirements need a newly composed reviewer with current policy.
+        const scopeAdditions = session && reviewerScopeAdditions(session.contract, contract);
+        if (session && scopeAdditions === null) {
           this.#release(parent);
           session = null;
         }
@@ -521,6 +519,7 @@ export class FinalReviewRuntime {
           const snapshot = this.snapshotFiles(parent.cwd, payload, change, { alsoPaths: [...session.snapshot.keys()] });
           const delta = diffSinceReview(session.snapshot, snapshot, change);
           session.revision += 1;
+          session.contract = contract;
           session.pendingSnapshot = snapshot;
           session.revisionExpected = true;
           // Set only when the reviewer's call actually takes the revision.
@@ -530,8 +529,9 @@ export class FinalReviewRuntime {
             status: FINAL_REVIEW_REVIEWER_STATUS.REVISED,
             revision: session.revision,
             review: [renderTestStrictness({ projectDir: parent.cwd }),
-              renderFinalReviewRevision({ ...developer, revision: session.revision, testRun, delta, changedTestRun, checks })].join("\n\n"),
+              renderFinalReviewRevision({ ...developer, revision: session.revision, scopeAdditions, testRun, delta, changedTestRun, checks })].join("\n\n"),
           };
+          session.reviewEvidence = revision.review;
           const parked = session.parked;
           session.parked = null;
           if (parked) parked.resolve(revision);
@@ -543,7 +543,7 @@ export class FinalReviewRuntime {
             instructions: finalReviewCoreInstructions(),
             evidence,
             snapshot: this.snapshotFiles(parent.cwd, payload, change),
-            contractIdentity,
+            contract,
           });
           outcome = this.#awaitReport(fresh);
         }
@@ -601,7 +601,6 @@ export class FinalReviewRuntime {
         ? "call final_review again"
         : "hand off when the change is complete, and the assessment will verify it"}.` };
     }
-    if (reviewsRemaining === 0) this.#release(parent);
     const response = {
       ...result,
       declared_tests: testRunDiagnostics(testRun),
@@ -680,7 +679,16 @@ export class FinalReviewRuntime {
           cwd: parent.cwd, summary: response.summary, recordResult });
         parent.completed = true;
         this.#release(parent);
-      } else recordResult();
+      } else {
+        recordResult();
+        const reviewer = parent.reviewer;
+        if (reviewer?.waitingForRevision && reviewer.agentCallId === observation.detail.reviewer_agent_call_id
+          && [MODES.FRESH, MODES.REVISION].includes(observation.detail.review_mode)
+          && response.outcome === FINAL_REVIEW_OUTCOMES.FINDINGS) {
+          reviewer.savedFindings = observation.detail.findings;
+        }
+        if (response.reviews_remaining === 0) this.#release(parent);
+      }
       parent.pendingReview = null;
       return response;
     } catch (error) {
@@ -709,7 +717,7 @@ export class FinalReviewRuntime {
     return this.#saveReview(parent, { response: result, observation, failures: 0 });
   }
 
-  #startReviewer(parent, { instructions, evidence, snapshot, contractIdentity }) {
+  #startReviewer(parent, { instructions, evidence, snapshot, contract }) {
     const session = {
       controller: new AbortController(),
       agentCallId: null,
@@ -720,6 +728,8 @@ export class FinalReviewRuntime {
       parked: null,
       pendingRevision: null,
       waitingForRevision: false,
+      savedFindings: null,
+      reviewEvidence: evidence,
       revisionExpected: false,
       revisionDelivered: false,
       snapshot: null,
@@ -727,7 +737,7 @@ export class FinalReviewRuntime {
       revision: 0,
       invalidReports: 0,
       validatingReport: false,
-      contractIdentity,
+      contract,
       run: null,
       wallTimer: null,
     };
@@ -892,6 +902,7 @@ export class FinalReviewRuntime {
     session.awaitingReport = null;
     session.snapshot = session.pendingSnapshot;
     session.pendingSnapshot = null;
+    session.savedFindings = null;
     session.waitingForRevision = true;
     waiting.resolve({ result: mapped, reviewerCallId: callId, validated: true });
     return this.#parkReviewer(session, { signal });
@@ -948,6 +959,14 @@ export class FinalReviewRuntime {
       report.resolve({ infrastructure: true, reviewerCallId: session.agentCallId,
         result: { outcome: FINAL_REVIEW_OUTCOMES.BLOCKED, findings: [], reason } });
       session.controller.abort();
+    } else if (!parent.completed && session.savedFindings?.length) {
+      try {
+        completeReleasedReviewer({ agentCallId: parent.agentCallId, reviewerAgentCallId: session.agentCallId,
+          cwd: parent.cwd, findings: session.savedFindings, evidence: session.reviewEvidence });
+      } catch (error) {
+        // Keep the original review record. Never ask the model to recreate it.
+        session.controller.abort(error);
+      }
     }
     if (session.parked) {
       const parked = session.parked;

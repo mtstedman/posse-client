@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { gitExecAsync, gitExecBufferAsync } from "../../git/functions/utils.js";
 import { getDb } from "../../../shared/storage/functions/index.js";
 import { reviewContractEntries } from "../../queue/functions/payload.js";
-import { FINAL_REVIEW_MAX_UNRESOLVED_ROUNDS, FINAL_REVIEW_OBSERVATIONS, FINAL_REVIEW_REVIEW_MODES } from "../../../catalog/final-review.js";
+import { FINAL_REVIEW_MAX_UNRESOLVED_ROUNDS, FINAL_REVIEW_OBSERVATIONS, FINAL_REVIEW_REVIEW_MODES, FINAL_REVIEW_SCOPE_FIELDS } from "../../../catalog/final-review.js";
 import { finalReviewResultsForAttempt, finalReviewReviewsRemaining } from "./final-review-result.js";
 import { finalReviewScope } from "./final-review-snapshot.js";
 import { finalReviewFindingCorrection } from "./final-review-boundaries.js";
@@ -31,6 +31,40 @@ function reviewContract(payload) {
 
 export function finalReviewContractIdentity(cwd, payload) {
   return digest(JSON.stringify({ contract: reviewContract(payload), test_strictness: getTestStrictness({ projectDir: cwd }) }));
+}
+
+// Only the parked conversation may carry over across new grants. The verdict
+// and its verification evidence remain bound to the full current contract.
+export function reviewerSessionContract(cwd, payload) {
+  const { unresolved_scope_requests: unresolved, ...requirements } = reviewContract(payload);
+  const scope = {};
+  for (const field of FINAL_REVIEW_SCOPE_FIELDS) {
+    scope[field] = new Set(requirements[field] || []);
+    delete requirements[field];
+  }
+  const identity = digest(JSON.stringify({ requirements, test_strictness: getTestStrictness({ projectDir: cwd }) }));
+  return { identity, scope, unresolved };
+}
+
+// null means a fresh reviewer is required. Compare each permission separately
+// so moving a path from modify to delete cannot masquerade as an expansion.
+export function reviewerScopeAdditions(previous, current) {
+  if (previous.identity !== current.identity) return null;
+  const additions = {};
+  for (const field of FINAL_REVIEW_SCOPE_FIELDS) {
+    const before = previous.scope[field];
+    const after = current.scope[field];
+    for (const path of before) if (!after.has(path)) return null;
+    additions[field] = [...after].filter(path => !before.has(path));
+  }
+  // A previously unrestricted review covers the whole workspace. Switching
+  // it to a finite list narrows that scope.
+  if (FINAL_REVIEW_SCOPE_FIELDS.every(field => !previous.scope[field].size)
+      && FINAL_REVIEW_SCOPE_FIELDS.some(field => current.scope[field].size)) return null;
+  const remaining = previous.unresolved.filter(({ path }) =>
+    !current.scope.files_to_modify.has(path) && !current.scope.files_to_create.has(path));
+  if (JSON.stringify(remaining) !== JSON.stringify(current.unresolved)) return null;
+  return additions;
 }
 
 export async function finalReviewIdentity(cwd, payload, { jobId = null, commit = null } = {}) {

@@ -2500,11 +2500,15 @@ export class PersistentMcpOwner {
           let text;
           let isError = false;
           let reviewResult = null;
-          const refreshStart = Date.now();
-          let atlasWaitMs;
+          // Start the developer's deferred indexing now. Its next ATLAS read
+          // joins that work. Neither side of final_review needs the index.
+          const atlasWaitMs = 0;
           try {
-            await getSharedAtlasToolExecutor().refreshBeforeReview({ workItemId: boot.workItemId, cwd: boot.cwd });
-            atlasWaitMs = Date.now() - refreshStart;
+            if (boot.role !== "assessor") {
+              void getSharedAtlasToolExecutor().refreshBeforeReview({ workItemId: boot.workItemId, cwd: boot.cwd })
+                .catch(() => appendRunTelemetry("diagnostics", { kind: "atlas.review_refresh_failed",
+                  work_item_id: boot.workItemId, job_id: boot.jobId }));
+            }
             const result = await executeFinalReview(toolArgs, {
               context: { agentCallId: session?.bootConfig?.agentCallId, timing: { startedAt, atlasWaitMs } },
               signal: requestAbort.signal,
@@ -2525,7 +2529,7 @@ export class PersistentMcpOwner {
           const result = { content: [{ type: "text", text }], isError };
           recordOwnerAnsweredToolCall({ session, toolName, toolArgs, result, startedAt, via: "final_review_owner",
             observationDetail: { ...(invocation ? { inv: invocation.inv } : {}), phase: "finish",
-              atlas_wait_ms: atlasWaitMs ?? Date.now() - refreshStart,
+              atlas_wait_ms: atlasWaitMs,
               final_review_result: reviewResult } });
           sendResponse(res, 200, {
             ok: true,
@@ -2545,6 +2549,10 @@ export class PersistentMcpOwner {
             const execute = requested.name === "dispatch_agent" ? executeDispatchAgent : executeSubAgent;
             const result = await execute(toolArgs, {
               context: {
+                ...(requested.name === "dispatch_agent" ? {
+                  cwd: session.bootConfig.cwd,
+                  repositoryIdentity: session.bootConfig.atlas?.repoId || session.bootConfig.atlas?.repoPath || session.bootConfig.cwd,
+                } : {}),
                 workItemId: session?.bootConfig?.workItemId,
                 jobId: session?.bootConfig?.jobId,
                 attemptId: session?.bootConfig?.attemptId,
@@ -2569,6 +2577,9 @@ export class PersistentMcpOwner {
                 request_count: Array.isArray(result?.requests) ? result.requests.length : null,
                 results: subAgentObservationResults(result?.results),
                 ...(result?.findings ? { finding_count: result.findings.length } : {}),
+                ...(result?.op === GET_RESEARCH ? {
+                  repeated_finding_count: result.findings.filter(finding => finding.previously_returned).length,
+                } : {}),
                 parent_agent_call_id: session?.bootConfig?.agentCallId ?? null,
                 duration_ms: Date.now() - startedAt,
               },
@@ -3086,7 +3097,7 @@ export class PersistentMcpOwner {
   // stale, clipped, or non-source read simply records nothing.
   async _recordNativeReadCoverage(session, toolArgs, result, tool = "read") {
     const boot = session?.bootConfig || {};
-    if (String(boot.role || "") !== "researcher" || !Number.isSafeInteger(Number(boot.attemptId))) return;
+    if (!["researcher", "planner", "assessor"].includes(boot.role) || !Number.isSafeInteger(Number(boot.attemptId))) return;
     const text = (Array.isArray(result?.content) ? result.content : [])
       .filter((part) => part?.type === "text" && typeof part.text === "string")
       .map((part) => part.text).join("\n");
@@ -3094,11 +3105,12 @@ export class PersistentMcpOwner {
     // A prompt-like string or numbered row in the file is never a boundary.
     const calls = commandToolCalls(toolArgs);
     const call = calls.length === 1 ? calls[0] : null;
-    const search = call?.kind === "search";
+    const search = calls.length > 0 && calls.every(item => item.kind === "search");
+    if (boot.role === "assessor" && !search) return;
     const hunks = search
-      ? ripgrepRowCoverageHunks(text)
+      ? ripgrepRowCoverageHunks(text, calls)
       : (call?.kind === "read" && call.whole ? numberedReadCoverageHunks(text, { path: call.path }) : []);
-    if (calls.length > 1) {
+    if (!search && calls.length > 1) {
       const context = hashRefToolContext(session);
       const paths = new Set(calls.filter(item => item.kind === "read" && item.whole).map(item => item.path));
       const refs = new Set();

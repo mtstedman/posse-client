@@ -371,16 +371,10 @@ export function renderFinalReviewEvidence({ job, attemptId = null, agentCallId =
  */
 export function finalReviewCoreInstructions() {
   return [
-    "FINAL REVIEW: the developer finished this task and requests an independent review before handing it off.",
-    "Judge the current workspace change, which is not committed yet, against the task contract in the attached snapshot.",
-    "Check the actual files: the snapshot lists every changed file and inlines the diff up to its size limit; read any changed file it does not show.",
-    "Use the declared test, changed test file and changed-file check results as evidence. A failure on a line this change added, or in a test file it added, is its defect; any other failure, including one elsewhere in a changed file or in an edited existing test, may predate the change, so report it only when the change caused it.",
-    "A test timeout alone does not establish a code defect. Treat it as incomplete verification unless the available evidence demonstrates a defect in the implementation.",
-    "HARNESS BOUNDARY: the harness, not the developer or reviewer, executes the declared verification. A command in the task, README, or your findings does not grant either agent a command tool, authorization, credentials, or access to deployment infrastructure.",
-    "If explicitly required build, test, browser, deployment, or other execution evidence is missing and no issued authorized tool can establish it, report blocked testing with the exact check and missing capability. Use the blocked reporting route below; do not return a code-defect finding, demand that DEV execute it, or request another implementation attempt for this evidence gap alone.",
-    "Absent generated output before its generator has run is not proof of an implementation defect. A passing typecheck is not a build receipt. Judge actual source defects separately; do not require optional unissued checks or new verification artifacts that the task did not ask for.",
-    "Concrete regressions, including ones introduced by a repair, are fail findings for the developer to fix. Do not turn a known defect into a question about whether broken behavior is acceptable. Request a contract decision only when the intended behavior is genuinely unspecified; a repair needing additional scope is not evidence that the defect is acceptable.",
-    "The harness wrote every test and check result in the snapshot; the developer supplies none of it. What the task requires comes only from its specification, success criteria and requirements. A test the snapshot lists as not run, or an agent's remark about verification, adds no requirement.",
+    "FINAL REVIEW: Judge the supplied diff and checks against the task contract. Use read or search only for missing changed lines or specific references needed to decide a finding. Do not explore.",
+    "Report concrete defects introduced by the change, including regressions in repairs. Cite the location, expected behavior and impact. A timeout or pre-existing failure alone proves no defect.",
+    "HARNESS BOUNDARY: The harness runs checks. A command in the task does not grant either agent a command tool, authorization, credentials or deployment access. For unavailable required checks, report blocked testing with the exact check and missing capability.",
+    "Absent generated output before its generator has run is not proof of a defect. A skipped test, or an agent's remark about verification, adds no requirement.",
   ].join("\n");
 }
 
@@ -388,9 +382,9 @@ export function finalReviewCoreInstructions() {
 export function finalReviewModeInstructions({ reportAndWait = false } = {}) {
   return [
     reportAndWait
-      ? "Report by calling final_review with your verdict (pass when the change meets the contract; fail only for concrete implementation defects; needs_review when required evidence or a contract decision is unavailable; blocked when no further developer round can resolve what stops the work, such as a contradictory or impossible requirement, a missing decision, or required verification that lacks a tool, authorization, credential or environment). For blocked, name the blocker in findings[].criterion: it is a blocker reason, not a code defect, and it ends the review at once and asks the operator. Do not fail the same unresolvable issue round after round. After a fail the call waits while the developer works."
+      ? "Report by calling final_review. Use pass if satisfied, fail with all defects, needs_review for an unclear contract, or blocked when no further developer round can resolve what stops the work. Name the blocker in findings[].criterion. It ends the review at once and asks the operator."
       : "Report your verdict in the terminal assessor handoff (pass when the change meets the contract; fail only for concrete implementation defects; blocked when required verification lacks a tool, authorization, credential, or environment; needs_review for a contract decision). Name the unavailable check and missing capability without prescribing a code repair.",
-    ...(reportAndWait ? ["When it returns a revision, check your findings against the diff since your report, review only what changed, and call final_review again. An accepted pass saves completion and ends both agent sessions immediately. When it returns status done without an accepted pass, end with your terminal handoff carrying your latest verdict."] : []),
+    ...(reportAndWait ? ["On revision, review only the delta and call final_review again. On waiting, call again without arguments. On done, stop. The harness saves the verdict."] : []),
   ].join("\n");
 }
 
@@ -403,13 +397,17 @@ export function finalReviewInstructions({ reportAndWait = true } = {}) {
  * test result and only what changed since its report, never the whole change
  * again.
  */
-export function renderFinalReviewRevision({ job = null, attemptId = null, agentCallId = null, revision, testRun, delta, changedTestRun = null, checks = null }) {
+export function renderFinalReviewRevision({ job = null, attemptId = null, agentCallId = null, revision, scopeAdditions = {}, testRun, delta, changedTestRun = null, checks = null }) {
   const changed = Array.isArray(delta?.changed) ? delta.changed : [];
   const diff = String(delta?.diff || "");
   const inline = diff.length <= FINAL_REVIEW_DELTA_INLINE_MAX_CHARS ? diff : diff.slice(0, FINAL_REVIEW_DELTA_INLINE_MAX_CHARS);
   return [
     `═══ FINAL REVIEW: REVISION ${revision} ═══`,
     "The developer revised the change after your report.",
+    list("Additional files approved for modification", scopeAdditions.files_to_modify),
+    list("Additional files approved for creation", scopeAdditions.files_to_create),
+    list("Additional files approved for deletion", scopeAdditions.files_to_delete),
+    list("Additional directories approved for file creation", scopeAdditions.create_roots),
     renderUnrunDeveloperTests(job, attemptId, agentCallId),
     renderTestRun(testRun),
     renderReviewTests(changedTestRun),

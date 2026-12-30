@@ -1,3 +1,4 @@
+import { recordResearchHunks, researchCoverageOwner, researchCoveragePlan } from "./research-coverage.js";
 import { numberedSourceLines } from "../../handoff/functions/helpers/evidence-provenance.js";
 import { RAW_SOURCE_LINES_ENCODING } from "../../../catalog/source-display.js";
 import { HASH_REF_ALIAS_MAX_CHARS } from "../../../catalog/hash-store.js";
@@ -212,12 +213,13 @@ function groupCandidates(candidates) {
 function renderedGroups(candidates) {
   return groupCandidates(candidates).map((group) => {
     const children = [...new Set(group.candidates.flatMap((candidate) => [...candidate.children]))];
-    const hunks = mergedHunks(group.candidates);
+    const parts = group.candidates.flatMap(candidate => candidate.parts || [candidate]);
+    const hunks = mergedHunks(parts);
     const body = [
       `=== ${group.path}  (${hunks.length} hunk${hunks.length === 1 ? "" : "s"}; children ${children.join(", ")}) ===`,
       ...hunks.map(renderHunk),
     ].join("\n");
-    return { ...group, children, hunks, body };
+    return { ...group, children, parts, hunks, body };
   });
 }
 
@@ -240,7 +242,7 @@ function markFailure(occurrence, reason) {
 function sourceBriefMetadata(group, parentContext, payloadLength, visible = false) {
   return {
     line_semantics: "materialized",
-    source_provenance: group.candidates.map((candidate) => ({
+    source_provenance: group.parts.map((candidate) => ({
       path: candidate.path,
       start: candidate.start,
       end: candidate.end,
@@ -329,15 +331,44 @@ export function expandResearchBatchEvidence(selections, {
     }
   }
 
+  const parentContext = selections[0]?.entry.parentContext || {};
+  const owner = researchCoverageOwner(parentContext);
+  const reused = [];
+  let briefSize = 0;
   for (const candidate of candidates) {
+    const plan = researchCoveragePlan(owner, candidate, visiblePayloadRange);
+    candidate.verified = !!plan?.verified;
+    const reuseSize = plan?.reused ? JSON.stringify(plan.reused).length : 0;
+    // Retain the original citation when the reuse map costs more than
+    // the remaining envelope. Never omit lines without their prior refs.
+    if (reuseSize && reuseSize + briefSize <= transportChars) {
+      candidate.parts = plan.parts;
+      if (!candidate.parts.length) {
+        candidate.reused = true;
+        reused.push(...plan.reused);
+        transportChars -= reuseSize;
+        for (const { evidence } of candidate.occurrences) {
+          evidence.reused = true;
+          evidence.expanded = false;
+        }
+        continue;
+      }
+    }
     candidate.selected = true;
     const groups = renderedGroups(candidates);
     const brief = groups.map((group) => group.body).join("\n\n");
     const size = JSON.stringify(brief).length + JSON.stringify(groups.map(fileSummary)).length;
-    if (groups.length > SUB_AGENT_LIMITS.maxExpandedFiles || brief.length > cap || size > transportChars) candidate.selected = false;
+    if (groups.length > SUB_AGENT_LIMITS.maxExpandedFiles || brief.length > cap || size + (candidate.parts ? reuseSize : 0) > transportChars) {
+      candidate.selected = false;
+    } else {
+      briefSize = size;
+      if (candidate.parts) {
+        reused.push(...plan.reused);
+        transportChars -= reuseSize;
+      }
+    }
   }
 
-  const parentContext = selections[0]?.entry.parentContext || {};
   const groups = renderedGroups(candidates);
   const files = [];
   const briefParts = [];
@@ -372,7 +403,7 @@ export function expandResearchBatchEvidence(selections, {
     }
     let sourceStamped = true;
     const groupStamps = new Map();
-    for (const candidate of group.candidates) {
+    for (const candidate of group.parts) {
       const stampKey = `${candidate.sourceRef}\0${candidate.sourceHash}`;
       const current = groupStamps.get(stampKey) || { candidate, ranges: [] };
       current.ranges.push(candidate.visibleRange);
@@ -405,6 +436,7 @@ export function expandResearchBatchEvidence(selections, {
       for (const candidate of group.candidates) candidate.failure = RESEARCH_EXPANSION_REASONS.SOURCE_UNAVAILABLE;
       continue;
     }
+    recordResearchHunks(owner, group);
     briefParts.push(draft);
     files.push({ ...fileSummary(group), ref });
     for (const candidate of group.candidates) {
@@ -425,6 +457,7 @@ export function expandResearchBatchEvidence(selections, {
   }
 
   for (const candidate of candidates) {
+    if (candidate.reused) continue;
     if (!candidate.selected || candidate.failure) {
       for (const occurrence of candidate.occurrences) {
         markFailure(occurrence, candidate.failure || RESEARCH_EXPANSION_REASONS.BUDGET_EXHAUSTED);
@@ -437,15 +470,16 @@ export function expandResearchBatchEvidence(selections, {
     files,
     brief,
     usage_guidance: RESEARCH_EXPANSION_USAGE_GUIDANCE,
+    ...(reused.length ? { reused } : {}),
     ...(new Set(files.map((file) => file.path)).size < files.length
       ? { warning: "Separate briefs for the same path may disagree. Verify conflicts before relying on them." } : {}),
     expanded_chars: brief.length,
     expanded_hunks: files.reduce((sum, file) => sum + file.hunks.length, 0),
-    omitted: occurrences.filter((occurrence) => occurrence.evidence.expanded !== true).length,
+    omitted: occurrences.filter((occurrence) => occurrence.evidence.expanded !== true && !occurrence.evidence.reused).length,
   };
   const omittedReasons = {};
   for (const occurrence of occurrences) {
-    if (occurrence.evidence.expanded === true) continue;
+    if (occurrence.evidence.expanded === true || occurrence.evidence.reused) continue;
     const reason = String(occurrence.evidence.expansion_reason || RESEARCH_EXPANSION_REASONS.SOURCE_UNAVAILABLE);
     omittedReasons[reason] = (omittedReasons[reason] || 0) + 1;
   }
@@ -461,6 +495,7 @@ export function expandResearchBatchEvidence(selections, {
         hunks: result.expanded_hunks,
         chars: result.expanded_chars,
         refs_minted: files.length,
+        reused_ranges: reused.length,
         source_refs_stamped: stamped.size,
         omitted: result.omitted,
         omitted_reasons: omittedReasons,

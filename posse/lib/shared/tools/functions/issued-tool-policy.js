@@ -1,3 +1,4 @@
+import { FINAL_REVIEWER_TOOLS } from "../../../catalog/final-review.js";
 import { ARTIFICER_WRITE_TOOLS } from "../../../catalog/tools/artificer.js";
 import { deepFreezeJson } from "../../format/functions/freeze-json.js";
 import { ENVIRONMENT_SETUP_TOOLS } from "../../../catalog/tools/environment-setup.js";
@@ -770,6 +771,12 @@ export function bindAgentAttachmentToSignedContract(signedBootConfig = {}, attac
   }
   if (attachment.webResearchHandoff !== true) {
     toolAllowlist.tools = toolAllowlist.tools.filter((name) => name !== "web_research_handoff");
+  }
+  // Keep the signed handoff capability for the harness receipt. Only the
+  // review tool and targeted reads are callable by a report-and-wait child.
+  if (runtimeRole === "assessor" && toolAllowlist.tools.includes("final_review")) {
+    toolAllowlist.tools = toolAllowlist.tools.filter(name => FINAL_REVIEWER_TOOLS.includes(name));
+    toolAllowlist.atlas = [];
   }
   const signedToolPolicy = plainObject(signed.issuedToolPolicy);
   const signedFallbackReads = optionalNonNegativeInteger(signed.fallbackReads);

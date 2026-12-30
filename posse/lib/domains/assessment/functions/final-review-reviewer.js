@@ -34,7 +34,7 @@ import {
  *   jobId: number, workItemId: number, attemptId: number | null, cwd: string,
  *   providerName: string, parentAgentCallId: number, abortSignal?: AbortSignal | null,
  *   instructions: string, evidence: string, wallMs?: number,
- *   atlasConfig?: object | null, disableAtlas?: boolean, onAgentCallCreated?: (id: number) => void,
+ *   onAgentCallCreated?: (id: number) => void,
  * }} input
  */
 async function runFinalReviewerInContext({
@@ -50,8 +50,6 @@ async function runFinalReviewerInContext({
   instructions,
   evidence,
   wallMs = FINAL_REVIEW_REVIEWER_WALL_MS,
-  atlasConfig = null,
-  disableAtlas = false,
   onAgentCallCreated,
 }) {
   abortSignal?.throwIfAborted();
@@ -76,9 +74,8 @@ async function runFinalReviewerInContext({
       maxAttempts: 1,
       lastError: null,
       cwd,
-      atlasConfig,
-      disableAtlas,
-      disableAtlasReason: disableAtlas ? "Parent worktree ATLAS attachment unavailable" : null,
+      disableAtlas: true,
+      disableAtlasReason: "Final review uses the supplied snapshot, reads and targeted searches.",
     });
     // Handoff validates the parent call before issuing reviewer coordination.
     await handoff(packet, { providerName, reviewerChildIdentity: {
@@ -141,8 +138,8 @@ async function runFinalReviewerInContext({
       return packetOptions();
     },
     recyclingMode: "fresh",
-    atlasConfig,
-    disableAtlas,
+    atlasConfig: null,
+    disableAtlas: true,
     abortSignal: reviewerSignal,
     cwd,
     _onAgentCallCreated: (id) => { reviewerCallId = id; onAgentCallCreated?.(id); },

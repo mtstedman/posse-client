@@ -125,14 +125,17 @@ export function researchIndexResponse(batch) {
       ...(related.size ? { related: [...related].slice(0, SUB_AGENT_LIMITS.maxRelatedFindings) } : {}),
       ...(related.size > SUB_AGENT_LIMITS.maxRelatedFindings ? { related_count: related.size } : {}),
     })),
-    next_action: { tool: "dispatch_agent", op: GET_RESEARCH, guidance: "Pass needed numeric finding IDs in info, highest priority first. Titles alone are unverified." },
+    next_action: { tool: "dispatch_agent", op: GET_RESEARCH, guidance: "Use titles to outline tasks and dependencies. Pass only listed numeric IDs in info for the current task or decision. Group related IDs, highest priority first. Titles alone are unverified." },
   };
 }
 
 export function researchResult(entry, result) {
   if (!entry.researchClaims?.length || !entry.indexed) return result;
   const { profile, outcome, handoffs } = entry.packet;
-  return { ...result, packet: { profile, outcome, summary: handoffs.map(({ report }) => report.summary).join("\n") } };
+  // The index is the overview. Keep a gap or failure visible without making
+  // the planner retrieve a finding just to learn that a question is open.
+  const summary = outcome === "complete" ? "" : handoffs.map(({ report }) => report.summary).filter(Boolean).join("\n");
+  return { ...result, packet: { profile, outcome, ...(summary ? { summary } : {}) } };
 }
 
 export function selectedResearchFindings(registry, info, resolveEvidenceSource, expandChars) {
@@ -143,9 +146,14 @@ export function selectedResearchFindings(registry, info, resolveEvidenceSource, 
   // Defer whole findings and leave the stored originals untouched.
   let available = SUB_AGENT_LIMITS.transportResultTargetChars - expandChars - SUB_AGENT_LIMITS.researchEnvelopeChars;
   for (const id of new Set(info)) {
-    const { entry, text, detail } = registry.byId.get(id);
+    const record = registry.byId.get(id);
+    const { entry, text, detail } = record;
     const { prose, ...fields } = structuredClone(detail || {});
-    const finding = { id, request_id: entry.id, claim: text, ...(prose ? { summary: prose } : {}), ...fields };
+    // The first lookup delivers the explanation. A repeat can still bring
+    // back source that did not fit, without paying for the same prose twice.
+    const finding = record.delivered
+      ? { id, request_id: entry.id, previously_returned: true, ...fields }
+      : { id, request_id: entry.id, claim: text, ...(prose ? { summary: prose } : {}), ...fields };
     const chars = JSON.stringify(finding).length + (finding.evidence?.length || 0) * researchExpansionAnnotationChars();
     if (remaining.length || (chars > available && entries.length)) {
       remaining.push(id);
@@ -159,6 +167,14 @@ export function selectedResearchFindings(registry, info, resolveEvidenceSource, 
     resolveEvidenceSource, expandChars,
     transportChars: Math.max(0, available + expandChars),
   });
+  for (const finding of findings) {
+    registry.byId.get(finding.id).delivered = true;
+    // The reuse map already links prior ranges to finding IDs. Avoid also
+    // resending the child selectors for those ranges on repeat lookups.
+    if (finding.previously_returned && finding.evidence) {
+      finding.evidence = finding.evidence.filter(item => !item.reused);
+    }
+  }
   return {
     ok: true, op: GET_RESEARCH, findings,
     research_expansion: expansion,

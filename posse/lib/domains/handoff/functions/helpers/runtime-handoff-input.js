@@ -53,7 +53,7 @@ export function researchChildHandoffMismatch(args) {
   const profile = plain && args.profile != null ? String(args.profile).slice(0, 60) : "none";
   const keys = plain ? Object.keys(args).slice(0, 8).map((key) => key.slice(0, 24)).join(", ") : "";
   return `Research child must return a ${RESEARCH_CHILD_PROFILE} report: call agent_handoff with `
-    + `{"outcome":"${AGENT_HANDOFF_PROFILE_POLICY[RESEARCH_CHILD_PROFILE].outcomes.join("|")}","report":{"summary":"...","claims":[...]}} `
+    + `{"outcome":"${AGENT_HANDOFF_PROFILE_POLICY[RESEARCH_CHILD_PROFILE].outcomes.join("|")}","report":{"claims":[...]}} `
     + `(received profile ${profile}; top-level keys ${keys || "none"})`;
 }
 

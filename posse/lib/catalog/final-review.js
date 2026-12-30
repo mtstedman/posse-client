@@ -11,6 +11,7 @@
 // reach the no-progress limit (domains/assessment, final review).
 
 export const FINAL_REVIEW_TOOL_NAME = "final_review";
+export const FINAL_REVIEWER_TOOLS = Object.freeze([FINAL_REVIEW_TOOL_NAME, "read", "search"]);
 
 // Repository setting: "on" (default) issues the tool to dev/fix agents whose
 // remote policy supports it; "off" never issues it.
@@ -87,10 +88,14 @@ export const FINAL_REVIEW_CHECK_ATTRIBUTION_LABELS = Object.freeze({
 export const FINAL_REVIEW_PROVEN_TEST_STATUSES = Object.freeze(["failed"]);
 export const FINAL_REVIEW_SHARED_TEST_RUNNERS = Object.freeze(["repository_script"]);
 
+export const FINAL_REVIEW_SCOPE_FIELDS = Object.freeze([
+  "files_to_modify", "files_to_create", "files_to_delete", "create_roots",
+]);
+
 export const FINAL_REVIEW_CONTRACT_FIELDS = Object.freeze([
   "_requirement_contracts", "_own_requirement_digests", "_shared_plan_context", "task_spec", "instructions", "root_task_spec", "original_task_spec", "fix_instructions",
   "success_criteria", "root_success_criteria", "constraints", "test_command", "tests_to_run", "verification_contract",
-  "files_to_modify", "files_to_create", "files_to_delete", "create_roots",
+  ...FINAL_REVIEW_SCOPE_FIELDS,
 ]);
 
 // The reviewer gets the scoped diff inline up to this size, plus the full

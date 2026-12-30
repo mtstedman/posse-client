@@ -1784,17 +1784,18 @@ export const TOOL_AGENT_HANDOFF_CITATION = semanticRoleTool({
 export const TOOL_AGENT_HANDOFF_RESEARCH_CHILD = {
   type: "function",
   name: "agent_handoff",
-  description: "Return your investigation outcome and report to the planner. Use claim for a short title and summary for one or two sentences. Cite only the supporting path or ref and exact lines from your own reads. Omit code excerpts. The receipt ends generation.",
+  description: "Return independent findings in report.claims. Give each a short claim title, a brief explanation in its summary and exact supporting path:line-line or ref from your own reads. Omit code excerpts and overall recaps. The receipt ends generation.",
   parameters: {
     type: "object",
     properties: {
       outcome: { type: "string", enum: agentHandoffProfileOutcomes(AGENT_HANDOFF_PROFILES.RESEARCH_INVESTIGATION) },
-      report: exactReport({}, ["summary"], {
+      report: exactReport({}, ["claims"], {
         summaryMaxLength: 2000,
+        summaryDescription: "Omit for complete answers. For partial or failed answers, state only the gap or blocker.",
         claims: {
           type: "array",
           maxItems: 12,
-          description: "A non-failed report needs at least one evidence-backed claim.",
+          description: "Include at least one evidence-backed finding, or [] for a failed report.",
           items: {
             type: "object",
             properties: {
@@ -2892,7 +2893,7 @@ export const TOOL_FINAL_REVIEW = {
 
 export const TOOL_FINAL_REVIEW_ASSESSOR = {
   ...TOOL_FINAL_REVIEW,
-  description: "Report your review verdict and all findings, most severe first. An accepted pass saves completion and ends both agent sessions immediately, with no further tool turns. Findings wait for a developer revision or status done. Review a revision and report again; for done without an accepted pass, submit your terminal handoff. Call without arguments only to continue waiting after an already delivered report.",
+  description: "Report your review verdict and all findings, most severe first. An accepted pass saves completion and ends both agent sessions immediately, with no further tool turns. Findings wait for a developer revision or status done. Review a revision and report again. On done, stop immediately. The harness saves the report. Call without arguments only to continue waiting after an already delivered report.",
   parameters: {
     type: "object",
     properties: {

@@ -34,7 +34,7 @@ export const RESEARCH_EXPANSION_REASONS = Object.freeze({
   PATH_UNRESOLVED: "path_unresolved",
   LINE_RANGE_UNRESOLVED: "line_range_unresolved",
 });
-export const RESEARCH_EXPANSION_USAGE_GUIDANCE = "Any returned brief is already visible. Cite files[].ref only for shown lines. child_selector and source_ref identify researcher evidence only. For budget omissions request fewer IDs. Verify missing lines before citing them.";
+export const RESEARCH_EXPANSION_USAGE_GUIDANCE = "Returned text is already visible. Cite files[].ref for new lines and reused[].evidence_refs for previously shown lines. child_selector and source_ref belong to researchers. Repeat an ID only for needed budget omissions. Its original claim stays in the earlier response.";
 export const SUB_AGENT_EVIDENCE_OUTCOMES = Object.freeze({
   DELIVERED: "evidence_delivered",
   COVERED: "covered",

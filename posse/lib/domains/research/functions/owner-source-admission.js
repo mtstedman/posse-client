@@ -472,30 +472,52 @@ export function searchResultCoverageHunks(text) {
   return hunks.map(({ lines, ...hunk }) => ({ ...hunk, content: lines.join("\n") }));
 }
 
-/**
- * Contiguous source runs from plain ripgrep or grep output, where a match row
- * is `path:line:text`. Rows without a line number (a search run without -n)
- * record nothing. Evidence-only, like every search.
- *
- * @param {string} text
- * @returns {Array<{repo_rel_path: string, startLine: number, endLine: number, content: string}>}
- */
-export function ripgrepRowCoverageHunks(text) {
+// Parse only displayed match and context rows. A single-file search omits
+// the path, so recover it from the issued command. Never carry that path
+// across an omitted batch header. SourceCoverageOwner checks the actual bytes.
+export function ripgrepRowCoverageHunks(text, calls = []) {
   if (typeof text !== "string" || !text) return [];
+  const singlePath = call => call?.paths?.length === 1 ? call.path : null;
+  const batched = calls.length > 1;
+  const headers = new Map();
+  for (const call of calls) {
+    const header = `$ ${call.command.trim()}`;
+    // A compound command can emit pathless rows from different files.
+    headers.set(header, headers.has(header) ? null : singlePath(call));
+  }
+  let file = batched ? null : singlePath(calls[0]);
   const hunks = [];
   let current = null;
-  for (const row of text.split("\n")) {
-    const match = /^([^:\s][^:]*):(\d+):([\s\S]*)$/u.exec(row);
-    if (!match) { current = null; continue; }
-    const repoRelPath = match[1].replace(/^\.\//u, "");
-    const line = Number(match[2]);
+  // A bounded tool result contains a generated digest, then the visible
+  // head and tail. Discard the two potentially clipped edge rows.
+  let body = text;
+  if (text.startsWith("[bounded_result ")) {
+    const marker = "\n[/overflow_digest]\n\n";
+    const offset = text.indexOf(marker);
+    if (offset < 0) return [];
+    body = text.slice(offset + marker.length)
+      .replace(/^[^\n]*\n\n\[\.\.\. \d+ chars omitted from bounded view \.\.\.\](?:\n\n[^\n]*)?/mu, "\n[omitted]\n");
+  }
+  for (const row of body.split("\n")) {
+    if (batched && (row.startsWith("$ ") || row === "[omitted]")) {
+      file = headers.get(row) ?? null;
+      current = null;
+      continue;
+    }
+    const bare = file && /^(\d+)[:-](.*)$/u.exec(row);
+    const named = bare ? null : /^([^:\s][^:]*):(\d+):(.*)$/u.exec(row)
+      || /^([^:\s][^:]*?)-(\d+)-(.*)$/u.exec(row);
+    if (!bare && !named) { current = null; continue; }
+    const repoRelPath = (bare ? file : named[1]).replace(/^\.\//u, "");
+    const line = Number(bare ? bare[1] : named[2]);
+    const content = bare ? bare[2] : named[3];
     if (!Number.isSafeInteger(line) || line < 1) { current = null; continue; }
     if (current && current.repo_rel_path === repoRelPath && current.endLine + 1 === line) {
       current.endLine = line;
-      current.lines.push(match[3]);
+      current.lines.push(content);
       continue;
     }
-    current = { repo_rel_path: repoRelPath, startLine: line, endLine: line, lines: [match[3]] };
+    current = { repo_rel_path: repoRelPath, startLine: line, endLine: line, lines: [content] };
     hunks.push(current);
   }
   return hunks.map(({ lines, ...hunk }) => ({ ...hunk, content: lines.join("\n") }));

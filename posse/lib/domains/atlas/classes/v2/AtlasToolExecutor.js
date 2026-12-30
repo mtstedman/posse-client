@@ -1335,8 +1335,8 @@ export class AtlasToolExecutor {
     while (entry?.draining) await entry.draining;
   }
 
-  // Final review must also see an already released batch or a prior error,
-  // even if there is no longer a deferred entry for this session.
+  // The owner starts this in the background at review time. Developer
+  // source reads still join pending work and reconcile failed refreshes.
   async refreshBeforeReview(scope) {
     const key = readContextKeyFor(scope);
     await this.#releaseDeferredRefresh(key);

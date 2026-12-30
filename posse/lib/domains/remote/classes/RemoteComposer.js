@@ -178,7 +178,8 @@ export class RemoteComposer {
     // from the local packet, never the remote response — a compromised remote
     // could otherwise point cwd at an arbitrary directory and have its files
     // inlined into the provider prompt.
-    const enrichment = this.enableLocalEnrichment
+    const reviewing = packet.recipient === "assessor" && packet.agent_coordination?.final_review_v1 === true;
+    const enrichment = this.enableLocalEnrichment && !reviewing
       ? this.renderEnrichment(response?.handoff, {
         cwd: packet?.cwd || process.cwd(),
       })
@@ -199,7 +200,7 @@ export class RemoteComposer {
     const evidenceBudget = Number.isFinite(promptCap) && promptCap > 0
       ? Math.max(0, Math.min(32000, promptCap - basePrompt.length - 2))
       : undefined;
-    const localDevBriefEvidence = renderAutoExpandedDevBriefEvidence(packet?.hash_ref_packet, {
+    const localDevBriefEvidence = renderAutoExpandedDevBriefEvidence(reviewing ? null : packet?.hash_ref_packet, {
       maxChars: evidenceBudget,
     });
     packet.dev_brief_evidence_dropped = localDevBriefEvidence.dropped;

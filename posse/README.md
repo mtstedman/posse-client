@@ -1001,15 +1001,19 @@ across the entire planner call, including follow-up batches. Explicit account
 settings continue to override the default. The shared child runtime admits up
 to 8 active children and queues batches when capacity is occupied.
 
-A code researcher submits a short title in each `claim`, one or two sentences
-in its `summary`, and exact paths or refs with supporting line ranges. The
-researcher exits after handoff. Dispatch returns the status and summary of
-each report and a `findings` index with numeric IDs. The index marks uncited
+A code researcher submits a short title in each `claim`, a self-contained
+explanation in its `summary`, and exact paths or refs with supporting line
+ranges. Numbered search hits and context lines can support a citation
+without suppressing later reads. The researcher exits after handoff.
+Dispatch returns the status and a `findings` index with numeric IDs. Only
+partial or failed reports need a report-level summary for gaps. The index marks uncited
 leads as unverified and links findings whose cited source lines overlap.
 A link alone does not establish agreement. Web findings, reports, and
 nominated source snapshots retain their durable refs.
 
-The planner selects findings in priority order with
+The planner uses the index to outline tasks and their dependencies, then
+retrieves the findings needed for each decision as it works through the
+plan. Group related IDs in priority order with
 `dispatch_agent({ op: "get_research", info: [1, 3] })`. IDs are sequential
 within the job. SQLite associates them with internal batches and committed
 child handoffs. Only the active planner can retrieve its own findings, even
@@ -1021,7 +1025,12 @@ fails or there is no planner job, dispatch returns inline reports with a
 warning and expands citations within the configured excerpt budget.
 
 The result includes selected findings and a source brief that merges matching
-overlaps. Cite the brief refs for the lines shown. The setting
+overlaps. Cite the brief refs for the lines shown. Verified lines enter the
+same per-agent coverage record as regular source reads. On a later lookup,
+`research_expansion.reused` gives the previously delivered line ranges and
+their evidence refs. A finding marked `previously_returned` keeps its original
+explanation in the earlier response. Request it again when needed to recover
+source omitted for space. The setting
 `planner_research_expand_chars` limits excerpts per retrieval (8,000 characters
 by default, zero disables excerpts). Check omission reasons and fitted ranges.
 Request fewer findings for budget omissions or use `remaining_info` for findings
@@ -2524,6 +2533,13 @@ and lock or I/O failures remain errors without automatic quarantine.
 Mutating jobs run in per-work-item git worktrees. Successful dev/fix/promote
 jobs are committed on the work-item branch. Failed or interrupted work is
 snapshotted before cleanup when possible.
+
+Final reviewers start from the task contract, scoped diff and check results.
+They can use `read` and `search` to verify specific gaps and `final_review`
+to report. Developer indexing continues in the background. The developer's
+next ATLAS source read waits for pending refreshes. Review does not wait for
+them. When a reviewer is released after reporting findings, the harness saves
+the verdict against the reviewed snapshot and closes the reviewer directly.
 
 A saved final-review pass stops the developer and reviewer calls. Once the
 reviewed bytes are committed, the job completes directly from that review,

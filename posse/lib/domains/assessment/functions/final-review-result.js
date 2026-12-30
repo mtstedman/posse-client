@@ -2,6 +2,7 @@
 // reads that record. The record is the only state the gate trusts: it is read
 // by the owner and by the MCP child process alike.
 
+import { getAgentHandoffRecord } from "../../handoff/functions/agent-handoff-records.js";
 import { getDb } from "../../../shared/storage/functions/index.js";
 import { getToolMetadataRegistry } from "../../../shared/tools/functions/tool-suites.js";
 import { getToolCatalogEntry } from "../../integrations/functions/deterministic-mcp/tool-descriptors.js";
@@ -171,6 +172,10 @@ function finalReviewTerminalForCall(agentCallId, includeBlocked) {
   const call = getAgentCallById(agentCallId);
   if (!call) return false;
   const reviewer = call.child_kind === AGENT_CALL_CHILD_KINDS.FINAL_REVIEW;
+  if (reviewer && includeBlocked) {
+    const receipt = getAgentHandoffRecord(call.id);
+    if (receipt?.packet?.outcome === "fail" && ["staged", "committed"].includes(receipt.status)) return true;
+  }
   const parentId = reviewer ? call.parent_agent_call_id : call.id;
   return finalReviewResultsForAttempt({ jobId: call.job_id, attemptId: call.attempt_id })
     .some((result) => result.agent_call_id === parentId

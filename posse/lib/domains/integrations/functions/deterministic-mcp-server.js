@@ -1319,6 +1319,9 @@ const COMMAND_TOOL_ISSUED = Symbol("commandToolIssued");
 // the tool list this process derived itself, the one place Atlas withdraws
 // file reading and content search and leaves `read` to list with.
 function commandToolKindsForRole({ localSurface }) {
+  if (roleName === "assessor" && bootConfig?.toolAllowlist?.tools?.includes("final_review")) {
+    return { read: true, list: false, search: true };
+  }
   return commandToolKinds({
     role: roleName,
     atlasAvailable,
@@ -2438,6 +2441,8 @@ async function executeSubAgentNextInputTool(args = {}) {
 async function executeDispatchAgentTool(args = {}) {
   const result = await executeDispatchAgent(args, {
     context: {
+      cwd: workspaceCwd,
+      repositoryIdentity: bootConfig.atlas?.repoId || bootConfig.atlas?.repoPath || workspaceCwd,
       workItemId: mcpWorkItemId,
       jobId: mcpJobId,
       attemptId: mcpAttemptId,
