@@ -1,4 +1,5 @@
 import { parseJobPayload } from "../../queue/functions/payload.js";
+import { orderReadyAtlasWarms } from "../../queue/functions/atlas-warm-order.js";
 import { firstLine } from "../functions/run-session.js";
 
 const ATLAS_WRAPUP_DRAIN_BUDGET_MS = 10 * 60 * 1000;
@@ -132,7 +133,7 @@ export class RunCloseoutController {
         }
         const now = Date.now();
         const readyAtMs = (j) => (j.ready_at ? new Date(j.ready_at).getTime() : 0);
-        const job = pending.find((j) => readyAtMs(j) <= now);
+        const [job] = orderReadyAtlasWarms(pending.filter((j) => readyAtMs(j) <= now));
         if (!job) {
           const earliest = Math.min(...pending.map(readyAtMs));
           if (earliest - now > ATLAS_WRAPUP_DRAIN_MAX_READY_WAIT_MS) break;

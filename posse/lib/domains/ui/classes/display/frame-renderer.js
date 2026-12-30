@@ -1,4 +1,5 @@
 import { C } from "../../../../shared/format/functions/colors.js";
+import { questionFrame } from "../../functions/display/question-modal.js";
 import { fit } from "../../functions/display/helpers/formatters.js";
 
 // The middle panes never shrink below this; the input area gets the rest.
@@ -25,6 +26,9 @@ export class DisplayFrameRenderer {
       return;
     }
 
+    if (!this._blockingOverlay && this._inputMode === "question" && this._activeQ) {
+      return writeFrame.call(this, questionFrame(this), "", "");
+    }
     this._syncSessionRightMode?.();
 
     // ── Panel sizing ──
@@ -52,15 +56,12 @@ export class DisplayFrameRenderer {
     const overhead = chromeRows + inputLines.length;
     const middleRows = Math.max(this.rows - overhead, MIN_MIDDLE_ROWS);
 
-    // An open verdict-gate diff takes the whole middle, like Agent View, while
-    // the prompt it belongs to stays in the input area below.
-    const gateDiff = this._buildGateReviewDiffPane(fullW, middleRows);
-    const fullWidthMiddle = this._rightMode === "monitor" || !!gateDiff;
+    const fullWidthMiddle = this._rightMode === "monitor";
     let middleFull = null;
     let left = [];
     let right = [];
     if (fullWidthMiddle) {
-      middleFull = gateDiff || this._buildMonitor(fullW, middleRows);
+      middleFull = this._buildMonitor(fullW, middleRows);
       if (middleFull.length > middleRows) middleFull.length = middleRows;
       while (middleFull.length < middleRows) middleFull.push("");
     } else {
@@ -139,43 +140,47 @@ export class DisplayFrameRenderer {
     // when just the wrap-up heartbeat ticks. Repainting the whole base frame
     // every second was the visible flicker source.
     const overlayPart = this._blockingOverlay ? this._applyBlockingOverlay("") : "";
-    const full = baseFrame + inputBuf + overlayPart;
+    writeFrame.call(this, baseFrame, inputBuf, overlayPart);
+  }
+}
 
-    if (full === this._lastFrame) return;
+function writeFrame(baseFrame, inputBuf, overlayPart) {
+  const full = baseFrame + inputBuf + overlayPart;
 
-    const overlayActive = !!this._blockingOverlay;
-    const haveLast = this._lastFrame !== "";
-    const baseSame = overlayActive && haveLast && this._lastFrameBase === baseFrame;
-    const inputSame = baseSame && this._lastFrameInput === inputBuf;
-    let payload;
-    if (inputSame) {
-      payload = overlayPart;
-    } else if (baseSame) {
-      payload = inputBuf + overlayPart;
-    } else {
-      payload = full;
-    }
-    // Wrap the frame write in DEC 2026 synchronized-output markers (BSU/ESU) so
-    // terminals that support it (Windows Terminal, modern xterm/kitty) buffer the
-    // whole repaint and present it atomically instead of tearing mid-frame. When
-    // busy we rewrite the entire frame on every change — token counters and the
-    // provider gauges (the [S]/[W] rows) tick constantly — and an un-synchronized
-    // full repaint at render cadence is what makes those rows flicker. Terminals
-    // that don't implement 2026 ignore the unknown private mode harmlessly.
-    const ok = process.stdout.write(`\x1b[?2026h${payload}\x1b[?2026l`);
-    if (!ok) {
-      this._stdoutBackedUp = true;
-      process.stdout.once("drain", () => {
-        this._stdoutBackedUp = false;
-        this._lastFrame = "";
-        this._lastFrameBase = "";
-        this._lastFrameInput = "";
-        this.requestRender({ force: true });
-      });
-    } else {
-      this._lastFrame = full;
-      this._lastFrameBase = baseFrame;
-      this._lastFrameInput = inputBuf;
-    }
+  if (full === this._lastFrame) return;
+
+  const overlayActive = !!this._blockingOverlay;
+  const haveLast = this._lastFrame !== "";
+  const baseSame = overlayActive && haveLast && this._lastFrameBase === baseFrame;
+  const inputSame = baseSame && this._lastFrameInput === inputBuf;
+  let payload;
+  if (inputSame) {
+    payload = overlayPart;
+  } else if (baseSame) {
+    payload = inputBuf + overlayPart;
+  } else {
+    payload = full;
+  }
+  // Wrap the frame write in DEC 2026 synchronized-output markers (BSU/ESU) so
+  // terminals that support it (Windows Terminal, modern xterm/kitty) buffer the
+  // whole repaint and present it atomically instead of tearing mid-frame. When
+  // busy we rewrite the entire frame on every change — token counters and the
+  // provider gauges (the [S]/[W] rows) tick constantly — and an un-synchronized
+  // full repaint at render cadence is what makes those rows flicker. Terminals
+  // that don't implement 2026 ignore the unknown private mode harmlessly.
+  const ok = process.stdout.write(`\x1b[?2026h${payload}\x1b[?2026l`);
+  if (!ok) {
+    this._stdoutBackedUp = true;
+    process.stdout.once("drain", () => {
+      this._stdoutBackedUp = false;
+      this._lastFrame = "";
+      this._lastFrameBase = "";
+      this._lastFrameInput = "";
+      this.requestRender({ force: true });
+    });
+  } else {
+    this._lastFrame = full;
+    this._lastFrameBase = baseFrame;
+    this._lastFrameInput = inputBuf;
   }
 }

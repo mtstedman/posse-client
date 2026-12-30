@@ -1397,6 +1397,20 @@ Important defaults:
 Older slugged worktree directories are detected and migrated to the canonical
 `wi-{id}` path when possible.
 
+### Answering questions in the terminal
+
+Agent View shows a pending question above the agent list. Press `q` to open
+the queue or `a` to answer the selected agent. The question opens over the
+current view. Use `PgUp` and `PgDn` to read the question and its context.
+Use `Tab` or `Shift+Tab` to switch between prompts and keep your draft.
+
+For a list of options, use `↑` and `↓` to inspect a choice, then `Enter` to
+send it. Number keys `1` through `9` act immediately. A choice marked
+“with input” opens a note field first. Press `Esc` to leave the note field
+or defer a list of options. For free-text questions, check the displayed
+`Esc` action before using it, as it can skip the question or delegate the
+decision. When a review diff is available, press `d` to open or close it.
+
 ### Incremental run monitoring for agents
 
 From this package directory, check the latest scheduler run in a target project:

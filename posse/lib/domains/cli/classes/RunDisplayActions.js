@@ -1,4 +1,5 @@
 import { findOpenPushOfferJob } from "../../queue/functions/push-offer.js";
+import { gateChoiceRecords } from "../../queue/functions/interaction-contract.js";
 import { getAgentCallById } from "../../queue/functions/agent-calls.js";
 import { createHash } from "node:crypto";
 
@@ -91,11 +92,11 @@ function firstPromptAnswer(answers = []) {
 }
 
 function planApprovalContext(workItem, payload = {}) {
-  const lines = [`Task: ${String(workItem?.title || "Plan awaiting approval").slice(0, 500)}`];
+  const lines = [`Task: ${String(workItem?.title || "Plan awaiting approval")}`];
   const summary = payload.summary;
   if (summary != null) {
     const text = typeof summary === "string" ? summary : JSON.stringify(summary);
-    if (text) lines.push(`Summary: ${text.slice(0, 1400)}`);
+    if (text) lines.push(`Summary: ${text}`);
   }
   const gatedCount = Array.isArray(payload.gated_job_ids) ? payload.gated_job_ids.length : 0;
   if (gatedCount > 0) lines.push(`Status: ${gatedCount} downstream job(s) blocked pending this decision.`);
@@ -104,8 +105,8 @@ function planApprovalContext(workItem, payload = {}) {
 
 function humanGateContext(workItem, gate, payload = {}) {
   if (payload.subtype === "plan_approval") return planApprovalContext(workItem, payload);
-  const lines = [`Task: ${String(workItem?.title || gate?.title || "Human input requested").slice(0, 500)}`];
-  if (payload.context) lines.push(String(payload.context).slice(0, 1400));
+  const lines = [`Task: ${String(workItem?.title || gate?.title || "Human input requested")}`];
+  if (payload.context) lines.push(Array.isArray(payload.context) ? payload.context.join("\n") : String(payload.context));
   if (payload.subtype === "push_offer") {
     const remote = String(payload.remote || "origin");
     const branch = String(payload.push_branch || payload.target_branch || "current branch");
@@ -508,6 +509,7 @@ export class RunDisplayActions {
       const payload = parseJobPayload(gate);
       const workItem = this.getWorkItem?.(gate.work_item_id);
       const choices = humanGateChoices(payload);
+      const choiceDetails = choices.length ? gateChoiceRecords(tryHumanGateNameForPayload(payload), payload) : [];
       // A replan can carry the operator's account of what went wrong.
       const inputChoices = choices.filter((choice) => choice === "replan"
         && humanGateActionAcceptsFeedback(tryHumanGateNameForPayload(payload), choice));
@@ -527,7 +529,7 @@ export class RunDisplayActions {
         Number.parseInt(String(payload._human_prompt_resurface_count || 0), 10) || 0,
       );
       const promptContentHash = createHash("sha256")
-        .update(JSON.stringify({ questions, choices, context }))
+        .update(JSON.stringify({ questions, choices, choiceDetails, context }))
         .digest("hex")
         .slice(0, 16);
       const promptSignature = `${generation}:${resurfaceCount}:${promptContentHash}`;
@@ -582,6 +584,7 @@ export class RunDisplayActions {
           gate.work_item_id,
           {
             choices,
+            choiceDetails,
             inputChoices,
             promptIdentity: {
               work_item_id: gate.work_item_id ?? null,

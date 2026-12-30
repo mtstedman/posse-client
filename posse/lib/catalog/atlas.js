@@ -80,6 +80,9 @@ export const VALID_ATLAS_SCIP_RESTAGE_POLICIES = readonlySet(ATLAS_SCIP_RESTAGE_
 export const ATLAS_SCIP_MAX_AGE_HOURS_DEFAULT = 24;
 // Warm purposes that publish a main-branch generation.
 export const ATLAS_MAIN_GENERATION_PURPOSES = Object.freeze(["main-incremental", "main-full", "main-merge"]);
+// Replay before parsing the merge diff. Fresh SCIP can then join the
+// already queued incremental pass instead of scheduling a second intake.
+export const ATLAS_POST_MERGE_ORDER = Object.freeze(["main-merge", "scip-restage", "main-incremental"]);
 // Warm purposes that stage and ingest repository SCIP. WI warms are hot-view
 // materialization only; repo-level SCIP belongs to main-branch warms.
 export const ATLAS_SCIP_WARM_PURPOSES = ATLAS_MAIN_GENERATION_PURPOSES;

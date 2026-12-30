@@ -105,24 +105,30 @@ function handleGateReviewDiffKeypress(display, str, key, fixedChoices) {
   return true;
 }
 
-// [PgUp/PgDn] pages a question the input area had to clip (the renderer
-// records the clip in _questionClip). The first PgDn continues right after
-// the beginning the clipped view shows (its first half); the first PgUp starts
-// at the top. Returns true when it used the key.
+// The last painted page supplies its actual offset, even after a resize or
+// a short final page. Keep navigation bound to that exact prompt.
 function handleQuestionPageKeypress(display, key) {
   const name = keyName(key);
-  if (name !== "pageup" && name !== "pagedown") return false;
   const q = display._activeQ;
   const clip = display._questionClip;
   if (!q || !clip || clip.questionId !== q.id || clip.idx !== q.currentIdx) return false;
-  const pageState = display._questionPage;
-  const page = pageState && pageState.questionId === q.id && pageState.idx === q.currentIdx ? pageState : null;
-  const step = Math.max(1, clip.pageSize);
-  const offset = page
-    ? page.offset + (name === "pagedown" ? step : -step)
-    : (name === "pagedown" ? Math.ceil(step / 2) : 0);
-  display._questionPage = { questionId: q.id, idx: q.currentIdx, offset: Math.max(0, offset) };
+  const delta = name === "pageup" ? -clip.pageSize : name === "pagedown" ? clip.pageSize
+    : !q.choices?.length && name === "up" ? -1 : !q.choices?.length && name === "down" ? 1 : 0;
+  if (!delta) return false;
+  const page = display._questionPage;
+  const offset = page && page.questionId === q.id && page.idx === q.currentIdx ? page.offset : clip.offset;
+  display._questionPage = { questionId: q.id, idx: q.currentIdx, offset: Math.max(0, Math.min(clip.last, offset + delta)) };
   return true;
+}
+
+function focusQuestion(display, q) {
+  if (display._activeQ && display._activeQ !== q) display._activeQ.draft = display._inputBuf;
+  display._inputMode = "question";
+  display._activeQ = q;
+  display._inputBuf = q.draft || "";
+  display._gateReviewDiffView = null;
+  display._questionClip = null;
+  display._questionPage = null;
 }
 
 // ─── Display ────────────────────────────────────────────────────────────────
@@ -141,32 +147,13 @@ export class DisplayInputController {
       this._activeQ = null;
       return;
     }
-    this._inputMode = "question";
-    this._activeQ = this._questionQueue[0];
-    this._inputBuf = "";
+    focusQuestion(this, this._questionQueue[0]);
   }
 
-  _startAnsweringAt(flatIdx) {
-    let cursor = 0;
-    for (const qSet of this._questionQueue) {
-      const remaining = qSet.questions.length - qSet.currentIdx;
-      if (flatIdx < cursor + remaining) {
-        const targetIdx = qSet.currentIdx + (flatIdx - cursor);
-        while (qSet.currentIdx < targetIdx) {
-          qSet.answers.push({
-            question: qSet.questions[qSet.currentIdx],
-            answer: qSet.escapeAnswer || "(skipped)",
-          });
-          qSet.currentIdx++;
-        }
-        this._inputMode = "question";
-        this._activeQ = qSet;
-        this._inputBuf = "";
-        return;
-      }
-      cursor += remaining;
-    }
-    this._startAnswering();
+  _startAnsweringAt(index) {
+    // Selecting a prompt must never silently skip its earlier questions.
+    const q = this._questionQueue[index];
+    if (q) focusQuestion(this, q);
   }
 
   _startAnsweringForJob(jobId) {
@@ -183,10 +170,11 @@ export class DisplayInputController {
     // both cases the callback can accept the explicit action before a question
     // entry exists in memory. Consume the hotkey now; askQuestions will focus
     // or queue the prompt when it arrives.
-    if (!qSet) return requested;
-    this._inputMode = "question";
-    this._activeQ = qSet;
-    this._inputBuf = "";
+    if (!qSet) {
+      if (requested) this._requestedQuestionJobId = targetJobId;
+      return requested;
+    }
+    focusQuestion(this, qSet);
     return true;
   }
 
@@ -248,6 +236,7 @@ export class DisplayInputController {
   _removeQuestionSet(q) {
     const idx = this._questionQueue.indexOf(q);
     if (idx !== -1) this._questionQueue.splice(idx, 1);
+    this._monitorAgentsCache = null;
   }
 
   _submitAnswer(selectedAction = null) {
@@ -265,6 +254,9 @@ export class DisplayInputController {
 
     this._inputBuf = "";
     q.currentIdx++;
+    q.choiceIndex = null;
+    q.draft = "";
+    this._gateReviewDiffView = null;
 
     if (q.currentIdx >= q.questions.length) {
       const answers = q.answers;
@@ -289,6 +281,8 @@ export class DisplayInputController {
     // goes with the choice: "replan with input" says what the replan is for.
     const inputChoice = (this._activeQ.inputChoices || [])[choiceIndex - choices.length];
     if (typeof inputChoice === "string" && inputChoice.trim()) {
+      this._gateReviewDiffView = null;
+      this._activeQ.choiceIndex = choiceIndex;
       this._activeQ.choiceInput = inputChoice.trim();
       this._inputBuf = "";
       return true;
@@ -328,6 +322,7 @@ export class DisplayInputController {
       });
       q.currentIdx++;
     }
+    q.draft = "";
     this._inputBuf = "";
 
     if (q.currentIdx >= q.questions.length) {
@@ -570,7 +565,17 @@ export class DisplayInputController {
     // ── Normal mode ──
     if (this._inputMode === "question") {
       const fixedChoices = Array.isArray(this._activeQ?.choices) ? this._activeQ.choices : [];
+      if (keyName(key) === "tab" && this._questionQueue.length > 1) {
+        const count = this._questionQueue.length;
+        this._startAnsweringAt((this._questionQueue.indexOf(this._activeQ) + (key.shift ? -1 : 1) + count) % count);
+        this.requestRender({ force: true });
+        return;
+      }
       if (this._activeQ?.choiceInput) {
+        if (handleQuestionPageKeypress(this, key)) {
+          this.requestRender({ force: true });
+          return;
+        }
         this._handleBufferedInputKeypress(str, key, {
           onReturn: () => this._submitChoiceInput(),
           onEscape: () => this._cancelChoiceInput(),
@@ -595,10 +600,20 @@ export class DisplayInputController {
         return;
       }
       if (fixedChoices.length > 0) {
-        // Closed-choice gates are deliberately not text fields. Ignoring
-        // free-form/Enter/Escape here prevents an unsupported answer from
-        // being submitted and immediately re-surfaced as a no-op loop.
-        this._inputBuf = "";
+        const q = this._activeQ;
+        const count = fixedChoices.length + (q.inputChoices?.length || 0);
+        const name = keyName(key);
+        // No implicit default: Enter alone cannot approve or discard work.
+        if (isEscapeKey(str, key)) {
+          q.choiceIndex = null;
+          this._activeQ = null;
+          this._inputMode = false;
+        } else if (name === "up" || name === "down") {
+          const delta = name === "down" ? 1 : -1;
+          q.choiceIndex = ((q.choiceIndex ?? (delta > 0 ? -1 : 0)) + delta + count) % count;
+        } else if (isEnterKey(str, key) && q.choiceIndex != null && !this._gateReviewDiffView) {
+          this._submitChoice(q.choiceIndex);
+        }
         this.requestRender({ force: true });
         return;
       }
@@ -734,7 +749,10 @@ export class DisplayInputController {
         }
         this.requestRender({ force: true });
       } else if (matchesHotkey(str, key, "q") && this._rightMode === "monitor") {
-        this._rightMode = "log";
+        const waiting = this._questionQueue.length ? null : this._getMonitorAgents().find(agent => agent.state === "ask");
+        if (this._questionQueue.length) this._startAnswering();
+        else if (waiting) this._startAnsweringForJob(waiting.jobId);
+        else this._rightMode = "log";
         this.requestRender({ force: true });
       } else if (this._rightMode === "monitor" && digit != null) {
         this._setMonitorSelectionByIndex(digit - 1);

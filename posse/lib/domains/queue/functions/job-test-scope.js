@@ -1,6 +1,6 @@
 import { TERMINAL_JOB_STATUSES, DEV_ROLE_JOB_TYPES } from "../../../catalog/job.js";
 import { UNIT_TEST_SCOPE_REFUSALS } from "../../../catalog/unit-test-runner.js";
-import { gitExec } from "../../git/functions/utils.js";
+import { gitExecAsync } from "../../git/functions/utils.js";
 import fs from "node:fs";
 import path from "node:path";
 import { normPath } from "../../../shared/scope/functions/path.js";
@@ -78,18 +78,41 @@ export function hasUnfinishedSiblingDevJobs(job, payload = {}) {
     });
 }
 
-// Verify the actual content even when assume-unchanged or skip-worktree
-// hides edits from status. Resolve both objects relative to the project cwd.
-function isCleanTest(cwd, file) {
+function testFileIdentity(target) {
+  if (fs.realpathSync(target) !== target) return null;
+  const stat = fs.statSync(target, { bigint: true });
+  return stat.isFile() ? [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":") : null;
+}
+
+// Await the native Git gate and route authorization. A sync probe can fail
+// before Git runs, which tells us nothing about the file. Return null when
+// verification itself is unavailable and never authorize on that result.
+async function isCleanTest(cwd, file, signal) {
   if (!cwd || !file || path.isAbsolute(file) || file === ".." || file.startsWith("../")) return false;
+  let target, before;
   try {
-    const target = path.resolve(fs.realpathSync(cwd), file);
-    if (fs.realpathSync(target) !== target || !fs.statSync(target).isFile()) return false;
-    const options = { timeoutMs: 5000 };
-    const [head, staged] = String(gitExec(["rev-parse", "HEAD:./" + file, ":./" + file], cwd, options)).trim().split(/\r?\n/);
-    if (!head || head !== staged) return false;
-    return String(gitExec(["hash-object", "--path=" + file, "--", file], cwd, options)).trim() === head;
+    target = path.resolve(fs.realpathSync(cwd), file);
+    before = testFileIdentity(target);
+    if (!before) return false;
   } catch { return false; }
+  try {
+    const options = { timeoutMs: 5000, signal };
+    // --revs-only omits missing objects without turning an untracked
+    // file into a Git error. Both HEAD and the index must resolve.
+    const objects = await gitExecAsync(["rev-parse", "--revs-only", "HEAD:./" + file, ":./" + file], cwd, options);
+    const [head, staged, extra] = objects.trim().split(/\r?\n/);
+    if (!head || !staged) return false;
+    const oid = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
+    if (!oid.test(head) || !oid.test(staged) || extra !== undefined) return null;
+    if (head !== staged) return false;
+    // Hash the content even for assume-unchanged and skip-worktree files.
+    const actual = await gitExecAsync(["hash-object", "--path=" + file, "--", file], cwd, options);
+    if (!oid.test(actual)) return null;
+    return actual === head && testFileIdentity(target) === before;
+  } catch {
+    signal?.throwIfAborted();
+    return null;
+  }
 }
 
 // Whether the job itself may write the file: its listed files, which include
@@ -103,18 +126,28 @@ function inOwnScope(payload, file) {
 // its own selection or writable scope, committed or not. Refused: a test an unfinished sibling
 // job owns, and a test outside the job's own scope that has uncommitted edits
 // in the shared worktree, since another job may be halfway through writing it.
-export function jobTestPermission(jobId, requestedPath, { cwd = null } = {}) {
+export async function jobTestPermission(jobId, requestedPath, { cwd = null, signal } = {}) {
   if (!jobId) return null;
   const job = getDb().prepare("SELECT * FROM jobs WHERE id = ?").get(Number(jobId));
   if (!job || !DEV_ROLE_JOB_TYPES.has(job.job_type)) return null;
   const payload = JSON.parse(job.payload_json || "{}");
   const file = paths([requestedPath])[0];
-  const owner = unfinishedTestOwners(job, payload).get(file);
-  if (owner) return {
+  const pending = owner => ({
     allowed: false, code: UNIT_TEST_SCOPE_REFUSALS.PENDING_SIBLING_WRITE,
     reason: `Test is still being written by job #${owner}.`,
+  });
+  const owner = unfinishedTestOwners(job, payload).get(file);
+  if (owner) return pending(owner);
+  if (file && inOwnScope(payload, file)) return { allowed: true };
+  const clean = await isCleanTest(cwd, file, signal);
+  // A sibling can reserve the path while the Git reads are in flight.
+  const newOwner = unfinishedTestOwners(job, payload).get(file);
+  if (newOwner) return pending(newOwner);
+  if (clean === null) return {
+    allowed: false, code: UNIT_TEST_SCOPE_REFUSALS.VERIFICATION_UNAVAILABLE,
+    reason: "Git verification was unavailable. Retry once the workspace is ready.",
   };
-  if (!file || (!inOwnScope(payload, file) && !isCleanTest(cwd, file))) return {
+  if (!clean) return {
     allowed: false, code: UNIT_TEST_SCOPE_REFUSALS.UNCOMMITTED_OUTSIDE_SCOPE,
     reason: "Could not verify this test outside the job's scope as clean and committed.",
   };

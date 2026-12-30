@@ -308,7 +308,7 @@ export function typedKindForGate(payload) {
   try { return humanGateNameForPayload(payload); } catch { return "legacy_unstructured"; }
 }
 
-function gateChoiceRecords(kind, payload) {
+export function gateChoiceRecords(kind, payload) {
   if (kind === "legacy_unstructured") return [];
   if (kind === "one_shot_file_scope") {
     const options = Array.isArray(payload?.selector?.options) ? payload.selector.options : [];

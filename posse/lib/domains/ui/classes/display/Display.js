@@ -266,6 +266,7 @@ export class Display {
     this._nextQId = 1;
     this._inputMode = false;    // "question" | "inject" | "kill" | false
     this._activeQ = null;       // the question-set currently being answered
+    this._requestedQuestionJobId = null;
     this._inputBuf = "";        // what the user has typed so far
     this._gateReviewDiffView = null; // { questionId, scroll } while [d] shows a verdict prompt's diff
     this._questionClip = null;  // { questionId, idx, pageSize } when the input area clipped the question
@@ -1229,6 +1230,7 @@ export class Display {
 
   askQuestions(jobId, questions, context, workItemId = null, {
     choices = [],
+    choiceDetails = [],
     inputChoices = [],
     escapeAnswer = null,
     escapeLabel = null,
@@ -1249,6 +1251,7 @@ export class Display {
         questions,
         context,
         choices: Array.isArray(choices) ? choices : [],
+        choiceDetails,
         // Choices the operator may also send with a typed note; each gets a
         // second numbered option that opens a text line (input-controller.js).
         inputChoices: (Array.isArray(inputChoices) ? inputChoices : [])
@@ -1272,15 +1275,20 @@ export class Display {
       };
 
       this._questionQueue.push(entry);
+      this._monitorAgentsCache = null;
       const wiTag = workItemId ? `WI#${workItemId} ` : "";
       this.addEvent(`${C.yellow}\u26a0 ${wiTag}${questions.length} question(s) need your input (job #${jobId})${C.reset}`);
 
       // Agent View owns an explicit per-agent answer action. Keep newly
       // surfaced questions queued there so `[a] answer` remains reachable;
       // standard/log view preserves the immediate prompt behavior.
-      if (!this._inputMode && this._rightMode !== "monitor") {
-        this._startAnswering();
+      const requested = this._requestedQuestionJobId === Number(jobId);
+      if (requested) this._requestedQuestionJobId = null;
+      if (!this._inputMode && this._mode !== "approval") {
+        if (requested) this._startAnsweringForJob(jobId);
+        else if (this._rightMode !== "monitor") this._startAnswering();
       }
+      this.requestRender({ force: true });
     });
   }
 
@@ -1358,6 +1366,9 @@ export class Display {
       q.currentIdx += 1;
     } while (freeText && q.currentIdx < q.questions.length);
     if (q.currentIdx < q.questions.length) {
+      q.choiceInput = null;
+      q.choiceIndex = null;
+      q.draft = "";
       if (q === this._activeQ) this._inputBuf = "";
       this.requestRender({ force: true });
       return { delivered: true, complete: false };
@@ -1386,6 +1397,7 @@ export class Display {
   cancelQuestionsForJob(jobId) {
     const targetJobId = Number(jobId);
     if (!Number.isFinite(targetJobId)) return 0;
+    if (this._requestedQuestionJobId === targetJobId) this._requestedQuestionJobId = null;
     const targets = this._questionQueue.filter((q) => Number(q.jobId) === targetJobId);
     for (const q of targets) {
       this._removeQuestionSet(q);

@@ -4,6 +4,7 @@
 import { getJob, getLiveSchedulerBlockMessage, listJobs } from "../../queue/functions/index.js";
 import { acquireLease, releaseLease } from "../../queue/functions/leases.js";
 import { parseJobPayload } from "../../queue/functions/payload.js";
+import { orderReadyAtlasWarms } from "../../queue/functions/atlas-warm-order.js";
 import {
   closeSharedConductor,
   hasSharedConductor,
@@ -61,7 +62,7 @@ export async function drainPostMergeAtlasWarmJobs({
   let ran = 0;
   try {
     while (ran < limit && Date.now() < deadline) {
-      const job = queuedPostMergeAtlasJobs({ readyOnly: true })[0];
+      const [job] = orderReadyAtlasWarms(queuedPostMergeAtlasJobs({ readyOnly: true }));
       if (!job) break;
       worker ||= workerFactory({
         projectDir,

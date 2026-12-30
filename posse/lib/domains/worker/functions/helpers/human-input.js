@@ -26,6 +26,7 @@ import {
   updateJobStatus,
 } from "../../../queue/functions/index.js";
 import { resolveGateReviewDiffTarget } from "../../../queue/functions/gate-review-target.js";
+import { gateChoiceRecords } from "../../../queue/functions/interaction-contract.js";
 
 export { HUMAN_INPUT_BEST_JUDGMENT_ANSWER };
 
@@ -273,6 +274,7 @@ export async function runHumanInputHandler(worker, job, abortSignal = null, { le
     // remains stable across lease renewal/recovery, unlike bridge_change_seq.
     promptIdentity.question_generation = String(getHumanGate(job.id)?.generation || 1);
     promptOptions.ownerLeaseToken = leaseToken;
+    if (promptOptions.choices.length) promptOptions.choiceDetails = gateChoiceRecords(tryHumanGateNameForPayload(payload), payload);
     promptOptions.reviewDiff = gateReviewDiffTarget(job, payload);
     const DISPLAY_TIMEOUT_MS = 3600 * 1000;
     let timer;

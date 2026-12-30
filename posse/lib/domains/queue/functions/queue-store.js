@@ -4,6 +4,7 @@ import { ASSESS_ONLY_PAYLOAD_SQL } from "../../../catalog/queue-recovery.js";
 import { canonicalHumanGatePayload } from "../../../catalog/human-input.js";
 import { recordUnusedScopeGrants } from "./scope-grant-usage.js";
 import { rankRunnableJobs } from "./unlock-ranking.js";
+import { orderReadyAtlasWarms } from "./atlas-warm-order.js";
 import { randomUUID } from "node:crypto";
 import { reviewedTransfers } from "./reviewed-handoff-records.js";
 import { restoreReviewedDonorClaimsForWorkItem } from "./reviewed-handoff-journal.js";
@@ -3644,7 +3645,9 @@ export function findRunnableJobsBatch(limit = 25, { excludeWorkItemIds = [], exc
       j.created_at ASC, j.id ASC
     LIMIT ?
   `).all(...params);
-  return rankByUnlock ? rankRunnableJobs(candidates, { db, memo: rankingMemo }).slice(0, safeLimit) : candidates;
+  // Order before truncating the ranked head. The unranked tail must keep
+  // its SQL order until the scan records its keyset cursor.
+  return rankByUnlock ? orderReadyAtlasWarms(rankRunnableJobs(candidates, { db, memo: rankingMemo })).slice(0, safeLimit) : candidates;
 }
 
 export function findRunnableJob(opts = {}) {

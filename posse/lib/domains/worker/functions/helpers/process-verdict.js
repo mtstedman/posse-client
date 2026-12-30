@@ -89,7 +89,9 @@ export function processVerdict(job, verdict, {
     if (!changed) return false;
     verdictRecorded = true;
     const receipt = reviewEvidence?.post_change;
-    const changedOnly = receipt?.source === "changed_unit_tests";
+    // Wrap-up can borrow the changed plan's source while keeping the
+    // declared result (including no_declared_tests) on the outer receipt.
+    const changedOnly = receipt?.source === "changed_unit_tests" && !receipt.changed_tests;
     const coverage = testCoverageSummary(changedOnly ? null : receipt,
       changedOnly ? receipt : receipt?.changed_tests, parseJobPayload(job)._pruned_tests);
     logEvent({

@@ -142,7 +142,10 @@ export class DisplayMonitorRenderer {
     const lines = [];
     const agents = this._collectMonitorAgents();
     const running = agents.filter((agent) => agent.state === "live" || agent.state === "nudge").length;
-    const waiting = agents.filter((agent) => agent.state === "ask").length;
+    const waiting = new Set([
+      ...agents.filter(agent => agent.state === "ask").map(agent => Number(agent.jobId)),
+      ...(this._questionQueue || []).map(prompt => Number(prompt.jobId)),
+    ]).size;
     const selected = this._selectMonitorAgent(agents);
 
     // Heartbeat: the pulse breathes off the render tick (proof the UI loop is
@@ -182,6 +185,16 @@ export class DisplayMonitorRenderer {
     const mastheadLeft = ` ${posseWordmark()} ${C.dim}/${C.reset} ${C.brightWhite}${C.bold}monitor agents${C.reset} ${C.dim}[operator console]${C.reset}`;
     lines.push(`${visiblePad(mastheadLeft, Math.max(20, width - stripAnsi(status).length - 1))}${status}`);
     lines.push(this._buildRightModeTabs(width));
+    // A gate can arrive before its agent row, after the agent exits, or on
+    // a narrow terminal with no focus pane. Always expose the queue here.
+    const prompt = this._questionQueue?.[0];
+    const parked = !prompt && agents.find(agent => agent.state === "ask");
+    if (prompt || parked) {
+      const preview = prompt ? prompt.questions[prompt.currentIdx] : parked.activity;
+      const count = Math.max(waiting, this._questionQueue?.length || 0);
+      const label = count === 1 ? "question" : "questions";
+      lines.push(fit(` ${C.yellow}${C.bold}[q] ${count} ${label}${C.reset}  #${prompt?.jobId ?? parked.jobId}  ${stripAnsi(_sanitizeDisplayLine(preview)).replace(/[\r\u0080-\u009f]/g, "")}`, width));
+    }
     lines.push(` ${C.dim}${"\u2500".repeat(Math.max(8, width - 2))}${C.reset}`);
 
     // Paired members' work runs on their machines, so it is never one of this
@@ -1405,7 +1418,7 @@ export class DisplayMonitorRenderer {
   }
 
   // ── Verdict-gate diff ([d] on a prompt that judges code) ──
-  // The full-width middle pane while the active prompt's diff is open, or null.
+  // The body of the question modal while its diff is open, or null.
   _buildGateReviewDiffPane(width, height) {
     const q = this._activeQ;
     const view = this._gateReviewDiffView;
