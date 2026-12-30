@@ -89,6 +89,7 @@ export function coordinateContractOwnerRepair({ job, paths, proposedFix, spawn }
     files_to_modify: consumer.files_to_modify || [], files_to_create: consumer.files_to_create || [],
     files_to_delete: consumer.files_to_delete || [], create_roots: consumer.create_roots || [],
     _plan_task_id: consumer._plan_task_id, _shared_contracts: contracts,
+    _shared_plan_context: consumer._shared_plan_context,
     fix_instructions: continuationInstructions,
     _contract_consumer_repair: { owner_job_id: owner.id, repair_job_id: repair.id, paths, fingerprint } };
   const continuation = spawn({ ...proposedFix, payload_json: JSON.stringify(continuationPayload) });

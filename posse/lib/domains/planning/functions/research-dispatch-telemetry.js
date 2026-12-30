@@ -1,7 +1,7 @@
 import { getAgentCalls, logEvent } from "../../queue/functions/index.js";
 import { getDb } from "../../../shared/storage/functions/index.js";
 import { EVENT_TYPES, EVENT_ACTORS } from "../../../catalog/event.js";
-import { SUB_AGENT_ENTRY_STATUSES, SUB_AGENT_ERROR_CODES } from "../../../catalog/sub-agent.js";
+import { GET_RESEARCH, SUB_AGENT_ENTRY_STATUSES, SUB_AGENT_ERROR_CODES } from "../../../catalog/sub-agent.js";
 import { getAgentHandoffRecord } from "../../handoff/functions/agent-handoff-records.js";
 
 // Dispatch attempts the runtime refused before a child could start. They are
@@ -18,7 +18,7 @@ export function listRejectedDispatchAttempts(jobId, agentCallId) {
       try { detail = JSON.parse(row.detail_json || "{}"); } catch { return []; }
       if (Number(detail.parent_agent_call_id) !== Number(agentCallId)) return [];
       // The dispatch failed after its child ran; that is not a rejection.
-      if (detail.child_agent_call_id != null) return [];
+      if (detail.op === GET_RESEARCH || detail.child_agent_call_id != null) return [];
       return [{ code: String(detail.code || SUB_AGENT_ERROR_CODES.ERROR), stage: detail.stage || null, at: row.created_at }];
     });
   } catch {

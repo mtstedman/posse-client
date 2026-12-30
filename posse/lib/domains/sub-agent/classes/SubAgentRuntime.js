@@ -55,7 +55,8 @@ import {
   normalizedEvidenceSourceWindows,
 } from "../../../shared/tools/functions/source-evidence.js";
 import { sanitizeResearcherFileList } from "../../planning/functions/planner-helpers.js";
-import { expandResearchBatchEvidence, researchExpansionAnnotationChars } from "../functions/research-expansion.js";
+import { bindResearchClaims, expandUnindexedResearch, indexResearchFindings, researchIndexResponse, researchResult, researchSourceRanges, selectedResearchFindings } from "../functions/research-findings.js";
+import { researchExpansionAnnotationChars } from "../functions/research-expansion.js";
 import {
   compactResearchEvidenceItem,
   fitResearchReport,
@@ -125,7 +126,7 @@ function positiveId(value) {
 }
 
 
-function sanitizePacket(packet) {
+function sanitizePacket(packet, ranges = null) {
   if (!packet || typeof packet !== "object") return null;
   const handoffs = packet.profile === RESEARCH_CHILD_PROFILE
     ? (packet.handoffs || []).map((handoff) => ({
@@ -133,9 +134,10 @@ function sanitizePacket(packet) {
         report: {
           ...handoff.report,
           claims: (handoff.report?.claims || []).map((claim) => {
-            const compactEvidence = (items) => items.map(compactResearchEvidenceItem);
-            if (Array.isArray(claim)) return [claim[0], { ...claim[1], evidence: compactEvidence(claim[1]?.evidence || []) }];
-            return { ...claim, evidence: compactEvidence(claim?.evidence || []) };
+            const detail = Array.isArray(claim) ? claim[1] : claim;
+            const compact = { ...detail, evidence: (detail?.evidence || []).map(compactResearchEvidenceItem) };
+            if (ranges) compact._researchOrdinal = ranges.push(researchSourceRanges(claim)) - 1;
+            return Array.isArray(claim) ? [claim[0], compact] : compact;
           }),
         },
       }))
@@ -385,7 +387,7 @@ function deliverableResearchPacket(entry, compact, childAgentCallId) {
     recordResearchChildObservation(
       context,
       SUB_AGENT_OBSERVATION_TYPES.RESULT_OVER_TARGET,
-      `Research child ${entry.id} report exceeded the ${fit.overTarget.target_chars}-character target and was delivered in full`,
+      `Research child ${entry.id} report exceeded the ${fit.overTarget.target_chars}-character target and was retained in full`,
       {
         request_id: entry.id,
         child_agent_call_id: positiveId(childAgentCallId),
@@ -1112,18 +1114,20 @@ function publicBatch(batch, { includeResults = false } = {}) {
     ok: true,
     protocol: SUB_AGENT_PROTOCOL,
     op: batch.op,
-    batch_id: batch.id,
+    ...(batch.researchOnly ? {} : { batch_id: batch.id }),
     mode: batch.mode,
     status: batch.status,
-    requests: batch.entries.map((entry) => ({ id: entry.id, input_index: entry.inputIndex, handle: entry.handle, status: entry.status,
+    requests: batch.entries.map((entry) => ({ id: entry.id, input_index: entry.inputIndex, ...(batch.researchOnly ? {} : { handle: entry.handle }), status: entry.status,
       ...(entry.mergedRequestIds?.length > 1 ? { merged_request_ids: entry.mergedRequestIds } : {}) })),
     ...(includeResults ? { results: [
-      ...batch.entries.map((entry) => ({ input_index: entry.inputIndex, ...publicEntry(entry) })),
+      ...batch.entries.map((entry) => ({ input_index: entry.inputIndex, ...researchResult(entry, publicEntry(entry)) })),
       // One row per original request: an absorbed brief points at the survivor
       // instead of duplicating its result (one handle, one status/cancel owner).
       ...(batch.mergedRequests || []).map((merged) => ({ input_index: merged.inputIndex, id: merged.id, status: SUB_AGENT_ENTRY_STATUSES.MERGED, merged_into: merged.mergedInto })),
     ].sort((left, right) => left.input_index - right.input_index) } : {}),
-    ...(includeResults && batch.researchExpansion ? { research_expansion: batch.researchExpansion } : {}),
+    ...(includeResults ? researchIndexResponse(batch) : {}),
+    ...(batch.indexError ? { warning: batch.indexError } : {}),
+    ...(batch.inlineExpansion ? { research_expansion: batch.inlineExpansion } : {}),
     ...(batch.repairs?.length > 0 ? { repairs: batch.repairs } : {}),
     ...(!includeResults ? {
       next_action: { tool: "sub_agent", op: "status", default_wait_ms: 1000 },
@@ -1209,6 +1213,7 @@ export class SubAgentRuntime {
       runChild,
       runResearchChild,
       researchPolicy,
+      research: { byId: new Map(), byPath: new Map() },
       projectDir: typeof projectDir === "string" && projectDir.trim() ? projectDir : null,
       executeInput: typeof executeInput === "function" ? executeInput : null,
       authorizedTools: normalizedToolEntries(authorizedToolSurface),
@@ -1651,7 +1656,7 @@ export class SubAgentRuntime {
   // The batch this dispatch replays, or null when it is new. Throws when the
   // parent may not start another batch.
   #priorBatch(parentCallId, registration, digest, researchRequest, requestCount) {
-    const priorBatches = [...this.batches.values()].filter((batch) => batch.parentCallId === parentCallId);
+    const priorBatches = [...this.batches.values()].filter((batch) => batch.registry === registration.research);
     const existingBatchId = this.batchByParent.get(parentCallId);
     const mappedBatch = existingBatchId ? this.batches.get(existingBatchId) : null;
     // A batch whose every request failed validation ran no child, so it does
@@ -1781,7 +1786,7 @@ export class SubAgentRuntime {
       throw runtimeError(SUB_AGENT_ERROR_CODES.SCHEMA_INVALID, "completion.mode must be async or wait_all", { stage: "validation" });
     }
     const digest = requestDigest(input);
-    const replay = [...this.batches.values()].find((batch) => batch.parentCallId === parentCallId && batch.requestDigest === digest);
+    const replay = [...this.batches.values()].find((batch) => batch.registry === registration.research && batch.requestDigest === digest);
     if (replay) return await this.#replayBatch(replay);
 
     const seenRequests = new Set();
@@ -1831,8 +1836,7 @@ export class SubAgentRuntime {
           maxTurns: Math.min(policy.childMaxTurns, budget.max_turns || policy.childMaxTurns),
           reasoningEffort: PLANNER_RESEARCH_EFFORT_VALUES[Math.min(PLANNER_RESEARCH_EFFORT_VALUES.indexOf(effort), PLANNER_RESEARCH_EFFORT_VALUES.indexOf(policy.effortCeiling))],
           resultChars: policy.resultChars,
-          // Expansion later annotates this child's cited evidence in place, so
-          // the report fit reserves room for it.
+          // Allow for annotations on the retrieved copy of each citation.
           expandEvidence: request.agent_type === "code" && (Number(policy.expandChars) || 0) > 0,
           // Never the planner's model: the requested tier, else the
           // configured child tier.
@@ -1958,7 +1962,7 @@ export class SubAgentRuntime {
     // registers, so a concurrent batch from this parent is already counted.
     if (researchRequest) {
       const priorEntries = [...this.batches.values()]
-        .filter((prior) => prior.parentCallId === parentCallId)
+        .filter((prior) => prior.registry === registration.research)
         .flatMap((prior) => prior.entries);
       capStrongResearchChildren(runnable, priorEntries, registration.researchPolicy, repairs);
     }
@@ -1975,6 +1979,8 @@ export class SubAgentRuntime {
       repairs,
       mergedRequests,
       parentClosed: false,
+      researchOnly,
+      registry: registration.research,
       entries: normalized.map((request) => ({
         ...request,
         handle: `sad_${crypto.randomUUID().replaceAll("-", "")}`,
@@ -2006,19 +2012,21 @@ export class SubAgentRuntime {
         : batch.entries.every((entry) => entry.status === SUB_AGENT_ENTRY_STATUSES.CANCELLED)
           ? SUB_AGENT_BATCH_STATUSES.CANCELLED
           : SUB_AGENT_BATCH_STATUSES.SETTLED;
-      try {
-        const expandChars = registration.researchPolicy?.expandChars || 0;
-        const expansion = expandChars > 0
-          ? expandResearchBatchEvidence(batch, {
-              resolveEvidenceSource: resolveChildEvidenceSource,
-              expandChars,
-            })
-          : null;
-        batch.researchExpansion = expansion && (expansion.files.length > 0 || expansion.omitted > 0)
-          ? expansion
-          : null;
-      } catch {
-        batch.researchExpansion = null;
+      if (researchOnly) {
+        try {
+          batch.findings = indexResearchFindings(batch, registration.research);
+        } catch (error) {
+          // Preserve the committed answers if storage is unavailable. A
+          // temporary index must never issue IDs that can later be reused.
+          batch.indexError = "Finding index unavailable. Use these reports and verify their citations.";
+          try {
+            batch.inlineExpansion = expandUnindexedResearch(batch, resolveChildEvidenceSource, registration.researchPolicy.expandChars);
+          } catch {
+            batch.indexError += " Source excerpts could not be expanded.";
+          }
+          recordResearchChildObservation(context, SUB_AGENT_OBSERVATION_TYPES.RESEARCH_INDEX_FAILED,
+            "Failed to index research findings", { code: error.code || SUB_AGENT_ERROR_CODES.ERROR });
+        }
       }
       return batch;
     });
@@ -2079,9 +2087,10 @@ export class SubAgentRuntime {
       surfaceChildPacketEvidenceToParent(record.packet, entry.parentContext, entry.sourceContext, {
         webPacket: Boolean(result.webPacket),
       });
-      entry.packet = research
-        ? deliverableResearchPacket(entry, sanitizePacket(record.packet), result.agentCallId)
-        : sanitizePacket(record.packet);
+      const ranges = research && entry.agentType === "code" ? [] : null;
+      const compact = sanitizePacket(record.packet, ranges);
+      entry.packet = research ? deliverableResearchPacket(entry, compact, result.agentCallId) : compact;
+      if (ranges) entry.researchClaims = bindResearchClaims(entry.packet, ranges);
       entry.coverage = coverageForEntry(entry, cited.length);
       entry.usage = usageFromChild(result);
       entry.status = SUB_AGENT_ENTRY_STATUSES.COMPLETED;
@@ -2124,6 +2133,38 @@ export class SubAgentRuntime {
       throw runtimeError(SUB_AGENT_ERROR_CODES.BATCH_NOT_FOUND, "The sub_agent batch is not visible to this parent call", { stage: "control" });
     }
     return batch;
+  }
+
+  getResearch({ info }, parentCallId, context) {
+    const registration = this.parents.get(parentCallId);
+    if (!registration?.accepting || !registration.researchPolicy?.enabled) {
+      throw runtimeError(SUB_AGENT_ERROR_CODES.PARENT_UNAVAILABLE, "Research is only available to the active planner", { stage: "control" });
+    }
+    if (this.hasRunningBatchForParent(parentCallId)) {
+      throw runtimeError(SUB_AGENT_ERROR_CODES.CHILDREN_PENDING, "Wait for all research children to finish", { stage: "control" });
+    }
+    const registry = registration.research;
+    const visible = (id) => {
+      const owner = registry.byId.get(id)?.entry.parentContext;
+      return Number.isSafeInteger(id) && owner && owner.job_id === context.job_id
+        && owner.work_item_id === context.work_item_id && owner.attempt_id === context.attempt_id;
+    };
+    if (!Array.isArray(info) || !info.length || Buffer.byteLength(JSON.stringify(info)) > SUB_AGENT_LIMITS.maxRequestBytes) {
+      throw runtimeError(SUB_AGENT_ERROR_CODES.SCHEMA_INVALID, "info must be a bounded list of finding IDs", { stage: "validation" });
+    }
+    const ids = [...new Set(info.filter(Number.isSafeInteger))];
+    const valid = ids.filter(visible);
+    if (!valid.length) {
+      throw runtimeError(SUB_AGENT_ERROR_CODES.SCHEMA_INVALID, "info must include a finding ID returned to this planner", { stage: "validation" });
+    }
+    const missing = ids.filter(id => !visible(id));
+    const invalid = info.filter(id => !Number.isSafeInteger(id)).length;
+    return {
+      ...selectedResearchFindings(registry, valid, resolveChildEvidenceSource, registration.researchPolicy.expandChars || 0),
+      ...(missing.length ? { unavailable_info: missing.slice(0, SUB_AGENT_LIMITS.maxUnavailableFindings) } : {}),
+      ...(missing.length > SUB_AGENT_LIMITS.maxUnavailableFindings ? { unavailable_info_count: missing.length } : {}),
+      ...(invalid ? { invalid_info_count: invalid } : {}),
+    };
   }
 
   async #status(input, parentCallId) {

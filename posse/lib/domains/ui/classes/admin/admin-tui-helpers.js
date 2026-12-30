@@ -16,12 +16,11 @@ import { FAILED_JOB_STATUSES } from "../../../../catalog/job.js";
 import { getAccountSetting } from "../../../settings/functions/account-settings.js";
 import { _sanitizeDisplayLine } from "../../functions/display/helpers/formatters.js";
 import { stripAnsi } from "../../../../shared/format/functions/ansi.js";
+import { getModelChoicesForEntry as getAdminModelChoices } from "../../../settings/functions/admin-validation.js";
 import {
   IMAGE_PROVIDER_OPTIONS,
   MODEL_SETTING_DEFS,
-  getDefaultTierModel,
   getImageModelOptions,
-  getTextModelOptions,
 } from "../../../providers/functions/model-catalog.js";
 
 export const PROVIDER_USAGE_SETTING_DEFS = [
@@ -124,13 +123,7 @@ export function getModelChoicesForEntry(entry) {
   if (entry.kind === "image") {
     return getImageModelOptions(entry.provider, { currentValue }).slice();
   }
-  const baseChoices = getTextModelOptions(entry.provider, { includeDefault: true, currentValue });
-  if (baseChoices.length === 0) return [{ value: "", label: "(default: tier model)" }];
-  if (entry.provider === "claude" && entry.tier === "standard") {
-    const defaultModel = getDefaultTierModel("claude", "standard") || "sonnet";
-    return [{ value: "", label: `(default: ${defaultModel})` }, ...baseChoices.slice(1)];
-  }
-  return baseChoices.slice();
+  return getAdminModelChoices({ ...entry, currentValue });
 }
 
 export function getSelectableImageProviders() {

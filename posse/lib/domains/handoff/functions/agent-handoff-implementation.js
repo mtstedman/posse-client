@@ -2334,26 +2334,9 @@ export function normalizePlannerAgentHandoffArgs(args, { role = "" } = {}) {
     fail("AGENT_HANDOFF_TOO_LARGE", "agent_handoff.tasks exceeds 50 entries");
   }
 
-  const contractAdditions = sharedPlanContractAdditions(source.tasks, source.shared_contracts);
-  // A task names the common constraints that bind it by 1-based position. A
-  // position outside the list is dropped, never bounced; a constraint that no
-  // task names binds every dev task, so an unassigned rule is never lost.
-  const constraintRefs = source.tasks.map((raw, index) => {
-    const listed = plainObject(raw)?.constraint_refs;
-    const refs = new Set();
-    for (const entry of Array.isArray(listed) ? listed : listed == null ? [] : [listed]) {
-      const position = Number(String(entry).trim().replace(/^\[?(?:g|guideline)?\s*#?/i, "").replace(/\]$/, ""));
-      if (Number.isInteger(position) && position >= 1 && position <= (common?.length ?? 0)) refs.add(position - 1);
-      else recordHandoffSoftening(`agent_handoff.tasks[${index}].constraint_refs`, "unknown_constraint_ref_removed", { received: String(entry).slice(0, 40) });
-    }
-    return refs;
-  });
-  const namedConstraints = new Set(constraintRefs.flatMap((refs) => [...refs]));
-  const boundConstraints = (index) => (common ?? [])
-    .map((line, position) => ({ line: String(line).trim(), position }))
-    .filter(({ position }) => !namedConstraints.has(position) || constraintRefs[index].has(position));
-  const compileTask = (raw, index, additions) => {
-    const task = exactKeys(raw, PLANNER_COMPACT_TASK_KEYS, `agent_handoff.tasks[${index}]`);
+  const compactTasks = source.tasks.map((raw, index) =>
+    exactKeys(raw, PLANNER_COMPACT_TASK_KEYS, `agent_handoff.tasks[${index}]`));
+  const taskRoles = compactTasks.map((task, index) => {
     for (const key of ["summary", "scope", "success_criteria"]) {
       if (task[key] == null) {
         fail("AGENT_HANDOFF_SCHEMA_INVALID", `agent_handoff.tasks[${index}].${key} is required`);
@@ -2364,7 +2347,33 @@ export function normalizePlannerAgentHandoffArgs(args, { role = "" } = {}) {
     if (taskRoleInput == null) {
       fail("AGENT_HANDOFF_SCHEMA_INVALID", `${label}.role is required`);
     }
-    const taskRole = boundedString(taskRoleInput, `${label}.role`, 40);
+    return boundedString(taskRoleInput, `${label}.role`, 40);
+  });
+  const contractAdditions = sharedPlanContractAdditions(compactTasks, source.shared_contracts);
+  // Only developers receive common constraints. A reference on another
+  // role must never suppress the fallback for unassigned guidelines.
+  const constraintRefs = compactTasks.map((task, index) => {
+    const listed = task.constraint_refs;
+    const refs = new Set();
+    if (taskRoles[index] !== "dev") {
+      if (listed != null) recordHandoffSoftening(`agent_handoff.tasks[${index}].constraint_refs`, "non_dev_constraint_refs_removed");
+      return refs;
+    }
+    for (const entry of Array.isArray(listed) ? listed : listed == null ? [] : [listed]) {
+      const position = Number(String(entry).trim().replace(/^\[?(?:guideline|g)?\s*#?/i, "").replace(/\]$/, ""));
+      if (Number.isInteger(position) && position >= 1 && position <= (common?.length ?? 0)) refs.add(position - 1);
+      else recordHandoffSoftening(`agent_handoff.tasks[${index}].constraint_refs`, "unknown_constraint_ref_removed", { received: String(entry).slice(0, 40) });
+    }
+    return refs;
+  });
+  const namedConstraints = new Set(constraintRefs.flatMap((refs) => [...refs]));
+  const boundConstraints = (index) => (common ?? [])
+    .map((line, position) => ({ line: String(line).trim(), position }))
+    .filter(({ position }) => !namedConstraints.has(position) || constraintRefs[index].has(position));
+  const compileTask = (index, additions) => {
+    const task = compactTasks[index];
+    const label = `agent_handoff.tasks[${index}]`;
+    const taskRole = taskRoles[index];
     const targetKind = ["dev", "artificer"].includes(taskRole) ? "agent" : "system";
     if (task.constraints != null && !Array.isArray(task.constraints)) {
       fail("AGENT_HANDOFF_SCHEMA_INVALID", `${label}.constraints must be an array`);
@@ -2401,7 +2410,7 @@ export function normalizePlannerAgentHandoffArgs(args, { role = "" } = {}) {
     };
   };
   const noAdditions = { constraints: [], successCriteria: [] };
-  const handoffs = source.tasks.map((raw, index) => compileTask(raw, index, contractAdditions.get(index) || noAdditions));
+  const handoffs = compactTasks.map((_, index) => compileTask(index, contractAdditions.get(index) || noAdditions));
   if ((common || sharedClaims) && !handoffs.some(entry => entry.target.role === "dev")) {
     fail("AGENT_HANDOFF_SCHEMA_INVALID", "Common dev requirements require a dev task");
   }
@@ -2423,7 +2432,7 @@ export function normalizePlannerAgentHandoffArgs(args, { role = "" } = {}) {
           return chain.slice(0, -1).map((from, step) => {
             const to = chain[step + 1];
             const index = handoffs.findIndex((candidate) => candidate.id === from);
-            const written = (source.tasks[index]?.depends_on ?? []).includes(to);
+            const written = (compactTasks[index]?.depends_on ?? []).includes(to);
             return { from, to, index, written };
           });
         }
@@ -2449,7 +2458,7 @@ export function normalizePlannerAgentHandoffArgs(args, { role = "" } = {}) {
     recordHandoffSoftening(`agent_handoff.tasks[${generated.index}].contract_refs`, "shared_contract_owner_wait_dropped", {
       task: generated.from, owner: generated.to,
     });
-    handoffs[generated.index] = compileTask(source.tasks[generated.index], generated.index,
+    handoffs[generated.index] = compileTask(generated.index,
       contractAdditions.get(generated.index).withoutOwners(owners));
   }
   return {
@@ -4721,6 +4730,12 @@ export function stageAgentHandoff(args, {
           agent_call_id: agentCallId, input_chars: serializedArgs.length,
           submitted_tasks: Array.isArray(mergedArgs.tasks) ? mergedArgs.tasks.length : packet.handoffs.length,
           compiled_tasks: packet.handoffs.length,
+          // Count explicit entries separately from effective dependencies.
+          // Transport repairs and duplicate removal can change either count.
+          submitted_dependencies: Array.isArray(mergedArgs.tasks)
+            && mergedArgs.tasks.every(task => task?.depends_on == null || Array.isArray(task.depends_on))
+            ? mergedArgs.tasks.reduce((n, task) => n + (task?.depends_on?.length ?? 0), 0) : null,
+          compiled_dependencies: packet.handoffs.reduce((n, entry) => n + (entry.depends_on?.length ?? 0), 0),
           common_constraints: mergedArgs.common_constraints?.length ?? 0,
           common_claims: mergedArgs.common_claims?.length ?? 0,
         },

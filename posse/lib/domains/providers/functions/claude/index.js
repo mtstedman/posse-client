@@ -13,8 +13,9 @@ import { releaseDeterministicMcpServerSession } from "../../../integrations/func
 import { resolveAtlasToolGateEnabled } from "../../../integrations/functions/deterministic-mcp/gate-settings.js";
 import { hasProviderVisibleAtlasMcpTools } from "../shared/atlas-mcp.js";
 import { providerRuntimeState } from "../../classes/runtime-state-singleton.js";
-import { getProviderTierDefaults } from "../model-catalog.js";
+import { resolveCliTierSetting } from "../model-catalog-validate.js";
 import { selectExecutionModel } from "../shared/model-selection.js";
+import { getProviderTierDefaults } from "../model-catalog.js";
 import { getUsageSummary, refreshUsageSummary } from "./usage-summary.js";
 import { getClaudeReadiness, isReady } from "./cli-discovery.js";
 import { escalateModelTier, getMaxOutputTokensForProvider, getMaxTurnsForProvider } from "../shared/turns.js";
@@ -60,6 +61,12 @@ export const MODEL_TIERS = {
 };
 
 
+// Only tier settings are normalized. A direct call or job pin must reach
+// the provider unchanged, even when it is absent from the picker.
+export function resolveExecutionModelName(modelName) {
+  return modelName;
+}
+
 function getModelOverride() {
   return readModelSetting("claude_model") || null;
 }
@@ -69,7 +76,7 @@ export function getModelTierConfig(tier = "standard") {
   const base = MODEL_TIERS[key];
   return {
     ...base,
-    model: readModelSetting(`claude_model_${key}`) || base.model,
+    model: resolveCliTierSetting("claude", key, readModelSetting(`claude_model_${key}`)),
   };
 }
 

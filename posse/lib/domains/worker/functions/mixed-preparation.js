@@ -54,7 +54,7 @@ export function mixedDraftPlan(job, wait, order) {
     if (findLockRowOverlap(rows, entry.held) ||
       findLockRowOverlap(rows, entry.planned.filter(row => row.job_id !== job.id))) return null;
   }
-  const task = JSON.stringify({ spec: p.task_spec, criteria: p.success_criteria, new_files: files, reserved: wait.path });
+  const task = JSON.stringify({ spec: p.task_spec, shared_plan_context: p._shared_plan_context, criteria: p.success_criteria, new_files: files, reserved: wait.path });
   if (Buffer.byteLength(task) > MAX_BYTES) return null;
   return { id: job.id, wi: job.work_item_id, version: job.state_version, identity: draftIdentity(job),
     base: p._plan_base_commit, shared: wait.path, pin: p._plan_file_sha256[wait.path], files, task };

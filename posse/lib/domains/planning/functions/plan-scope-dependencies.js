@@ -46,7 +46,9 @@ export function plannerDependencyKind(task = {}, upstream = {}) {
   if (upstreamFiles.some((file) => downstream.has(file))) return "hard";
   // A spec that names an upstream file verbatim depends on that file's final
   // shape whether the upstream creates, modifies or deletes it.
-  const named = new Set(namedTaskPaths(task).map(normPath));
+  // A shared guideline can still name a prerequisite. Read dependencies
+  // must not expand the writes inferred by completeTaskScope.
+  const named = new Set(namedTaskPaths({ task_spec: [task.task_spec, task._shared_plan_context].join("\n") }).map(normPath));
   if (upstreamFiles.some((file) => named.has(file))) return "hard";
   return "soft";
 }

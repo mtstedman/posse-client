@@ -672,7 +672,7 @@ export async function cmdCodexModels({ projectDir }) {
   } = await import("../../providers/functions/codex/model-validator.js");
 
   if (subcommand === "list") {
-    const models = getCurrentCodexModels({ includeKnown: true });
+    const models = getCurrentCodexModels({ includeKnown: true, authMode });
     console.log(`\n  ${C.bold}Codex Models (current candidates)${C.reset}`);
     for (const model of models) {
       console.log(`  - ${model}`);

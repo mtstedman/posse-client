@@ -6,7 +6,7 @@ import path from "path";
 import { readModelSetting } from "./settings.js";
 
 function getAuthPath() {
-  return path.join(os.homedir(), ".codex", "auth.json");
+  return path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "auth.json");
 }
 
 function hasCodexLoginAuth() {

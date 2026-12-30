@@ -3,6 +3,7 @@
 import { mcpToolErrorPayload, ownerErrorSummary } from "./mcp-owner-session-support.js";
 import crypto from "node:crypto";
 import { subAgentRuntime } from "../../../domains/sub-agent/classes/SubAgentRuntime.js";
+import { SUB_AGENT_ERROR_CODES } from "../../../catalog/sub-agent.js";
 import { PLANNER_DISPATCH_SETTINGS } from "../../../catalog/planner-dispatch.js";
 import { SETTING_KEYS } from "../../../catalog/settings.js";
 import { recordObservation } from "../../../domains/observability/functions/observations.js";
@@ -148,9 +149,17 @@ export function notePlannerTriageCall(session, policy, requested, { record = rec
 }
 
 export function reservePlannerRead(session, policy, requested) {
-  if (!isResearchPhysicalWorkRequest(requested)) return null;
+  const physical = isResearchPhysicalWorkRequest(requested);
+  if (!physical && !["chain_read", "fetch_ref", "traverse_ref", "project_db_query"].includes(requested?.name)) return null;
   const state = plannerTriageSessionState(session, policy);
   if (!state) return null;
+  if (subAgentRuntime.hasRunningBatchForParent(session.bootConfig?.agentCallId)) {
+    return mcpToolErrorPayload(
+      "Wait for the research batch to finish. Review the findings before reading any remaining gaps.",
+      { code: SUB_AGENT_ERROR_CODES.CHILDREN_PENDING },
+    );
+  }
+  if (!physical) return null;
   const threshold = plannerTriageThresholdCalls(session.bootConfig?.agentCallId);
   // Admission is synchronous, before dispatch, so concurrent calls cannot all
   // consume the last slot. Failed reads consume their physical call as well.

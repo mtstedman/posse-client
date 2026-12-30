@@ -1,10 +1,9 @@
 import { FINAL_REVIEW_CONTRACT_FIELDS } from "../../../catalog/final-review.js";
 
-// Preserve the serialized identity of existing reviews and transfers. Only
-// jobs with explicit ownership add that field to the fingerprint.
+// Preserve historical fingerprints for jobs without ownership or plan context.
 export function reviewContractEntries(payload) {
   return FINAL_REVIEW_CONTRACT_FIELDS
-    .filter(key => key !== "_own_requirement_digests" || payload?.[key] !== undefined)
+    .filter(key => (key !== "_own_requirement_digests" && key !== "_shared_plan_context") || payload?.[key] !== undefined)
     .map(key => [key, payload?.[key] ?? null]);
 }
 

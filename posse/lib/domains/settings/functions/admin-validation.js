@@ -1,11 +1,14 @@
+import { getPreferredCodexAuthMode } from "../../providers/functions/codex/auth.js";
 import {
   IMAGE_PROVIDER_OPTIONS,
+  selectCliModel,
   MODEL_SETTING_DEFS,
   PROVIDER_OPTIONS,
   getDefaultImageModel,
   getDefaultTierModel,
   getImageModelOptions,
   getTextModelOptions,
+  usesCliModelCatalog,
 } from "../../providers/functions/model-catalog.js";
 import { isProviderEnabledForAccount, providerRegistry } from "../../providers/functions/provider.js";
 import { PROJECT_DB_TYPES } from "../../../catalog/project-db.js";
@@ -82,13 +85,12 @@ export function getModelChoicesForEntry(entry) {
       defaultLabel: `(default: ${defaultModel})`,
     }).slice();
   }
-  const baseChoices = getTextModelOptions(entry.provider, { includeDefault: true, currentValue });
-  if (baseChoices.length === 0) return [{ value: "", label: "(default: tier model)" }];
-  if (entry.provider === "claude" && entry.tier === "standard") {
-    const defaultModel = getDefaultTierModel("claude", "standard") || "sonnet";
-    return [{ value: "", label: `(default: ${defaultModel})` }, ...baseChoices.slice(1)];
-  }
-  return baseChoices.slice();
+  const authMode = entry.provider === "codex" ? getPreferredCodexAuthMode() : null;
+  const model = usesCliModelCatalog(entry.provider) ? getDefaultTierModel(entry.provider, entry.tier, { authMode }) : null;
+  return getTextModelOptions(entry.provider, {
+    includeDefault: true, currentValue, authMode,
+    defaultLabel: model ? `(default: ${model})` : undefined,
+  }).slice();
 }
 
 export function normalizeNumericSettingValue(settingKey, value) {
@@ -237,6 +239,11 @@ export function validateAdminSettingValue(settingKey, value) {
 
   if (MODEL_SETTING_KEYS.has(storageKey)) {
     const def = MODEL_SETTING_DEFS.find((entry) => entry.key === storageKey);
+    if (def.tier && usesCliModelCatalog(def.provider) && trimmed) {
+      const authMode = def.provider === "codex" ? getPreferredCodexAuthMode() : null;
+      const choice = selectCliModel(def.provider, def.tier, trimmed, { authMode });
+      if (!choice.reason || choice.reason === "alias") return { ok: true, storageKey, value: trimmed };
+    }
     const allowed = getModelChoicesForEntry({ ...def, currentValue: rawValue }).map((choice) => choice.value);
     if (trimmed !== "" && !allowed.includes(trimmed)) {
       return { ok: false, error: `${settingKey} must be a configured model choice or empty for default.` };

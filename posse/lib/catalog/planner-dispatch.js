@@ -31,8 +31,8 @@ export const PLANNER_DISPATCH_SETTINGS = Object.freeze([
   { key: "planner_research_max_active_children", default: String(SUB_AGENT_LIMITS.maxActiveChildren), numeric: { integer: true, min: 1, max: 32 }, description: "Research children that may run at the same time across every concurrent planner call on this instance (one shared lane)." },
   { key: "planner_research_child_timeout_ms", default: "1200000", numeric: { integer: true, min: 5000, max: MCP_TRANSPORT_TIMEOUT_MS - PLANNER_DISPATCH_RETURN_MARGIN_MS - 1000 }, description: "Research child timeout ceiling in milliseconds, further bounded by the dispatch tool timeout with time reserved for returning results." },
   { key: "planner_research_child_max_turns", default: "24", numeric: { integer: true, min: 1, max: 64 }, description: "Maximum tool/reasoning turns assigned to a research child." },
-  { key: "planner_research_result_chars", default: "12000", numeric: { integer: true, min: 1000, max: 48000 }, description: "Maximum compact research result characters returned per child." },
-  { key: "planner_research_expand_chars", default: "8000", numeric: { integer: true, min: 0, max: 24000 }, description: "Maximum source-brief characters automatically expanded across one planner research batch; zero disables expansion." },
+  { key: "planner_research_result_chars", default: "12000", numeric: { integer: true, min: 1000, max: 48000 }, description: "Target size of each compact research report in characters." },
+  { key: "planner_research_expand_chars", default: "8000", numeric: { integer: true, min: 0, max: 24000 }, description: "Maximum source characters per get_research call. Zero disables excerpts." },
   { key: "planner_dispatch_triage_max_turns", default: "6", numeric: { integer: true, min: 1, max: 24 }, description: "Prompted planner-owned read budget for the direct/simple path, including bounded orientation before the research decision." },
   // The point of planner-led intake is to spend the expensive model on
   // planning and cheaper models on the bounded reads that feed it.

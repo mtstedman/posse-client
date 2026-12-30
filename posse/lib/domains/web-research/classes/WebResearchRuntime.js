@@ -5,7 +5,7 @@ import {
 } from "../../../catalog/planner-dispatch.js";
 import { readPlannerDispatchPolicy } from "../../planning/functions/planner-dispatch-policy.js";
 import { subAgentRuntime } from "../../sub-agent/classes/SubAgentRuntime.js";
-import { RESEARCH_CHILD_PROFILE, RESEARCH_REPAIR_ACTIONS, SUB_AGENT_LIMITS, SUB_AGENT_PROTOCOL } from "../../../catalog/sub-agent.js";
+import { RESEARCH_CHILD_PROFILE, GET_RESEARCH, RESEARCH_REPAIR_ACTIONS, SUB_AGENT_LIMITS, SUB_AGENT_PROTOCOL } from "../../../catalog/sub-agent.js";
 // @ts-check
 
 import crypto from "node:crypto";
@@ -707,6 +707,16 @@ export async function executeDispatchAgent(args, options = {}) {
   options = { ...options, context };
   const parentId = Number(context.agentCallId ?? context.agent_call_id);
   const research = subAgentRuntime.parents.get(parentId)?.researchPolicy?.enabled;
+  // Route retrieval before the permissive dispatch repairs. A malformed
+  // selection must never fall through to starting a new child.
+  if (research && ["op", "batch_id", "info", "followup"].some((key) => Object.hasOwn(args || {}, key))) {
+    if (args.op !== GET_RESEARCH) throw runtimeError("WEB_RESEARCH_SCHEMA_INVALID", `Expected op ${GET_RESEARCH}`, { stage: "validation" });
+    const result = subAgentRuntime.getResearch({ info: args.info }, parentId, context);
+    if (Object.keys(args).some(key => key !== "op" && key !== "info")) {
+      result.warning = "Ignored extra fields. get_research only reads info and cannot dispatch children.";
+    }
+    return result;
+  }
   // Providers that flatten the planner schema's oneOf send one budget beside
   // requests[]. Fold it into every request that has none rather than drop it.
   const foldedBudgetRequests = [];

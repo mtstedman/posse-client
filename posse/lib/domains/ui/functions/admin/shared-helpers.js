@@ -11,7 +11,8 @@ import path from "path";
 import { C } from "../../../../shared/format/functions/colors.js";
 import { unlimitedCapacityGauge } from "../display/helpers/brand.js";
 import { getRuntimeDbPath, getRuntimeReportsDir } from "../../../runtime/functions/paths.js";
-import { getDefaultTierModel, getImageModelOptions, getProviderTierDefaults } from "../../../providers/functions/model-catalog.js";
+import { resolveCliTierSetting } from "../../../providers/functions/model-catalog-validate.js";
+import { usesCliModelCatalog, getDefaultTierModel, getImageModelOptions, getProviderTierDefaults } from "../../../providers/functions/model-catalog.js";
 import { fit as fitAnsi, stripAnsi } from "../../../../shared/format/functions/ansi.js";
 import { formatRelativeTime as fmtRelativeTime, formatTokens as fmtTokens } from "../../../../shared/format/functions/units.js";
 import { getAdminSettingPresentation, toDisplaySettingKey } from "../../../settings/functions/admin-catalog.js";
@@ -68,6 +69,13 @@ export function finiteNumber(value) {
 }
 
 export function resolveEffectiveModelSetting(def, stored) {
+  if (def.tier && usesCliModelCatalog(def.provider)) {
+    return {
+      storedValue: stored || "",
+      effectiveModel: resolveCliTierSetting(def.provider, def.tier, stored, { warn: false }),
+      source: stored ? "global" : "default",
+    };
+  }
   const providerDefaults = getModelProviderDefaults(def.provider);
   const baseModel = def.tier ? providerDefaults?.[def.tier]?.model : null;
   let effectiveModel = "";
@@ -175,6 +183,9 @@ export function getModelProviderDefaults(provider) {
 
 export function formatModelSettingDisplayValue(entry) {
   if (!entry) return "";
+  if (entry.effective_model && entry.setting_value && entry.effective_model !== entry.setting_value) {
+    return `${entry.effective_model} (saved: ${entry.setting_value})`;
+  }
   if (entry.setting_value) return `${entry.setting_value}`;
   if (entry.effective_model) return `${entry.effective_model}`;
   return "";

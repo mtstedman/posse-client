@@ -755,6 +755,15 @@ export function createAgentHandoffPacketTable(db) {
       FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE CASCADE,
       FOREIGN KEY (attempt_id) REFERENCES job_attempts(id) ON DELETE SET NULL
     );
+    CREATE TABLE IF NOT EXISTS agent_research_findings (
+      job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+      finding_id INTEGER NOT NULL CHECK (finding_id > 0),
+      batch_id TEXT NOT NULL,
+      agent_call_id INTEGER NOT NULL REFERENCES agent_handoff_packets(agent_call_id) ON DELETE CASCADE,
+      claim_index INTEGER NOT NULL CHECK (claim_index >= 0),
+      PRIMARY KEY (job_id, finding_id),
+      UNIQUE (agent_call_id, claim_index)
+    );
     CREATE INDEX IF NOT EXISTS idx_agent_handoff_packets_job
       ON agent_handoff_packets(job_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_agent_handoff_packets_status

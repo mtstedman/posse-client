@@ -629,13 +629,13 @@ export function getCodexLaunchState() {
 }
 
 export function isReady() {
+  const auth = resolveCodexAuthModeInternal({ configuredMode: getConfiguredCodexAuthMode() });
+  if (!auth.ok) return { ready: false, reason: auth.reason };
   try {
     verifyProviderDispatchCapabilitiesSync("codex");
   } catch (error) {
     return { ready: false, reason: String(error?.message || error) };
   }
-  const auth = resolveCodexAuthModeInternal({ configuredMode: getConfiguredCodexAuthMode() });
-  if (!auth.ok) return { ready: false, reason: auth.reason };
   return { ready: true, reason: null };
 }
 

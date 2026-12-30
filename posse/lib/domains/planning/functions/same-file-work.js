@@ -123,7 +123,7 @@ function evaluatePair(ctx, job, prior, a, b) {
   if (["priority", "model_tier", "reasoning_effort", "provider"].some(k => (job[k] ?? null) !== (candidate[k] ?? null))
     || ["dev_mode", "deepthink_budget", "deepthink", "verification_difficulty", "planner_complexity_score",
       "planner_failure_cost_score", "planner_risk_score", "_task_ab_test_command", "_environment_setup_gate_id", "skills", "risk", "risk_tags", "scope_confidence", "test_command",
-      "_assess_model_tier", "_assess_reasoning_effort", "_assess_pass_confidence_floor", "_repository_verification_plan_snapshot"]
+      "_shared_plan_context", "_assess_model_tier", "_assess_reasoning_effort", "_assess_pass_confidence_floor", "_repository_verification_plan_snapshot"]
       .some(k => !isDeepStrictEqual(a[k], b[k]))) return D.POLICY;
   const link = pendingDependencyLinks.find(entry => entry.jobId === job.id);
   const order = dependencyOrder({ ...ctx, prior, link, job });

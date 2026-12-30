@@ -41,9 +41,9 @@ import {
   assertProviderAvailableForRun,
   selectProviderName,
 } from "../../providers/functions/provider.js";
-import { getDefaultTierModel } from "../../providers/functions/model-catalog.js";
+import { getDefaultTierModel, usesCliModelCatalog } from "../../providers/functions/model-catalog.js";
 import { markProviderErrorObserved, providerErrorSource } from "../../providers/functions/shared/api-resilience.js";
-import { resolveEffectiveTierModel } from "../../providers/functions/model-catalog-validate.js";
+import { resolveEffectiveTierModel, resolveCliModelRetry } from "../../providers/functions/model-catalog-validate.js";
 import { C } from "../../../shared/format/functions/colors.js";
 import { agentCommentaryNoteObservation } from "../../conversation/functions/commentary-notes.js";
 import { beginToolInvocation, filterProviderToolUseReplay, finishToolInvocation, getObservationContext, isWebToolName, reconcileProviderToolUseReplay, recordObservation, recordProviderToolBatchObservations, recordToolUseObservations, runWithObservationContext } from "../../observability/functions/observations.js";
@@ -133,8 +133,10 @@ function terminalHandoffContractChars(options = {}) {
 }
 
 const RUNTIME_MODEL_ERROR_PATTERNS = [
-  /\b(?:model|deployment)\b[^\n]{0,160}\b(?:does\s+not\s+exist|unsupported|is\s+not\s+supported|not\s+supported|does\s+not\s+support)\b/i,
-  /\b(?:unknown|unsupported|invalid)\s+model\b/i,
+  /\b(?:model|deployment)\b(?:[:\s"'\x60]+[\w.\[\]-]+["'\x60]?)?\s+(?:is\s+)?(?:does\s+not\s+exist|unsupported|not\s+supported|not\s+found|unavailable)\b/i,
+  /\bmodel_not_found\b/i,
+  /\b(?:unknown|unsupported|invalid)\s+model\b(?!\s+(?:parameter|option|setting|argument|feature|capability))/i,
+  /\bmodel\b[^\n]{0,150}\b(?:may not exist|has been retired)\b/i,
   /\bnot\s+supported\s+when\s+using\s+codex\b/i,
   /\b(?:do\s+not|don't|does\s+not)\s+have\s+access\b[^\n]{0,100}\bmodel\b/i,
 ];
@@ -273,6 +275,7 @@ function resolveProviderExecutionModelName(provider, modelName, options = {}) {
 function resolveRuntimeModelFallback(providerName, tier, attemptedModel) {
   const providerKey = String(providerName || "").trim().toLowerCase();
   const tierKey = String(tier || "standard").trim().toLowerCase();
+  if (usesCliModelCatalog(providerKey)) return resolveCliModelRetry(providerKey, tierKey, attemptedModel);
   const fallback = getDefaultTierModel(providerKey, tierKey);
   const effectiveFallback = resolveEffectiveTierModel(providerKey, tierKey, fallback).model || fallback || null;
   if (!effectiveFallback) return null;
@@ -2970,6 +2973,10 @@ export class TrackedProviderClient {
         if (killReason) activeErr._killReason = killReason;
         throw activeErr;
       }
+      // A CLI model rejection is local to this request. Do not bypass
+      // the price guard by escalating to another provider or mute the
+      // current provider for unrelated jobs.
+      if (usesCliModelCatalog(providerName) && isRuntimeModelError(activeErr)) throw activeErr;
       if (this.isProviderError(activeErr) || isRuntimeModelError(activeErr)) {
         recordAttemptedProvider(attemptedProviders, providerName);
         let quotaFailure = this.isProviderError(activeErr)

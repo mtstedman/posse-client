@@ -118,7 +118,7 @@ export function publicEntry(entry) {
   if (entry.status === SUB_AGENT_ENTRY_STATUSES.COMPLETED) {
     return {
       id: entry.id,
-      handle: entry.handle,
+      ...(entry.profile === RESEARCH_CHILD_PROFILE ? {} : { handle: entry.handle }),
       status: SUB_AGENT_ENTRY_STATUSES.COMPLETED,
       packet: entry.packet,
       ...coverage,
@@ -128,16 +128,16 @@ export function publicEntry(entry) {
   if ([SUB_AGENT_ENTRY_STATUSES.FAILED, SUB_AGENT_ENTRY_STATUSES.CANCELLED, SUB_AGENT_ENTRY_STATUSES.TIMED_OUT].includes(entry.status)) {
     return {
       id: entry.id,
-      handle: entry.handle,
+      ...(entry.profile === RESEARCH_CHILD_PROFILE ? {} : { handle: entry.handle }),
       status: entry.status,
       error: entry.error,
       ...(entry.profile === RESEARCH_CHILD_PROFILE && entry.status !== SUB_AGENT_ENTRY_STATUSES.CANCELLED
-        ? { retry_guidance: "An identical dispatch replays this settled result. If research is still needed and child budget remains, narrow or reword the question; otherwise continue with available evidence or report the gap." }
+        ? { retry_guidance: "An identical dispatch replays this settled result. Use available findings, check remaining gaps yourself or report the blocker." }
         : {}),
       ...coverage,
       ...(entry.usage ? { usage: entry.usage } : {}),
     };
   }
-  return { id: entry.id, handle: entry.handle, status: entry.status };
+  return { id: entry.id, ...(entry.profile === RESEARCH_CHILD_PROFILE ? {} : { handle: entry.handle }), status: entry.status };
 }
 

@@ -37,20 +37,23 @@ function getStoredCodexModelCandidates() {
   ]);
 }
 
-export function getCurrentCodexModels({ includeKnown = true } = {}) {
+export function getCurrentCodexModels({ includeKnown = true, authMode = "oauth" } = {}) {
   const tierModels = [
-    getModelTierConfig("cheap").model,
-    getModelTierConfig("standard").model,
-    getModelTierConfig("strong").model,
+    getModelTierConfig("cheap", authMode).model,
+    getModelTierConfig("standard", authMode).model,
+    getModelTierConfig("strong", authMode).model,
   ];
+  const supported = getMergedTextModels("codex", { authMode });
   const candidates = [
     ...getStoredCodexModelCandidates(),
     ...tierModels,
     // Merged catalog (builtin + remote, deprecated excluded) so newly
     // published codex models become probe candidates without a client patch.
-    ...(includeKnown ? getMergedTextModels("codex") : []),
+    ...(includeKnown ? supported : []),
   ];
-  return uniqueModels(candidates);
+  // Saved overrides may predate a retirement. Keep explicit probes possible,
+  // but avoid spending a default validation request on a known rejection.
+  return uniqueModels(candidates).filter(model => supported.includes(model));
 }
 
 async function defaultProbe({
@@ -99,7 +102,7 @@ export async function validateCodexModels({
   authMode = "oauth",
   probe = defaultProbe,
 } = {}) {
-  const targetModels = uniqueModels(Array.isArray(models) ? models : getCurrentCodexModels({ includeKnown: true }));
+  const targetModels = uniqueModels(Array.isArray(models) ? models : getCurrentCodexModels({ includeKnown: true, authMode }));
   const results = [];
   for (const model of targetModels) {
     const probeResult = await probe({

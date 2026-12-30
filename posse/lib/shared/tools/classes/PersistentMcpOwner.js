@@ -42,7 +42,7 @@ import { addSearchSymbolHints } from "../functions/mcp-owner-search-hints.js";
 import { NativeAuthHandshake } from "../../native/classes/NativeAuthHandshake.js";
 import { ContextMeter } from "../../classes/ContextMeter.js";
 import { AGENT_HANDOFF_RECEIPT_NOTIFICATION } from "../../../catalog/handoff.js";
-import { SUB_AGENT_ERROR_CODES } from "../../../catalog/sub-agent.js";
+import { GET_RESEARCH, SUB_AGENT_ERROR_CODES } from "../../../catalog/sub-agent.js";
 import { agentHandoffTerminator } from "../../../domains/handoff/classes/AgentHandoffTerminator.js";
 import { acknowledgeWebResearchHandoffReceipt } from "../../../domains/web-research/classes/WebResearchRuntime.js";
 import { teamManagedToolAdmitted } from "../../../domains/pairing/functions/team-managed-write.js";
@@ -2129,7 +2129,8 @@ export class PersistentMcpOwner {
         const plannerReadRejection = reservePlannerRead(session, policy, requested);
         if (plannerReadRejection) {
           recordOwnerToolObservation({ session, toolName, toolArgs, result: plannerReadRejection,
-            durationMs: 0, observationDetail: { planner_read_budget_exhausted: true } });
+            durationMs: 0, observationDetail: plannerReadRejection.structuredContent?.error?.code === SUB_AGENT_ERROR_CODES.CHILDREN_PENDING
+              ? { planner_research_pending: true } : { planner_read_budget_exhausted: true } });
           sendResponse(res, 200, { ok: true, bootId: this.bootId, sessionId: id,
             message: mcpToolResultMessage(message, plannerReadRejection) });
           return;
@@ -2567,6 +2568,7 @@ export class PersistentMcpOwner {
                 wait_ms: toolArgs?.wait_ms ?? null,
                 request_count: Array.isArray(result?.requests) ? result.requests.length : null,
                 results: subAgentObservationResults(result?.results),
+                ...(result?.findings ? { finding_count: result.findings.length } : {}),
                 parent_agent_call_id: session?.bootConfig?.agentCallId ?? null,
                 duration_ms: Date.now() - startedAt,
               },
@@ -2596,7 +2598,7 @@ export class PersistentMcpOwner {
             );
             // This path answers directly, so a completed dispatch ends the
             // planner's triage count here rather than in the notice hook.
-            if (requested.name === "dispatch_agent") notePlannerTriageCall(session, policy, requested);
+            if (requested.name === "dispatch_agent" && toolArgs?.op !== GET_RESEARCH) notePlannerTriageCall(session, policy, requested);
             sendResponse(res, 200, {
               ok: true,
               bootId: this.bootId,

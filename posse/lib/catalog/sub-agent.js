@@ -7,6 +7,7 @@ import { readonlySet } from "./readonly-collections.js";
 import { AGENT_HANDOFF_PROFILES } from "./handoff.js";
 
 export const RESEARCH_CHILD_PROFILE = AGENT_HANDOFF_PROFILES.RESEARCH_INVESTIGATION;
+export const GET_RESEARCH = "get_research";
 export const RESEARCH_CHILD_PROMPT_PROFILE = "researcher_code_child";
 // A research child's full compact report, surfaced to the parent only when a
 // multi-child tool result would otherwise cross the physical client limit.
@@ -18,6 +19,7 @@ export const SUB_AGENT_OBSERVATION_TYPES = Object.freeze({
   BRIEF_OVERLAP: "research.brief_overlap",
   INTENT_OVERSIZED: "sub_agent.intent_oversized",
   RESEARCH_EXPAND: "sub_agent.research_expand",
+  RESEARCH_INDEX_FAILED: "sub_agent.research_index_failed",
 });
 // The per-file source brief a research batch expands its cited hunks into.
 export const RESEARCH_SOURCE_BRIEF_OBJECT_TYPE = "source_brief";
@@ -32,7 +34,7 @@ export const RESEARCH_EXPANSION_REASONS = Object.freeze({
   PATH_UNRESOLVED: "path_unresolved",
   LINE_RANGE_UNRESOLVED: "line_range_unresolved",
 });
-export const RESEARCH_EXPANSION_USAGE_GUIDANCE = "The brief is already visible. Cite each expanded selector (files[].ref) as written. child_selector and source_ref identify researcher evidence only. Verify unexpanded claims before citing them.";
+export const RESEARCH_EXPANSION_USAGE_GUIDANCE = "Any returned brief is already visible. Cite files[].ref only for shown lines. child_selector and source_ref identify researcher evidence only. For budget omissions request fewer IDs. Verify missing lines before citing them.";
 export const SUB_AGENT_EVIDENCE_OUTCOMES = Object.freeze({
   DELIVERED: "evidence_delivered",
   COVERED: "covered",
@@ -42,6 +44,10 @@ export const SUB_AGENT_EVIDENCE_OUTCOMES = Object.freeze({
 export const SUB_AGENT_LIMITS = Object.freeze({
   maxBatch: 3,
   maxResearchBatch: 8,
+  researchEnvelopeChars: 2000,
+  maxFindingTitleChars: 96,
+  maxRelatedFindings: 8,
+  maxUnavailableFindings: 32,
   maxInputs: 3,
   maxActiveChildren: 8,
   // The child lane is shared by every concurrent parent. A batch that does not

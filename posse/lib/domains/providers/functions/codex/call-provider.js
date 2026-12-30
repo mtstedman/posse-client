@@ -17,7 +17,7 @@ import { getMaxOutputTokensForProvider } from "../shared/turns.js";
 import { normalizeMaxOutputTokens } from "../shared/output-limits.js";
 import { buildCodexResearchMcpGuidance } from "./prompt-blocks.js";
 import { getConfiguredCodexAuthMode, resolveCodexAuthModeInternal } from "./auth.js";
-import { getMaxTurns, getModelOverride, getModelTierConfig, normalizeModelForAuthMode } from "./model-config.js";
+import { getMaxTurns, getModelOverride, getModelTierConfig } from "./model-config.js";
 import { buildCodexAtlasAttachmentAsync, buildCodexDeveloperInstructionRoute, buildCodexNativeMcpAttachmentAsync, codexBaseInstructionsForRole } from "./request-builders.js";
 import { normalizeCodexSessionHandle } from "./session.js";
 import { runWithTerminalUsageFlush } from "./terminal-usage-flush.js";
@@ -135,12 +135,11 @@ export async function callProvider(promptText, {
 
   let cleanupDeterministicMcpSession = () => {};
   try {
-    const tierConfig = getModelTierConfig(modelTier);
     const authResolution = resolveCodexAuthModeInternal({ configuredMode: getConfiguredCodexAuthMode() });
     if (!authResolution.ok) throw new Error(authResolution.reason);
     const preferredAuthMode = authResolution.mode;
-    const requestedModel = selectExecutionModel({ jobModelName: modelName, globalModelOverride: getModelOverride(), tierModel: tierConfig.model });
-    const modelToUse = normalizeModelForAuthMode(requestedModel, preferredAuthMode);
+    const tierConfig = getModelTierConfig(modelTier, preferredAuthMode);
+    const modelToUse = selectExecutionModel({ jobModelName: modelName, globalModelOverride: getModelOverride(), tierModel: tierConfig.model });
     const turnLimit = maxTurns || getMaxTurns(role, modelTier, complexity, filesToModifyCount, deepthink);
     const outputTokenLimit = normalizeMaxOutputTokens(maxOutputTokens)
       || getMaxOutputTokensForProvider("codex", { role });

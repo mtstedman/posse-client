@@ -2,12 +2,10 @@ import { numberedSourceLines } from "../../handoff/functions/helpers/evidence-pr
 import { RAW_SOURCE_LINES_ENCODING } from "../../../catalog/source-display.js";
 import { HASH_REF_ALIAS_MAX_CHARS } from "../../../catalog/hash-store.js";
 import {
-  RESEARCH_CHILD_PROFILE,
   RESEARCH_EXPANSION_REASONS,
   RESEARCH_EXPANSION_SOURCE,
   RESEARCH_EXPANSION_USAGE_GUIDANCE,
   RESEARCH_SOURCE_BRIEF_OBJECT_TYPE,
-  SUB_AGENT_ENTRY_STATUSES,
   SUB_AGENT_LIMITS,
   SUB_AGENT_OBSERVATION_TYPES,
 } from "../../../catalog/sub-agent.js";
@@ -20,8 +18,7 @@ import { surfaceHashRefForContext } from "../../queue/functions/hash-refs.js";
 import { hashRefModelVisibility } from "../../../shared/tools/functions/fetch-ref-policy.js";
 import { normalizedEvidenceSourceWindows } from "../../../shared/tools/functions/source-evidence.js";
 
-// Expansion annotates each cited evidence occurrence in place after the
-// child's compact report was fitted to the planner's result cap. The reason
+// Expansion annotates copies of the selected citations. The reason
 // is bounded to JSON-safe characters so that growth has a fixed ceiling.
 function expansionReason(error) {
   const raw = String(error?.message || RESEARCH_EXPANSION_REASONS.SOURCE_UNAVAILABLE).replace(/[^\w .:/#-]+/g, " ").trim();
@@ -32,16 +29,12 @@ function expansionReason(error) {
 // either the issued brief selector and provenance or an omission reason.
 export function researchExpansionAnnotationChars() {
   const refChars = HASH_REF_ALIAS_MAX_CHARS + 2;
-  const expanded = ',"expanded":true'.length
+  const expanded = ',"expanded":true,"fitted":true'.length
     + ',"expanded_ref":'.length + refChars
     + ',"source_ref":'.length + refChars;
   const omitted = ',"expanded":false'.length
     + ',"expansion_reason":'.length + SUB_AGENT_LIMITS.maxExpansionReasonChars + 2;
   return ',"child_selector":'.length + Math.max(expanded + refChars, omitted);
-}
-
-function claimDetail(claim) {
-  return Array.isArray(claim) ? claim[1] : claim;
 }
 
 function lineOffsets(text) {
@@ -185,14 +178,35 @@ function renderHunk(hunk) {
   ].join("\n");
 }
 
-function groupCandidates(candidates) {
-  const groups = new Map();
-  for (const candidate of candidates.filter((item) => item.selected)) {
-    const key = `${candidate.path}\0${candidate.sourceHash}`;
-    if (!groups.has(key)) groups.set(key, { path: candidate.path, sourceHash: candidate.sourceHash, candidates: [] });
-    groups.get(key).candidates.push(candidate);
+// Two reads of one file can have different payload hashes because the
+// windows differ. Never join incompatible versions or disagreeing lines.
+function compatibleSources(left, right) {
+  if (left.repository !== right.repository || left.version !== right.version) return false;
+  if (left.sourceHash === right.sourceHash) return true;
+  if (!left.sourceLines || !right.sourceLines) return false;
+  const start = Math.max(left.start, right.start);
+  const end = Math.min(left.end, right.end);
+  // Disjoint source windows can share a brief without asserting that the
+  // intervening lines were read. Conflicting overlaps remain separate.
+  for (let line = start; line <= end; line++) {
+    if (left.sourceLines[line - left.start] !== right.sourceLines[line - right.start]) return false;
   }
-  return [...groups.values()];
+  return true;
+}
+
+function groupCandidates(candidates) {
+  const groups = [];
+  for (const candidate of candidates) {
+    if (!candidate.selected) continue;
+    let group = groups.find((item) => item.path === candidate.path
+      && item.candidates.every((other) => compatibleSources(candidate, other)));
+    if (!group) {
+      group = { path: candidate.path, candidates: [] };
+      groups.push(group);
+    }
+    group.candidates.push(candidate);
+  }
+  return groups;
 }
 
 function renderedGroups(candidates) {
@@ -205,6 +219,17 @@ function renderedGroups(candidates) {
     ].join("\n");
     return { ...group, children, hunks, body };
   });
+}
+
+function fileSummary(group) {
+  return {
+    path: group.path,
+    source_refs: [...new Set(group.candidates.map((candidate) => candidate.sourceRef))],
+    hunks: group.hunks.map((hunk) => ({
+      start: hunk.start, end: hunk.end, claims: [...hunk.claims], source_refs: [...hunk.sourceRefs],
+    })),
+    expanded_chars: group.body.length,
+  };
 }
 
 function markFailure(occurrence, reason) {
@@ -230,77 +255,76 @@ function sourceBriefMetadata(group, parentContext, payloadLength, visible = fals
   };
 }
 
-export function expandResearchBatchEvidence(batch, {
+export function expandResearchBatchEvidence(selections, {
   resolveEvidenceSource,
   expandChars = 0,
+  transportChars = SUB_AGENT_LIMITS.transportResultTargetChars,
 } = {}) {
   const cap = Math.max(0, Number(expandChars) || 0);
   const candidates = [];
   const byIdentity = new Map();
   const occurrences = [];
 
-  for (const entry of batch.entries || []) {
-    if (entry.status !== SUB_AGENT_ENTRY_STATUSES.COMPLETED || entry.profile !== RESEARCH_CHILD_PROFILE
-      || entry.agentType !== "code" || !entry.sourceContext) continue;
-    let claimNumber = 0;
-    for (const handoff of entry.packet?.handoffs || []) {
-      for (const claim of handoff?.report?.claims || []) {
-        claimNumber += 1;
-        const detail = claimDetail(claim);
-        for (const evidence of detail?.evidence || []) {
-          const original = evidence.selector ?? { ...evidence };
-          evidence.child_selector = original;
-          delete evidence.selector;
-          delete evidence.ref;
-          const occurrence = { entry, evidence, claimId: `${entry.id}#${claimNumber}` };
-          occurrences.push(occurrence);
-          if (!cap) {
-            markFailure(occurrence, RESEARCH_EXPANSION_REASONS.DISABLED);
-            continue;
-          }
-          try {
-            const parsed = parseAgentHandoffEvidenceSelector(original);
-            const sourceRef = parsed.ref;
-            const source = resolveEvidenceSource(entry.sourceContext, sourceRef);
-            if (!source?.payload_text) throw new Error(RESEARCH_EXPANSION_REASONS.SOURCE_UNAVAILABLE);
-            const selector = boundedSelector(original, source);
-            let materialized = materializeAgentHandoffEvidenceSelector(selector, entry.sourceContext, { allowDisjointSource: true });
-            let excerpt = String(materialized.excerpt || "");
-            let excerptLines = excerpt.replace(/\r\n?/g, "\n").split("\n");
-            if (overHunkLimit(excerptLines, excerpt)) {
-              const fitted = fittedSelector(selector, excerptLines);
-              if (!fitted) throw new Error(RESEARCH_EXPANSION_REASONS.HUNK_LIMIT);
-              materialized = materializeAgentHandoffEvidenceSelector(fitted, entry.sourceContext, { allowDisjointSource: true });
-              excerpt = String(materialized.excerpt || "");
-              excerptLines = excerpt.replace(/\r\n?/g, "\n").split("\n");
-              if (overHunkLimit(excerptLines, excerpt)) throw new Error(RESEARCH_EXPANSION_REASONS.HUNK_LIMIT);
-              occurrence.fitted = true;
-            }
-            const visibleRange = visiblePayloadRange(source, materialized);
-            if (!visibleRange) throw new Error(RESEARCH_EXPANSION_REASONS.VISIBILITY_RANGE_UNRESOLVED);
-            const path = materialized.path || materialized.provenance?.path || evidence.path || source.metadata?.path;
-            if (!path) throw new Error(RESEARCH_EXPANSION_REASONS.PATH_UNRESOLVED);
-            const start = Number(materialized.source_start_line ?? materialized.lines?.start);
-            const end = Number(materialized.source_end_line ?? materialized.lines?.end);
-            if (!Number.isInteger(start) || !Number.isInteger(end) || end < start) throw new Error(RESEARCH_EXPANSION_REASONS.LINE_RANGE_UNRESOLVED);
-            const identity = `${path}\0${source.content_hash}\0${start}\0${end}\0${excerpt}`;
-            let candidate = byIdentity.get(identity);
-            if (!candidate) {
-              candidate = {
-                path, start, end, excerpt, sourceRef, sourceHash: source.content_hash,
-                source, visibleRange, selected: false, claims: new Set(), children: new Set(), occurrences: [],
-              };
-              byIdentity.set(identity, candidate);
-              candidates.push(candidate);
-            }
-            candidate.claims.add(occurrence.claimId);
-            candidate.children.add(entry.id);
-            candidate.occurrences.push(occurrence);
-            occurrence.candidate = candidate;
-          } catch (error) {
-            markFailure(occurrence, expansionReason(error));
-          }
+  for (const { entry, finding } of selections) {
+    for (const evidence of finding.evidence || []) {
+      const original = evidence.selector ?? { ...evidence };
+      evidence.child_selector = original;
+      delete evidence.selector;
+      delete evidence.ref;
+      const occurrence = { evidence, claimId: finding.id };
+      occurrences.push(occurrence);
+      if (!cap) {
+        markFailure(occurrence, RESEARCH_EXPANSION_REASONS.DISABLED);
+        continue;
+      }
+      try {
+        const parsed = parseAgentHandoffEvidenceSelector(original);
+        const sourceRef = parsed.ref;
+        const source = resolveEvidenceSource(entry.sourceContext, sourceRef);
+        if (!source?.payload_text) throw new Error(RESEARCH_EXPANSION_REASONS.SOURCE_UNAVAILABLE);
+        // Compaction can leave a path qualifier beside the selector. Keep
+        // it when one ref contains matching line numbers in several files.
+        const selector = parsed.start != null && evidence.path && !parsed.path
+          ? { ref: sourceRef, path: evidence.path, lines: { start: parsed.start, end: parsed.end } }
+          : boundedSelector(original, source);
+        let materialized = materializeAgentHandoffEvidenceSelector(selector, entry.sourceContext, { allowDisjointSource: true });
+        let excerpt = String(materialized.excerpt || "");
+        let excerptLines = excerpt.replace(/\r\n?/g, "\n").split("\n");
+        if (overHunkLimit(excerptLines, excerpt)) {
+          const fitted = fittedSelector(selector, excerptLines);
+          if (!fitted) throw new Error(RESEARCH_EXPANSION_REASONS.HUNK_LIMIT);
+          materialized = materializeAgentHandoffEvidenceSelector(fitted, entry.sourceContext, { allowDisjointSource: true });
+          excerpt = String(materialized.excerpt || "");
+          excerptLines = excerpt.replace(/\r\n?/g, "\n").split("\n");
+          if (overHunkLimit(excerptLines, excerpt)) throw new Error(RESEARCH_EXPANSION_REASONS.HUNK_LIMIT);
+          occurrence.fitted = true;
         }
+        const visibleRange = visiblePayloadRange(source, materialized);
+        if (!visibleRange) throw new Error(RESEARCH_EXPANSION_REASONS.VISIBILITY_RANGE_UNRESOLVED);
+        const path = materialized.path || materialized.provenance?.path || evidence.path || source.metadata?.path;
+        if (!path) throw new Error(RESEARCH_EXPANSION_REASONS.PATH_UNRESOLVED);
+        const start = Number(materialized.source_start_line ?? materialized.lines?.start);
+        const end = Number(materialized.source_end_line ?? materialized.lines?.end);
+        if (!Number.isInteger(start) || !Number.isInteger(end) || end < start) throw new Error(RESEARCH_EXPANSION_REASONS.LINE_RANGE_UNRESOLVED);
+        const identity = `${sourceRef}\0${path}\0${source.content_hash}\0${start}\0${end}\0${excerpt}`;
+        let candidate = byIdentity.get(identity);
+        if (!candidate) {
+          candidate = {
+            path, start, end, excerpt, sourceRef, sourceHash: source.content_hash,
+            repository: materialized.provenance?.repository_identity,
+            version: materialized.provenance?.source_version,
+            sourceLines: materialized.provenance?.line_semantics === "source" && excerptLines.length === end - start + 1
+              ? excerptLines : null,
+            source, visibleRange, selected: false, claims: new Set(), children: new Set(), occurrences: [],
+          };
+          byIdentity.set(identity, candidate);
+          candidates.push(candidate);
+        }
+        candidate.claims.add(occurrence.claimId);
+        candidate.children.add(entry.id);
+        candidate.occurrences.push(occurrence);
+      } catch (error) {
+        markFailure(occurrence, expansionReason(error));
       }
     }
   }
@@ -308,11 +332,12 @@ export function expandResearchBatchEvidence(batch, {
   for (const candidate of candidates) {
     candidate.selected = true;
     const groups = renderedGroups(candidates);
-    const chars = groups.map((group) => group.body).join("\n\n").length;
-    if (groups.length > SUB_AGENT_LIMITS.maxExpandedFiles || chars > cap) candidate.selected = false;
+    const brief = groups.map((group) => group.body).join("\n\n");
+    const size = JSON.stringify(brief).length + JSON.stringify(groups.map(fileSummary)).length;
+    if (groups.length > SUB_AGENT_LIMITS.maxExpandedFiles || brief.length > cap || size > transportChars) candidate.selected = false;
   }
 
-  const parentContext = batch.entries?.[0]?.parentContext || {};
+  const parentContext = selections[0]?.entry.parentContext || {};
   const groups = renderedGroups(candidates);
   const files = [];
   const briefParts = [];
@@ -381,23 +406,12 @@ export function expandResearchBatchEvidence(batch, {
       continue;
     }
     briefParts.push(draft);
-    const hunks = group.hunks.map((hunk) => ({
-      start: hunk.start,
-      end: hunk.end,
-      claims: [...hunk.claims],
-      source_refs: [...hunk.sourceRefs],
-    }));
-    files.push({
-      path: group.path,
-      ref,
-      source_refs: [...new Set(group.candidates.map((candidate) => candidate.sourceRef))],
-      hunks,
-      expanded_chars: draft.length,
-    });
+    files.push({ ...fileSummary(group), ref });
     for (const candidate of group.candidates) {
       for (const occurrence of candidate.occurrences) {
         occurrence.evidence.selector = ref;
         occurrence.evidence.expanded = true;
+        if (occurrence.fitted) occurrence.evidence.fitted = true;
         occurrence.evidence.expanded_ref = ref;
         occurrence.evidence.source_ref = candidate.sourceRef;
         delete occurrence.evidence.expansion_reason;
@@ -422,7 +436,9 @@ export function expandResearchBatchEvidence(batch, {
   const result = {
     files,
     brief,
-    ...(files.length && brief ? { usage_guidance: RESEARCH_EXPANSION_USAGE_GUIDANCE } : {}),
+    usage_guidance: RESEARCH_EXPANSION_USAGE_GUIDANCE,
+    ...(new Set(files.map((file) => file.path)).size < files.length
+      ? { warning: "Separate briefs for the same path may disagree. Verify conflicts before relying on them." } : {}),
     expanded_chars: brief.length,
     expanded_hunks: files.reduce((sum, file) => sum + file.hunks.length, 0),
     omitted: occurrences.filter((occurrence) => occurrence.evidence.expanded !== true).length,

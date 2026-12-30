@@ -395,6 +395,7 @@ function recordPromptSectionAccounting(packet, composed, { readSetting = getSett
         user_prompt_chars: composed.userPrompt?.length || 0,
         enrichment_chars: composed.enrichment?.length || 0,
         recipient: packet?.recipient || packet?.job_type || null,
+        prompt_version: metadata.prompt_version || null,
         local_sections: Array.isArray(composed.localSections) ? composed.localSections : [],
         sections: Array.isArray(metadata.sections) ? metadata.sections : null,
         sections_dropped: Array.isArray(metadata.sections_dropped) ? metadata.sections_dropped : [],

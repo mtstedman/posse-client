@@ -1001,11 +1001,32 @@ across the entire planner call, including follow-up batches. Explicit account
 settings continue to override the default. The shared child runtime admits up
 to 8 active children and queues batches when capacity is occupied.
 
-Each research batch collects child reports and evidence selectors in one
-response. Code evidence is deduplicated into a bounded source brief for that
-batch; web findings, reports, and nominated source snapshots have durable refs.
-The planner reconciles findings and carries supporting refs into its plan.
-There is no separate automatic synthesis pass across batches.
+A code researcher submits a short title in each `claim`, one or two sentences
+in its `summary`, and exact paths or refs with supporting line ranges. The
+researcher exits after handoff. Dispatch returns the status and summary of
+each report and a `findings` index with numeric IDs. The index marks uncited
+leads as unverified and links findings whose cited source lines overlap.
+A link alone does not establish agreement. Web findings, reports, and
+nominated source snapshots retain their durable refs.
+
+The planner selects findings in priority order with
+`dispatch_agent({ op: "get_research", info: [1, 3] })`. IDs are sequential
+within the job. SQLite associates them with internal batches and committed
+child handoffs. Only the active planner can retrieve its own findings, even
+when a selection spans several dispatches. Retrieval consumes no child slot.
+A mixed request returns its visible findings, up to 32 unavailable IDs in
+`unavailable_info`, and a count of malformed entries in `invalid_info_count`.
+If no ID is visible, correct the request using the returned index. If indexing
+fails or there is no planner job, dispatch returns inline reports with a
+warning and expands citations within the configured excerpt budget.
+
+The result includes selected findings and a source brief that merges matching
+overlaps. Cite the brief refs for the lines shown. The setting
+`planner_research_expand_chars` limits excerpts per retrieval (8,000 characters
+by default, zero disables excerpts). Check omission reasons and fitted ranges.
+Request fewer findings for budget omissions or use `remaining_info` for findings
+deferred by the transport limit. The planner checks remaining gaps directly
+after all researchers finish.
 
 ## Same-file work
 
@@ -1510,6 +1531,29 @@ starts, `auto` updates without prompting even in noninteractive starts, and `off
 skips startup updates. Set it from the CLI with
 `posse admin set startup_update_mode auto`. The command-line boot flags
 override this preference for that invocation; `--no-update-at-boot` takes priority.
+
+## Automatic CLI model selection
+
+Admin and provider requests use the selectable models in the installed CLI’s
+local catalog for Codex ChatGPT sign-in and Claude Code. Posse checks for
+changes on demand every 30 seconds. It uses the cached Remote catalog and
+built-in choices when the CLI catalog is missing, unreadable, ambiguous, or
+older than 24 hours. Codex API keys use the separate Remote and built-in list.
+Opening admin does not submit inference requests.
+
+With the default `model_catalog_enforcement=warn_and_fallback`, Posse keeps a
+stale saved value and uses an available successor or tier default. If neither
+is available it looks for a model in the same tier, then another available
+model. Check `posse admin describe --json` for `stored_value` and
+`effective_value`. Explicit job pins pass through unchanged. An undated Claude
+tier setting can resolve to a unique dated release. Custom endpoints and
+offline setups can use custom IDs through `posse admin set`.
+
+If the CLI rejects a model during a tracked request, Posse can retry once
+within the same provider and tier group. Known input, cached input and output
+rates must be no higher across all context lengths. The exclusion applies
+only to the failing request. A rejected `[1m]` variant leaves the base model
+available. A rejection with no safe alternative is returned to the caller.
 
 ## Upgrade Notes
 

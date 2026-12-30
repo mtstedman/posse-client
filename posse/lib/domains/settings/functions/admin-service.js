@@ -1,8 +1,10 @@
 import path from "node:path";
 
+import { resolveCliTierSetting } from "../../providers/functions/model-catalog-validate.js";
 import { SETTING_KEYS } from "../../../catalog/settings.js";
 import {
   MODEL_SETTING_DEFS,
+  usesCliModelCatalog,
   getDefaultImageModel,
   getDefaultTierModel,
 } from "../../providers/functions/model-catalog.js";
@@ -76,7 +78,9 @@ function modelState(def, projectDir) {
   const storedValue = settingValue(def.key, projectDir) || "";
   const options = getModelChoicesForEntry({ ...def, currentValue: storedValue });
   let effectiveValue = storedValue;
-  if (!effectiveValue) {
+  if (def.tier && usesCliModelCatalog(def.provider)) {
+    effectiveValue = resolveCliTierSetting(def.provider, def.tier, storedValue, { warn: false });
+  } else if (!effectiveValue) {
     effectiveValue = def.kind === "image"
       ? getDefaultImageModel(def.provider)
       : getDefaultTierModel(def.provider, def.tier);

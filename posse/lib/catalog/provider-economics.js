@@ -6,7 +6,7 @@ const OPENAI_LONG_CONTEXT_THRESHOLD = 272_000;
 const MODEL_ECONOMICS = Object.freeze([
   Object.freeze({
     providers: Object.freeze(["openai", "codex"]),
-    model: /^(?:gpt-5\.(4|5)|gpt-6(?:\.1-sol|-astra|-sol|-luna))(?:-|$)/,
+    model: /^(?:gpt-5\.(4|5)|gpt-6(?:\.1-terra|\.[12]-sol|\.[23]-astra|-astra|-sol|-luna))(?:-|$)/,
     exclude: /^gpt-5\.(4|5)-(mini|nano)(?:-|$)/,
     longContextThresholdTokens: OPENAI_LONG_CONTEXT_THRESHOLD,
     inputRateMultiplier: 2,
@@ -14,6 +14,15 @@ const MODEL_ECONOMICS = Object.freeze([
     outputRateMultiplier: 1.5,
     // Admission begins before the billing boundary, with room for estimator
     // error and one bounded result envelope.
+    admissionHeadroomTokens: 16_384,
+  }),
+  Object.freeze({
+    providers: Object.freeze(["claude"]),
+    model: /^(?:haiku|claude-haiku-5-5)$/,
+    longContextThresholdTokens: 100_000,
+    inputRateMultiplier: 5,
+    cachedInputRateMultiplier: 5,
+    outputRateMultiplier: 5,
     admissionHeadroomTokens: 16_384,
   }),
 ]);
@@ -27,7 +36,7 @@ export function providerModelEconomics(provider, modelName) {
   const modelKey = normalized(modelName);
   for (const rule of MODEL_ECONOMICS) {
     if (!rule.providers.includes(providerKey)) continue;
-    if (!rule.model.test(modelKey) || rule.exclude.test(modelKey)) continue;
+    if (!rule.model.test(modelKey) || rule.exclude?.test(modelKey)) continue;
     return rule;
   }
   return null;

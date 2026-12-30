@@ -14,7 +14,7 @@ import { SETTING_DEFINITIONS } from "../../../catalog/setting-definitions.js";
 //   admin-visible by default, and specialized admin sections can still filter
 //   provider/model/internal rows into their own renderers.
 
-import { PROVIDER_LABELS, getDefaultTierModel } from "../../providers/functions/model-catalog.js";
+import { PROVIDER_LABELS, getDefaultTierModel, usesCliModelCatalog } from "../../providers/functions/model-catalog.js";
 import "../../providers/functions/roles.js";
 
 // Value enums for individual settings live in the catalogue (split by domain
@@ -71,7 +71,8 @@ export const SETTINGS_CATALOG = SETTING_DEFINITIONS.map((entry) => {
   const match = entry.key.match(/^(.*)_model_(cheap|standard|strong)$/);
   if (!match) return entry;
   const [, provider, tier] = match;
-  const model = getDefaultTierModel(provider, tier);
+  // Account-specific models are resolved when the picker opens, after settings load.
+  const model = usesCliModelCatalog(provider) ? "automatic" : getDefaultTierModel(provider, tier);
   return { ...entry, description: `${PROVIDER_LABELS[provider]} model for ${tier} tier${model ? ` (empty = ${model})` : ""}` };
 });
 

@@ -29,7 +29,7 @@ import {
 import { FINAL_REVIEW_CHECKS, FINAL_REVIEW_VERDICTS } from "./final-review.js";
 import { JOB_ASSESSOR_CONFIDENCE, PLANNER_ALLOWED_JOB_TYPES } from "./job.js";
 import { FEEDBACK_PHASES, FEEDBACK_STATUSES } from "./work-item-interactions.js";
-import { SUB_AGENT_LIMITS, SUB_AGENT_PROTOCOL } from "./sub-agent.js";
+import { GET_RESEARCH, SUB_AGENT_LIMITS, SUB_AGENT_PROTOCOL } from "./sub-agent.js";
 import { ARTIFACT_TASK_MODE_VALUES, SPRITE_SHEET_FIT_MODES, SPRITE_SHEET_LIMITS, TASK_MODE_VALUES } from "./artifact.js";
 import {
   DOWNLOAD_FILE_LIMITS,
@@ -1784,7 +1784,7 @@ export const TOOL_AGENT_HANDOFF_CITATION = semanticRoleTool({
 export const TOOL_AGENT_HANDOFF_RESEARCH_CHILD = {
   type: "function",
   name: "agent_handoff",
-  description: "Return your investigation outcome and report to the planner. Every claim must cite visible evidence from your own reads. The receipt ends generation.",
+  description: "Return your investigation outcome and report to the planner. Use claim for a short title and summary for one or two sentences. Cite only the supporting path or ref and exact lines from your own reads. Omit code excerpts. The receipt ends generation.",
   parameters: {
     type: "object",
     properties: {
@@ -2118,10 +2118,12 @@ export const TOOL_DISPATCH_AGENT = {
 
 export const TOOL_DISPATCH_AGENT_PLANNER = {
   ...TOOL_DISPATCH_AGENT,
-  description: "Dispatch one focused researcher or a batch of independent researchers. Batch children run concurrently; the call returns after every child settles. Give each child a self-contained question; code requests may add bounded repository anchors. Code requests whose anchors overlap run as one child: the surviving request lists merged_request_ids, and each absorbed request returns a result row with status merged and merged_into naming the survivor whose result answers it. For bulk external data, ask a web child to nominate the raw source file; findings, source snapshots, and reports return as durable refs that tasks cite directly. Children have already read the code behind their findings: plan from their reports and cite their evidence as given, and do not read that code again; read source yourself only for something a child reported as not checked or that no child covered. Use a concise question and at most eight starting anchors. The administrator bounds child count, effort, turns, and duration.",
+  description: `Dispatch independent questions together in requests. Use code for repository investigation and web for external facts or raw source URLs. Overlapping code anchors may merge requests (merged_into). Send this call alone and wait for all children. Web reports include durable refs. For code, select titles from findings with a separate call {"op":"${GET_RESEARCH}","info":[1,3]}. Finding IDs span dispatches in this job. Include only needed IDs, highest priority first. Related IDs share cited lines. Retrieval reads stored findings and merges overlapping excerpts without starting a child. Cite returned brief refs and do not read that code again. Resolve remaining gaps yourself.`,
   parameters: {
     type: "object",
     properties: {
+      op: { type: "string", enum: [GET_RESEARCH], description: "Only for retrieving stored findings. Omit when dispatching requests." },
+      info: { type: "array", minItems: 1, items: { type: "integer", minimum: 1 } },
       requests: {
         type: "array",
         minItems: 1,
@@ -2136,7 +2138,7 @@ export const TOOL_DISPATCH_AGENT_PLANNER = {
         },
       },
     },
-    required: ["requests"],
+    anyOf: [{ required: ["requests"] }, { required: ["op", "info"] }],
     additionalProperties: false,
   },
 };

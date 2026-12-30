@@ -5,20 +5,23 @@
 // or deprecated in the merged catalog is WARNED about and — depending on
 // model_catalog_enforcement — silently substituted with the provider tier
 // default at execution time. The user's setting is never rewritten and jobs
-// never hard-fail on a stale model id.
+// can retry a rejected model when another candidate is available.
 //
 // Enforcement modes (model_catalog_enforcement):
 //   warn_and_fallback (default) — warn; deprecated/missing models resolve to
 //                                 the tier default at runtime.
 //   warn_only                   — warn but keep sending the configured model.
 //   off                         — no validation, no fallback.
-//
-// Codex carve-out: explicit Rust dispatch model validation is authoritative
-// for what the adapter accepts, so "missing from catalog" is
-// warn-only for codex; only an explicit deprecated flag falls back.
 
+import { getPreferredCodexAuthMode } from "./codex/auth.js";
+import { modelRetryPriceGuard } from "../../billing/functions/pricing.js";
+import { CLI_MODEL_FAMILIES } from "../../../catalog/provider-model-defaults.js";
+import { cliModelCatalog, cliModelTarget, hasCustomClaudeEndpoint } from "../classes/CliModelCatalog.js";
 import {
   MODEL_SETTING_DEFS,
+  usesCliModelCatalog,
+  selectCliModel,
+  getMergedTextModels,
   getDefaultImageModel,
   getDefaultTierModel,
   getModelCatalogStatus,
@@ -67,7 +70,7 @@ function warnOnce(key, configured, status, message) {
   }
 }
 
-// Validation only applies once a remote catalog is cached for the provider.
+// Other providers still require a cached Remote catalog for validation.
 // Against builtin-only data, "missing" is meaningless — the builtin lists are
 // exactly what goes stale, and flagging user-typed day-0 models against them
 // would produce false fallbacks.
@@ -79,23 +82,31 @@ function hasRemoteCatalogFor(provider) {
   }
 }
 
-function classifyConfiguredModel(def, configured) {
-  if (!hasRemoteCatalogFor(def.provider)) return null;
+function classifyConfiguredModel(def, configured, mode, authMode) {
   const kind = def.kind === "image" ? "image" : "text";
-  const status = getModelCatalogStatus(def.provider, configured, { kind });
-  if (status.known && !status.deprecated) return null;
-  const fallback = kind === "image"
-    ? getDefaultImageModel(def.provider)
-    : getDefaultTierModel(def.provider, def.tier);
+  let reason, successor, fallback;
+  if (kind === "text" && usesCliModelCatalog(def.provider)) {
+    if (def.provider === "codex") authMode ??= getPreferredCodexAuthMode();
+    const choice = selectCliModel(def.provider, def.tier, configured, { authMode });
+    if (!choice.reason) return null;
+    ({ reason, successor, model: fallback } = choice);
+  } else {
+    if (!hasRemoteCatalogFor(def.provider)) return null;
+    const status = getModelCatalogStatus(def.provider, configured, { kind });
+    if (status.known && !status.deprecated) return null;
+    reason = status.deprecated ? "deprecated" : "missing";
+    successor = status.successor;
+    fallback = kind === "image" ? getDefaultImageModel(def.provider) : getDefaultTierModel(def.provider, def.tier);
+  }
   return {
     key: def.key,
     provider: def.provider,
     tier: def.tier || null,
     kind,
     configured,
-    status: status.deprecated ? "deprecated" : "missing",
-    successor: status.successor || null,
-    fallback: fallback || null,
+    status: reason,
+    successor: successor || null,
+    fallback: mode === "warn_and_fallback" ? fallback || null : null,
   };
 }
 
@@ -105,7 +116,8 @@ function classifyConfiguredModel(def, configured) {
  * mutating any settings.
  */
 export function validateConfiguredModels() {
-  if (getEnforcementMode() === "off") {
+  const mode = getEnforcementMode();
+  if (mode === "off") {
     _lastWarnings = [];
     return _lastWarnings;
   }
@@ -113,8 +125,8 @@ export function validateConfiguredModels() {
   for (const def of MODEL_SETTING_DEFS) {
     const configured = readConfiguredModel(def.key);
     if (!configured) continue;
-    const warning = classifyConfiguredModel(def, configured);
-    if (warning) warnings.push(warning);
+    const warning = classifyConfiguredModel(def, configured, mode);
+    if (warning && warning.status !== "alias") warnings.push(warning);
   }
   _lastWarnings = warnings;
   return warnings;
@@ -138,46 +150,62 @@ export function describeModelCatalogWarning(warning) {
   return `${scope} "${warning.configured}" ${reason}${action}${successor}`;
 }
 
-function resolveEffective({ provider, kind, tier, candidate, fallback }) {
+function resolveEffective({ provider, kind, tier, candidate, warn = true, authMode = null }) {
   const configured = String(candidate || "").trim();
-  if (!configured) return { model: configured, fellBack: false, reason: null };
-  if (!hasRemoteCatalogFor(provider)) return { model: configured, fellBack: false, reason: null };
+  const unchanged = { model: configured, fellBack: false, reason: null };
+  if (!configured) return unchanged;
+  if (!usesCliModelCatalog(provider) && !hasRemoteCatalogFor(provider)) return unchanged;
   const mode = getEnforcementMode();
-  if (mode === "off") return { model: configured, fellBack: false, reason: null };
-
-  const status = getModelCatalogStatus(provider, configured, { kind });
-  if (status.known && !status.deprecated) return { model: configured, fellBack: false, reason: null };
-  const reason = status.deprecated ? "deprecated" : "missing";
-
-  const warningKey = kind === "image" ? `${provider}_image_model` : `${provider}_model_${tier}`;
-  warnOnce(warningKey, configured, reason, describeModelCatalogWarning({
-    key: warningKey,
-    provider,
-    tier,
-    kind,
-    configured,
-    status: reason,
-    successor: status.successor || null,
-    fallback,
-  }));
-
-  if (mode === "warn_only") return { model: configured, fellBack: false, reason };
-  // Codex: missing-from-catalog is warn-only — the local CLI probe decides.
-  if (provider === "codex" && reason === "missing") return { model: configured, fellBack: false, reason };
-  // Guard: never fall back onto an unknown model or onto nothing.
-  if (!fallback || fallback === configured) return { model: configured, fellBack: false, reason };
-  const fallbackStatus = getModelCatalogStatus(provider, fallback, { kind });
-  if (!fallbackStatus.known || fallbackStatus.deprecated) {
-    return { model: configured, fellBack: false, reason };
+  if (mode === "off") return unchanged;
+  const key = kind === "image" ? `${provider}_image_model` : `${provider}_model_${tier}`;
+  const warning = classifyConfiguredModel({ provider, tier, key, kind }, configured, mode, authMode);
+  if (!warning) return unchanged;
+  const { status: reason, fallback } = warning;
+  if (reason === "alias") return { ...unchanged, model: fallback || configured };
+  if (warn) warnOnce(key, configured, reason, describeModelCatalogWarning(warning));
+  if (!fallback || fallback === configured) return { ...unchanged, reason };
+  if (kind !== "text" || !usesCliModelCatalog(provider)) {
+    const status = getModelCatalogStatus(provider, fallback, { kind });
+    if (!status.known || status.deprecated) return { ...unchanged, reason };
   }
   return { model: fallback, fellBack: true, reason };
+}
+
+// Only this attempt excludes the rejected target. A missing entitlement,
+// typo or stale picker must never change another job's routing.
+export function resolveCliModelRetry(provider, tier, attemptedModel) {
+  if (!attemptedModel || (provider === "claude" && hasCustomClaudeEndpoint())) return null;
+  const authMode = provider === "codex" ? getPreferredCodexAuthMode() : null;
+  const { snapshot } = cliModelCatalog.get(provider, authMode, true);
+  const target = id => cliModelTarget(provider, snapshot, id.toLowerCase());
+  const equivalent = id => provider === "claude" ? id.replace(/-\d{8}(?=\[1m\]$|$)/, "") : id;
+  const attempted = target(attemptedModel);
+  const base = attempted.replace(/\[1m\]$/, "");
+  const family = Object.values(CLI_MODEL_FAMILIES).find(pattern => pattern.test(base));
+  const affordable = modelRetryPriceGuard(provider, attempted);
+  const models = getMergedTextModels(provider, { authMode });
+  const preferred = getDefaultTierModel(provider, tier, { authMode });
+  const candidates = new Set([base, preferred, ...models]);
+  for (const id of candidates) {
+    if (!models.includes(id)) continue;
+    const next = target(id);
+    if (equivalent(next) === equivalent(attempted) || next.endsWith("[1m]") || !family?.test(next)) continue;
+    if (affordable(next)) return id;
+  }
+  return null;
+}
+
+export function resolveCliTierSetting(provider, tier, stored, { warn = true, authMode = null } = {}) {
+  if (provider === "codex") authMode ??= getPreferredCodexAuthMode();
+  if (stored) return resolveEffectiveTierModel(provider, tier, stored, { warn, authMode }).model;
+  return getDefaultTierModel(provider, tier, { authMode });
 }
 
 /**
  * Resolve the model actually sent to the provider for a tier, substituting
  * the tier default when the candidate is stale (per enforcement mode).
  */
-export function resolveEffectiveTierModel(provider, tier, candidate) {
+export function resolveEffectiveTierModel(provider, tier, candidate, { warn = true, authMode = null } = {}) {
   const providerKey = String(provider || "").trim().toLowerCase();
   const tierKey = String(tier || "standard").trim().toLowerCase();
   return resolveEffective({
@@ -185,7 +213,7 @@ export function resolveEffectiveTierModel(provider, tier, candidate) {
     kind: "text",
     tier: tierKey,
     candidate,
-    fallback: getDefaultTierModel(providerKey, tierKey),
+    warn, authMode,
   });
 }
 
@@ -197,7 +225,6 @@ export function resolveEffectiveImageModel(provider, candidate) {
     kind: "image",
     tier: null,
     candidate,
-    fallback: getDefaultImageModel(providerKey),
   });
 }
 

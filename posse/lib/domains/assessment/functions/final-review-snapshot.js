@@ -338,7 +338,7 @@ export function renderFinalReviewEvidence({ job, attemptId = null, agentCallId =
     (payload.root_task_spec || payload.original_task_spec || payload.task_spec || payload.instructions)
       ? `Task specification:\n${payload.root_task_spec || payload.original_task_spec || payload.task_spec || payload.instructions}` : null,
     payload._shared_plan_context
-      ? `Plan-wide context (holds for every job of the plan; background and boundaries, not this task's requirements):\n${payload._shared_plan_context}` : null,
+      ? `Plan context for this job (apply its guidelines and interface boundaries):\n${payload._shared_plan_context}` : null,
     payload.fix_instructions ? `Required repair (the original contract still applies):\n${payload.fix_instructions}` : null,
     list("Success criteria", payload.success_criteria),
     renderUnrunDeveloperTests(job, attemptId, agentCallId),

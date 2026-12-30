@@ -2150,6 +2150,8 @@ async function maybeWarnPosseUpdateAvailable(commandPolicy) {
 // ═════════════════════════════════════════════════════════════════════════════
 
 async function cmdAdmin() {
+  const { ensureRemoteCatalogLoaded } = await import("../../providers/functions/model-catalog-store.js");
+  await ensureRemoteCatalogLoaded();
   const adminArgs = getCommandPositionalArgs(process.argv.slice(3));
   const adminAction = adminArgs[0]?.toLowerCase();
   const adminArg1 = adminArgs[1];

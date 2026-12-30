@@ -14,7 +14,7 @@
 
 import { getDb } from "../../../shared/storage/functions/index.js";
 import { getRemotePricingMap } from "../../providers/functions/model-catalog-store.js";
-import { providerLongContextRateMultipliers } from "../../../catalog/provider-economics.js";
+import { providerLongContextRateMultipliers, providerLongContextThreshold } from "../../../catalog/provider-economics.js";
 import { MODEL_TIERS } from "../../../catalog/model.js";
 
 // Anthropic prompt-caching: a cache write costs a TTL-dependent premium over
@@ -31,19 +31,23 @@ const CACHE_WRITE_1H_MULTIPLIER = 2.0;
 // These are best-effort — keep them conservative so we don't under-report.
 const DEFAULT_PRICING = Object.freeze({
   // Anthropic (claude). Bare aliases price the model the Claude Code CLI
-  // resolves them to on first-party auth (fable -> claude-fable-5-1, opus ->
-  // claude-opus-5-5, sonnet -> claude-sonnet-5-5, haiku -> claude-haiku-4-5);
+  // resolves them to on first-party auth (fable -> claude-fable-5-2, opus ->
+  // claude-opus-5-6, sonnet -> claude-sonnet-5-6, haiku -> claude-haiku-5-5);
   // older versions keep explicit rows so the family fallback can't reach them.
-  "claude:fable":             { tier: "strong",   input: 10.00, output: 50.00, cachedInput: 0.25 },
+  "claude:fable":             { tier: "strong",   input: 8.00,  output: 40.00, cachedInput: 0.20 },
+  "claude:claude-fable-5-2":  { tier: "strong",   input: 8.00,  output: 40.00, cachedInput: 0.20 },
   "claude:claude-fable-5-1":  { tier: "strong",   input: 10.00, output: 50.00, cachedInput: 0.25 },
   "claude:claude-fable-5":    { tier: "strong",   input: 10.00, output: 50.00, cachedInput: 1.00 },
-  "claude:haiku":             { tier: "cheap",    input: 1.00,  output: 5.00,  cachedInput: 0.10 },
+  "claude:haiku":             { tier: "cheap",    input: 0.10,  output: 0.50,  cachedInput: 0.01 },
+  "claude:claude-haiku-5-5":  { tier: "cheap",    input: 0.10,  output: 0.50,  cachedInput: 0.01 },
   "claude:claude-haiku-4-5":  { tier: "cheap",    input: 1.00,  output: 5.00,  cachedInput: 0.10 },
-  "claude:sonnet":            { tier: "standard", input: 2.00,  output: 10.00, cachedInput: 0.20 },
+  "claude:sonnet":            { tier: "standard", input: 2.00,  output: 10.00, cachedInput: 0.10 },
+  "claude:claude-sonnet-5-6": { tier: "standard", input: 2.00,  output: 10.00, cachedInput: 0.10 },
   "claude:opus":              { tier: "strong",   input: 4.00,  output: 20.00, cachedInput: 0.20 },
+  "claude:claude-opus-5-6":   { tier: "strong",   input: 4.00,  output: 20.00, cachedInput: 0.20 },
   "claude:claude-opus-5-5":   { tier: "strong",   input: 4.00,  output: 20.00, cachedInput: 0.20 },
   "claude:claude-opus-5":     { tier: "strong",   input: 5.00,  output: 25.00, cachedInput: 0.50 },
-  "claude:claude-sonnet-5-5": { tier: "standard", input: 2.00,  output: 10.00, cachedInput: 0.20 },
+  "claude:claude-sonnet-5-5": { tier: "standard", input: 2.00,  output: 10.00, cachedInput: 0.10 },
   "claude:claude-sonnet-5":   { tier: "standard", input: 2.00,  output: 10.00, cachedInput: 0.20 },
   "claude:claude-sonnet-4-6": { tier: "standard", input: 3.00,  output: 15.00, cachedInput: 0.30 },
   "claude:claude-sonnet-4-5": { tier: "standard", input: 3.00,  output: 15.00, cachedInput: 0.30 },
@@ -92,10 +96,15 @@ const DEFAULT_PRICING = Object.freeze({
   "openai:gpt-5.6":      { tier: "strong",   input: 5.00, output: 30.00, cachedInput: 0.50 },
 
   // Codex CLI (OpenAI-backed)
+  "codex:gpt-6.3-astra": { tier: "strong",   input: 8.00,  output: 40.00, cachedInput: 0.40 },
+  "codex:gpt-6.2-astra": { tier: "strong",   input: 8.00,  output: 40.00, cachedInput: 0.40 },
+  "codex:gpt-6.2-sol":   { tier: "standard", input: 2.00,  output: 10.00, cachedInput: 0.10 },
+  "codex:gpt-6.1-terra": { tier: "standard", input: 1.00,  output: 5.00,  cachedInput: 0.05 },
   "codex:gpt-6-astra":   { tier: "strong",   input: 10.00, output: 50.00, cachedInput: 1.00 },
   "codex:gpt-6.1-sol":   { tier: "standard", input: 2.00,  output: 10.00, cachedInput: 0.10 },
   "codex:gpt-6-sol":     { tier: "standard", input: 2.00,  output: 10.00, cachedInput: 0.20 },
   "codex:gpt-6-luna":    { tier: "cheap",    input: 0.10,  output: 0.50, cachedInput: 0.01 },
+  "codex:gpt-5.6-luna":  { tier: "cheap",    input: 0.20,  output: 1.20, cachedInput: 0.02 },
   "codex:gpt-5.3-codex": { tier: "standard", input: 1.75, output: 14.00, cachedInput: 0.175 },
   "codex:gpt-5.4":       { tier: "strong",   input: 2.50, output: 15.00, cachedInput: 0.25 },
   "codex:gpt-5.4-mini":  { tier: "cheap",    input: 0.75, output: 4.50, cachedInput: 0.075 },
@@ -126,7 +135,7 @@ const DEFAULT_PRICING = Object.freeze({
 // standard-tier rate of each provider family as a conservative midpoint.
 const TIER_DEFAULTS = Object.freeze({
   "claude:cheap":     { input: 1.00,  output: 5.00,  cachedInput: 0.10 },
-  "claude:standard":  { input: 2.00,  output: 10.00, cachedInput: 0.20 },
+  "claude:standard":  { input: 2.00,  output: 10.00, cachedInput: 0.10 },
   "claude:strong":    { input: 4.00,  output: 20.00, cachedInput: 0.20 },
   "anthropic:cheap":    { input: 1.00, output: 5.00, cachedInput: 0.10 },
   "anthropic:standard": { input: 2.00, output: 10.00, cachedInput: 0.20 },
@@ -136,7 +145,7 @@ const TIER_DEFAULTS = Object.freeze({
   "openai:strong":    { input: 10.00, output: 50.00, cachedInput: 1.00 },
   "codex:cheap":      { input: 0.10,  output: 0.50, cachedInput: 0.01 },
   "codex:standard":   { input: 2.00,  output: 10.00, cachedInput: 0.10 },
-  "codex:strong":     { input: 10.00, output: 50.00, cachedInput: 1.00 },
+  "codex:strong":     { input: 8.00,  output: 40.00, cachedInput: 0.40 },
   "grok:cheap":       { input: 1.00,  output: 2.00, cachedInput: 0.20 },
   "grok:standard":    { input: 1.00,  output: 2.00, cachedInput: 0.20 },
   "grok:strong":      { input: 2.00,  output: 6.00, cachedInput: 0.30 },
@@ -228,7 +237,9 @@ function familyCandidates(modelName) {
   }
   // Also try just the last bare tier-word (sonnet/haiku/opus/mini).
   const lastTierWord = m.match(/(?:^|-)(haiku|sonnet|opus|mini)(?:-|$)/);
-  if (lastTierWord) candidates.add(lastTierWord[1]);
+  // Bare haiku is a release alias with a discounted rate. Never infer
+  // that discount for an unknown versioned model.
+  if (lastTierWord && lastTierWord[1] !== "haiku") candidates.add(lastTierWord[1]);
   return [...candidates];
 }
 
@@ -301,6 +312,37 @@ function applyUsageRateAdjustments(rates, { provider, modelName, inputTokens } =
     cachedInputPerM: rates.cachedInputPerM * multiplier.cachedInput,
     outputPerM: rates.outputPerM * multiplier.output,
     source: `${rates.source}:long_context`,
+  };
+}
+
+// A retry needs actual rates, not a tier estimate. Compare every input
+// length band so a long-context surcharge cannot reverse the comparison.
+export function modelRetryPriceGuard(provider, attempted) {
+  const ratesFor = (id) => {
+    const modelName = id.replace(/\[1m\]$/, "");
+    const rates = resolvePricing({ provider, modelName });
+    if (rates.match === "exact") return rates;
+    if (!/-\d{8}$/.test(modelName)) return null;
+    const undated = resolvePricing({ provider, modelName: modelName.slice(0, -9) });
+    return undated.match === "exact" ? undated : null;
+  };
+  const original = ratesFor(attempted);
+  return (candidate) => {
+    if (!original) return false;
+    const alternative = ratesFor(candidate);
+    if (!alternative) return false;
+    const lengths = new Set([0]);
+    for (const id of [attempted, candidate]) {
+      const threshold = providerLongContextThreshold(provider, id);
+      if (threshold != null) lengths.add(threshold + 1);
+    }
+    for (const inputTokens of lengths) {
+      const before = applyUsageRateAdjustments(original, { provider, modelName: attempted, inputTokens });
+      const after = applyUsageRateAdjustments(alternative, { provider, modelName: candidate, inputTokens });
+      if (!["inputPerM", "outputPerM", "cachedInputPerM"].every(key =>
+        Number.isFinite(after[key]) && Number.isFinite(before[key]) && after[key] <= before[key])) return false;
+    }
+    return true;
   };
 }
 

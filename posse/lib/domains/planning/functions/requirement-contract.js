@@ -56,8 +56,8 @@ export function requirementContracts(payload = {}) {
     }
     const legacy = contract.schema_version === LEGACY_REQUIREMENT_CONTRACT_VERSION;
     if (!legacy && contract.schema_version !== STRICT_ENV_REQUIREMENT_CONTRACT_VERSION) return false;
-    // Versions 1 and 2 constrained even literal mentions of protected files.
-    return actual === JSON.stringify(requirementsFor(contract.original, { legacy, literalMentions: false }))
+    // Versions 1 and 2 kept section headings and constrained even literal mentions of protected files.
+    return actual === JSON.stringify(requirementsFor(contract.original, { legacy, literalMentions: false, headingEntries: true }))
       || legacy && actual === JSON.stringify(requirementsFor(contract.original, { legacy, legacyHiddenIgnores: true, literalMentions: false }));
   });
 }
