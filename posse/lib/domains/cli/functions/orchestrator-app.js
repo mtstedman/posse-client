@@ -181,6 +181,7 @@ function maybeAnnounceAutoMergeSetting() {
 }
 
 const {
+  offerGitHubSetup,
   ensureGitRepositoryInitialized,
   assertGitRepositoryExists,
   ensureGitReady,
@@ -188,7 +189,7 @@ const {
 } = createGitReadiness({
   projectDir: PROJECT_DIR,
   command: COMMAND,
-  nonInteractive: NON_INTERACTIVE,
+  nonInteractive: NON_INTERACTIVE || process.argv.includes("--json"),
   dryRun: DRY_RUN,
   ask,
 });
@@ -989,6 +990,7 @@ async function cmdAdd() {
     console.log(`  ${C.dim}Artifacts: ${relArtifact}${C.reset}`);
   }
 
+  await offerGitHubSetup({ localOnly: true });
   const queued = listWorkItems("queued");
   console.log(`\n  Queue: ${queued.length} item(s) waiting to be planned`);
   console.log(`  ${C.dim}Run 'go' to plan and run it, or 'add' more items first${C.reset}\n`);
@@ -1563,6 +1565,7 @@ async function cmdGo() {
       await helpers.offerPush(autoMergedNow);
       return;
     }
+    await offerGitHubSetup({ localOnly: true });
     console.log(`\n  Nothing to do. Use 'add' to queue work items.\n`);
     noteGoWindow("reason", "nothing to do: no queued work items or active jobs", { projectDir: PROJECT_DIR });
     return;

@@ -2642,6 +2642,28 @@ output blocks the commit before staging.
 Recovery snapshots are stored as local refs under `refs/posse/snapshots/*` with
 metadata in `refs/notes/posse-snapshots`.
 
+### First push to a private GitHub repository
+
+If your Git repository has no remotes and you’re signed in to github.com
+with `gh`, interactive `posse add`, `go`, `run` and `admin init` can offer to
+publish your current branch. The branch needs a commit first. In a fresh
+directory, `add` can queue work before run setup creates that first commit.
+Dry runs, JSON output and unattended sessions skip the offer.
+
+Check the proposed account, repository name, branch and commit before
+answering. **The entire committed history of that branch goes to GitHub**,
+including any secrets in earlier commits. Uncommitted files stay local.
+Only **y** or **yes** creates a private repository, adds `origin`, pushes
+the approved commit using your GitHub CLI credentials and sets the upstream.
+Posse leaves global Git credentials alone. Later pushes are separate.
+
+Press Enter to decline for this clone. To restore the prompt, run
+`git config --local --unset posse.githubSyncDeclined` and then `posse admin init`.
+Posse skips branches with an upstream and destinations redirected by Git
+URL rewrites. It won't adopt an existing GitHub repository with the same name.
+If creation succeeds but the push fails, check the private repository,
+`git remote -v` and `gh auth status` before retrying the push manually.
+
 ### One-time GitHub SSH setup
 
 During interactive Git setup at run startup or `posse admin init`, Posse checks
@@ -2657,7 +2679,7 @@ Accepting creates a passphrase-free Ed25519 key in a new directory under
 `~/.ssh` and adds a matching host alias to `~/.ssh/config`. Posse registers
 only the public key as a write deploy key for that repository. After verifying
 the alias, Posse sets the remote's push URL in this clone. The fetch URL stays
-unchanged. Setup never pushes commits.
+unchanged. SSH setup never pushes commits.
 
 To register later, open `posse admin` and go to **Settings → Repository →
 Git → GitHub SSH key**. Select **Register key** and confirm with **y**.

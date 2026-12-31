@@ -9,4 +9,5 @@ export const GITHUB_SSH_HOST_KEYS = Object.freeze([
 export const GITHUB_KNOWN_HOSTS = GITHUB_SSH_HOST_KEYS.map((key) => `github.com,[ssh.github.com]:443 ${key}\n`).join("");
 
 export const GITHUB_SSH_CHECKED = "posse.githubSshChecked";
+export const GITHUB_SYNC_DECLINED = "posse.githubSyncDeclined";
 export const GITHUB_SSH_KEY_FILE = "id_ed25519";
